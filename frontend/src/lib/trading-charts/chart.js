@@ -2,7 +2,8 @@
 
 import { Candlestick } from './candlestick.js';
 import { ScalingEngine } from './scaling_engine.js';
-// (Assuming Line and Histogram are used elsewhere.)
+import { VolumeChart } from './volume.js';
+import { Crosshair } from './crosshair.js';
 
 /**
  * Simple debounce function.
@@ -29,51 +30,66 @@ export class Chart {
   constructor(canvas, config = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    // Get device pixel ratio for high-DPI (bitmap) rendering.
+    // Device pixel ratio for high-DPI rendering.
     this.dpr = window.devicePixelRatio || 1;
     this.rightMargin = config.rightMargin || 40;
 
-    // Set up the canvas for high-resolution rendering.
     this.resizeCanvas();
 
-    // Data (assumed sorted by time in seconds).
+    // Price (candlestick) data.
     this.data = (config.data || []).sort((a, b) => a.time - b.time);
-    // Our setData method is defined below.
-    this.candleRenderer = new Candlestick(config.candleOptions);
+    // Volume data will be set later.
+    this.volumeData = [];
+    this.volumeMax = 0;
 
-    // We still use the scaling engine for mapping prices (y-axis).
+    // Instantiate the candlestick renderer.
+    this.candleRenderer = new Candlestick(config.candleOptions);
+    // Create the VolumeChart instance.
+    this.volumeChart = new VolumeChart({
+      // For a 1 physical pixel bar, set barWidth in CSS pixels.
+      barWidth: 1 / this.dpr,
+      // gap in physical pixels (integer)
+      gap: config.candleOptions.gap || 0,
+      upColor: config.candleOptions.upColor || "#4bffb5",
+      downColor: config.candleOptions.downColor || "#ff4976"
+    });
+
+    // Create the Crosshair instance.
+    this.crosshair = new Crosshair({
+      color: "rgba(255,255,255,0.8)",
+      lineWidth: 1,
+      dashPattern: [4, 4]
+    });
+
+    // We'll use a scaling engine to map price values to y coordinates.
     this.scalingEngine = null;
 
-    // Pan offsets for panning the drawn chart.
-    this.panTimeOffset = 0;  // Horizontal offset (unused in new x layout)
-    this.panPriceOffset = 0; // Vertical offset.
+    // Pan offsets shared by both panels.
+    this.panTimeOffset = 0;  // Horizontal offset.
+    this.panPriceOffset = 0; // Vertical offset for the price panel.
 
-    // Variables to track dragging state.
+    // Dragging state.
     this.isDragging = false;
     this.dragStartX = 0;
     this.dragStartY = 0;
     this.initialPanTimeOffset = 0;
     this.initialPanPriceOffset = 0;
 
-    // Initialize axes and render if we have data.
     if (this.data.length) {
       this.updateAxes();
       this.render();
     }
 
-    // Set up mouse event listeners for panning.
+    // Set up event listeners.
     this.canvas.addEventListener('mousedown', this.onMouseDown.bind(this));
     this.canvas.addEventListener('mousemove', this.onMouseMove.bind(this));
     this.canvas.addEventListener('mouseup', this.onMouseUp.bind(this));
-    this.canvas.addEventListener('mouseleave', this.onMouseUp.bind(this));
-
-    // Debounced resize handler.
+    this.canvas.addEventListener('mouseleave', this.onMouseLeave.bind(this));
     window.addEventListener('resize', debounce(() => this.handleResize(), 100));
   }
 
   /**
-   * Sets new data and re-renders the chart.
-   * Called by external code (for example, in Svelte) as chartInstance.setData(data)
+   * Sets new candlestick data and re-renders.
    * @param {Array} data - Array of new candlestick data objects.
    */
   setData(data) {
@@ -83,38 +99,42 @@ export class Chart {
   }
 
   /**
-   * Resizes the canvas for high-DPI (bitmap) rendering.
+   * Sets new volume data.
+   * @param {Array} volumeData - Array of volume objects (each with { time, value, color }).
+   */
+  setVolumeData(volumeData) {
+    this.volumeData = volumeData.sort((a, b) => a.time - b.time);
+    // Compute the maximum volume.
+    this.volumeMax = this.volumeData.reduce((max, v) => Math.max(max, v.value), 0);
+    this.render();
+  }
+
+  /**
+   * Resizes the canvas for high-DPI rendering.
    */
   resizeCanvas() {
-    // Use the canvas's clientWidth/clientHeight as CSS pixels.
     this.width = this.canvas.clientWidth;
     this.height = this.canvas.clientHeight;
-    // Set the internal canvas dimensions to account for the device pixel ratio.
     this.canvas.width = this.width * this.dpr;
     this.canvas.height = this.height * this.dpr;
-    // Set the transform so that drawing operations use CSS pixel coordinates.
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    // Disable image smoothing for crisp rendering.
     this.ctx.imageSmoothingEnabled = false;
   }
 
   /**
-   * Computes visible time and price ranges and updates the scaling engine.
-   * (We use this only for mapping prices to y coordinates.)
+   * Updates the scaling engine for mapping price values to y coordinates.
    */
   updateAxes() {
-    // Compute full price ranges from all data.
     let fullMinPrice = Infinity;
     let fullMaxPrice = -Infinity;
     for (const bar of this.data) {
       if (bar.low < fullMinPrice) fullMinPrice = bar.low;
       if (bar.high > fullMaxPrice) fullMaxPrice = bar.high;
     }
-
-    // Update canvas dimensions.
     this.resizeCanvas();
 
-    // For the scaling engine, we'll use the full price range.
+    // Configure the scaling engine for the price panel (top 70% of the canvas).
+    const pricePanelHeight = this.height * 0.7;
     if (!this.scalingEngine) {
       this.scalingEngine = new ScalingEngine({
         startTime: this.data[0].time,
@@ -122,88 +142,117 @@ export class Chart {
         minPrice: fullMinPrice,
         maxPrice: fullMaxPrice,
         width: this.width,
-        height: this.height,
+        height: pricePanelHeight,
         rightMargin: this.rightMargin,
       });
     } else {
-      // Update existing engine.
       this.scalingEngine.updatePriceRange(fullMinPrice, fullMaxPrice);
-      this.scalingEngine.updateDimensions(this.width, this.height);
+      this.scalingEngine.updateDimensions(this.width, pricePanelHeight);
     }
   }
 
   /**
-   * Renders the chart: clears the canvas, draws candlesticks and axes.
-   * In this updated version, x-positions are computed sequentially with a fixed gap.
+   * Renders the entire chart: clears the canvas and draws both price and volume panels,
+   * a separator line between them, and the crosshair overlay.
    */
   render() {
-    // Clear canvas.
     this.ctx.clearRect(0, 0, this.width, this.height);
     // Fill background.
     this.ctx.fillStyle = "#000";
     this.ctx.fillRect(0, 0, this.width, this.height);
 
-    // Get the candle body width (in CSS pixels) from the candlestick options.
+    // Define panel heights.
+    const pricePanelHeight = this.height * 0.7;
+    const volumePanelHeight = this.height - pricePanelHeight;
+
+    // Render the price chart (with clipping to prevent drawing outside the panel).
+    this.ctx.save();
+    this.ctx.beginPath();
+    this.ctx.rect(0, 0, this.width, pricePanelHeight);
+    this.ctx.clip();
+    this.renderPriceChart(0, 0, this.width, pricePanelHeight);
+    this.ctx.restore();
+
+    // Draw a horizontal separator line between panels.
+    this.ctx.beginPath();
+    this.ctx.moveTo(0, pricePanelHeight);
+    this.ctx.lineTo(this.width, pricePanelHeight);
+    this.ctx.strokeStyle = "#666"; // Adjust color as needed.
+    this.ctx.lineWidth = 1;
+    this.ctx.stroke();
+
+    // Render the volume chart in the bottom panel.
+    this.renderVolumeChart(0, pricePanelHeight, this.width, volumePanelHeight);
+
+    // Draw axes (e.g., price labels on the right).
+    if (this.scalingEngine) {
+      this.drawAxes();
+    }
+
+    // Finally, draw the crosshair overlay.
+    this.crosshair.render(this.ctx, this.width, this.height);
+  }
+
+  /**
+   * Renders the candlestick (price) chart in the top panel.
+   * @param {number} x - The x origin of the panel.
+   * @param {number} y - The y origin of the panel.
+   * @param {number} panelWidth - The panel's width.
+   * @param {number} panelHeight - The panel's height.
+   */
+  renderPriceChart(x, y, panelWidth, panelHeight) {
     const defaultCandleWidth = this.candleRenderer.options.width;
-    // Get the gap in physical pixels, convert it to CSS pixels.
     const gapPhysical = this.candleRenderer.options.gap || 0;
     const gapCss = gapPhysical / this.dpr;
-
-    // Compute x-position sequentially (ignoring time scaling for x).
     for (let i = 0; i < this.data.length; i++) {
       const bar = this.data[i];
-      // Compute xCenter so that each candle is placed next to the previous one.
-      // For example, start at half the candle width and then add (width + gap) per candle.
-      const xCenter = i * (defaultCandleWidth + gapCss) + defaultCandleWidth / 2;
-      // Render the candle. (We still use the scaling engine to compute y positions.)
+      const xCenter = x + i * (defaultCandleWidth + gapCss) + defaultCandleWidth / 2 + this.panTimeOffset;
+      const yMapper = (price) => this.scalingEngine.priceToY(price);
       this.candleRenderer.render(
         this.ctx,
         xCenter,
         bar,
-        (price) =>
-          (this.scalingEngine ? this.scalingEngine.priceToY(price) : 0) +
-          this.panPriceOffset,
+        (price) => y + yMapper(price) + this.panPriceOffset,
         defaultCandleWidth
       );
-    }
-
-    // Optionally, draw axes if needed.
-    // (Note: since the x-axis now is simply based on indices, time labels may not align.)
-    if (this.scalingEngine) {
-      this.drawAxes();
     }
   }
 
   /**
-   * Draws tick marks and labels for the time (bottom) and price (right) axes.
+   * Renders the volume chart in the bottom panel.
+   * @param {number} x - The x origin of the volume panel.
+   * @param {number} y - The y origin of the volume panel.
+   * @param {number} panelWidth - The panel's width.
+   * @param {number} panelHeight - The panel's height.
+   */
+  renderVolumeChart(x, y, panelWidth, panelHeight) {
+    this.volumeChart.render(
+      this.ctx,
+      this.volumeData,
+      x,
+      y,
+      panelWidth,
+      panelHeight,
+      this.panTimeOffset,
+      this.dpr
+    );
+  }
+
+  /**
+   * Draws axes for the price panel (e.g., price labels on the right).
    */
   drawAxes() {
     if (!this.scalingEngine) return;
-
-    // For the time axis, we'll still use the scaling engine for now.
-    const tickCountTime = 10;
-    const totalDuration = this.scalingEngine.endTime - this.scalingEngine.startTime;
-    const tickInterval = totalDuration / tickCountTime;
-    this.ctx.fillStyle = "#888";
-    this.ctx.font = "10px sans-serif";
-    this.ctx.textAlign = "center";
-    for (let i = 0; i <= tickCountTime; i++) {
-      const tickTime = this.scalingEngine.startTime + i * tickInterval;
-      const x = this.scalingEngine.timeToX(tickTime) + this.panTimeOffset;
-      const label = new Date(tickTime * 1000).toLocaleTimeString();
-      this.ctx.fillText(label, x, this.height - 5);
-    }
-
-    // Price axis.
     const tickCountPrice = 5;
     const priceRange = this.scalingEngine.maxPrice - this.scalingEngine.minPrice;
     const priceInterval = priceRange / tickCountPrice;
     this.ctx.textAlign = "left";
+    this.ctx.fillStyle = "#888";
     for (let i = 0; i <= tickCountPrice; i++) {
       const price = this.scalingEngine.minPrice + i * priceInterval;
-      const y = this.scalingEngine.priceToY(price) + this.panPriceOffset;
+      const yPos = this.scalingEngine.priceToY(price) + this.panPriceOffset;
       const label = price.toFixed(2);
-      this.ctx.fillText(label, this.width - this.rightMargin + 5, y);
+      this.ctx.fillText(label, this.width - this.rightMargin + 5, yPos);
     }
   }
 
@@ -213,12 +262,12 @@ export class Chart {
   handleResize() {
     this.resizeCanvas();
     if (this.scalingEngine) {
-      this.scalingEngine.updateDimensions(this.width, this.height);
+      this.scalingEngine.updateDimensions(this.width, this.height * 0.7);
     }
     this.render();
   }
 
-  // --- Panning (drag-to-pan) Event Handlers ---
+  // --- Panning and Crosshair Event Handlers ---
   onMouseDown(e) {
     this.isDragging = true;
     this.dragStartX = e.clientX;
@@ -228,15 +277,30 @@ export class Chart {
   }
 
   onMouseMove(e) {
-    if (!this.isDragging) return;
-    const deltaX = e.clientX - this.dragStartX;
-    const deltaY = e.clientY - this.dragStartY;
-    this.panTimeOffset = this.initialPanTimeOffset + deltaX;
-    this.panPriceOffset = this.initialPanPriceOffset + deltaY;
+    const rect = this.canvas.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
+    // If not dragging, update crosshair.
+    if (!this.isDragging) {
+      this.crosshair.updatePosition(mouseX, mouseY);
+      this.crosshair.setVisible(true);
+    }
+    if (this.isDragging) {
+      const deltaX = e.clientX - this.dragStartX;
+      const deltaY = e.clientY - this.dragStartY;
+      this.panTimeOffset = this.initialPanTimeOffset + deltaX;
+      this.panPriceOffset = this.initialPanPriceOffset + deltaY;
+    }
     this.render();
   }
 
   onMouseUp(e) {
     this.isDragging = false;
+    this.render();
+  }
+
+  onMouseLeave(e) {
+    this.crosshair.setVisible(false);
+    this.render();
   }
 }

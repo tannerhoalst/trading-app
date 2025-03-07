@@ -12,21 +12,21 @@
           throw new Error(`HTTP error! status: ${response.status}`);
         }
         const data = await response.json();
-  
-        // Set candlestick data in the chart instance
+
+        // Set candlestick data in the chart instance.
         chartInstance.setData(data);
-  
-        // Map volume data: each data point is mapped to an object with time, volume value, and a color.
+
+        // Map volume data.
         const volumeData = data.map(item => ({
           time: item.time,
           value: item.volume,
-          color: item.close >= item.open ? '#4bffb5' : '#ff4976'
+          color: '#134965'
         }));
-  
+
         // Pass volume data to the chart instance.
-        //chartInstance.setVolumeData(volumeData);
-  
-        // Re-render the chart
+        chartInstance.setVolumeData(volumeData);
+
+        // Re-render the chart.
         chartInstance.render();
       } catch (error) {
         console.error("Error loading candle data:", error);
@@ -39,7 +39,7 @@
       chartInstance = new Chart(canvas, {
         candleOptions: {
           // For a physical 1px body, use 1/(window.devicePixelRatio) CSS pixels.
-          width: 2 / (window.devicePixelRatio || 1),
+          width: 1 / (window.devicePixelRatio || 1),
           // Set the gap in physical pixels (e.g., 0 for no gap, 1 for a 1px gap).
           gap: 0,
           upColor: "#4AFEB4",
