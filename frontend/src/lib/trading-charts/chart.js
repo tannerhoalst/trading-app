@@ -4,6 +4,7 @@ import { Candlestick } from './candlestick.js';
 import { ScalingEngine } from './scaling_engine.js';
 import { VolumeChart } from './volume.js';
 import { Crosshair } from './crosshair.js';
+import { TapeSpeed } from './tapeSpeed.js';
 
 /**
  * Simple debounce function.
@@ -23,7 +24,7 @@ export class Chart {
   /**
    * @param {HTMLCanvasElement} canvas - The canvas element to render the chart.
    * @param {Object} config - Configuration options.
-   * @param {Array} config.data - Array of candlestick data objects (each with { time, open, high, low, close }).
+   * @param {Array} config.data - Array of candlestick data objects.
    * @param {Object} config.candleOptions - Options for candlestick styling.
    * @param {number} [config.rightMargin=40] - Space reserved on the right for the price axis.
    */
@@ -41,6 +42,8 @@ export class Chart {
     // Volume data will be set later.
     this.volumeData = [];
     this.volumeMax = 0;
+    // Tape speed data (array of objects with at least { time, value }).
+    this.tapeSpeedData = [];
 
     // Instantiate the candlestick renderer.
     this.candleRenderer = new Candlestick(config.candleOptions);
@@ -48,23 +51,28 @@ export class Chart {
     this.volumeChart = new VolumeChart({
       // For a 1 physical pixel bar, set barWidth in CSS pixels.
       barWidth: 1 / this.dpr,
-      // gap in physical pixels (integer)
+      // Gap in physical pixels.
       gap: config.candleOptions.gap || 0,
       upColor: config.candleOptions.upColor || "#4bffb5",
       downColor: config.candleOptions.downColor || "#ff4976"
     });
-
     // Create the Crosshair instance.
     this.crosshair = new Crosshair({
       color: "rgba(255,255,255,0.8)",
       lineWidth: 1,
       dashPattern: [4, 4]
     });
+    // Instantiate the TapeSpeed renderer (line in white).
+    this.tapeSpeed = new TapeSpeed({
+      lineColor: "#fff",
+      lineWidth: 1,
+      dashPattern: []
+    });
 
-    // We'll use a scaling engine to map price values to y coordinates.
+    // We'll use a scaling engine to map price values to y coordinates for the price panel.
     this.scalingEngine = null;
 
-    // Pan offsets shared by both panels.
+    // Pan offsets.
     this.panTimeOffset = 0;  // Horizontal offset.
     this.panPriceOffset = 0; // Vertical offset for the price panel.
 
@@ -90,7 +98,7 @@ export class Chart {
 
   /**
    * Sets new candlestick data and re-renders.
-   * @param {Array} data - Array of new candlestick data objects.
+   * @param {Array} data - New candlestick data objects.
    */
   setData(data) {
     this.data = data.sort((a, b) => a.time - b.time);
@@ -100,12 +108,20 @@ export class Chart {
 
   /**
    * Sets new volume data.
-   * @param {Array} volumeData - Array of volume objects (each with { time, value, color }).
+   * @param {Array} volumeData - Array of volume objects.
    */
   setVolumeData(volumeData) {
     this.volumeData = volumeData.sort((a, b) => a.time - b.time);
-    // Compute the maximum volume.
     this.volumeMax = this.volumeData.reduce((max, v) => Math.max(max, v.value), 0);
+    this.render();
+  }
+
+  /**
+   * Sets new tape speed data.
+   * Tape speed data should be an array of objects with at least { time, value }.
+   */
+  setTapeSpeedData(tapeSpeedData) {
+    this.tapeSpeedData = tapeSpeedData.sort((a, b) => a.time - b.time);
     this.render();
   }
 
@@ -123,6 +139,7 @@ export class Chart {
 
   /**
    * Updates the scaling engine for mapping price values to y coordinates.
+   * The price panel occupies the top 70% of the canvas.
    */
   updateAxes() {
     let fullMinPrice = Infinity;
@@ -133,7 +150,6 @@ export class Chart {
     }
     this.resizeCanvas();
 
-    // Configure the scaling engine for the price panel (top 70% of the canvas).
     const pricePanelHeight = this.height * 0.7;
     if (!this.scalingEngine) {
       this.scalingEngine = new ScalingEngine({
@@ -152,8 +168,8 @@ export class Chart {
   }
 
   /**
-   * Renders the entire chart: clears the canvas and draws both price and volume panels,
-   * a separator line between them, and the crosshair overlay.
+   * Renders the entire chart including the price panel, volume panel (with separator),
+   * and overlays the tape speed line on the volume panel.
    */
   render() {
     this.ctx.clearRect(0, 0, this.width, this.height);
@@ -165,7 +181,7 @@ export class Chart {
     const pricePanelHeight = this.height * 0.7;
     const volumePanelHeight = this.height - pricePanelHeight;
 
-    // Render the price chart (with clipping to prevent drawing outside the panel).
+    // Render the price chart in the top panel.
     this.ctx.save();
     this.ctx.beginPath();
     this.ctx.rect(0, 0, this.width, pricePanelHeight);
@@ -173,18 +189,21 @@ export class Chart {
     this.renderPriceChart(0, 0, this.width, pricePanelHeight);
     this.ctx.restore();
 
-    // Draw a horizontal separator line between panels.
+    // Draw a horizontal separator line between the panels.
     this.ctx.beginPath();
     this.ctx.moveTo(0, pricePanelHeight);
     this.ctx.lineTo(this.width, pricePanelHeight);
-    this.ctx.strokeStyle = "#666"; // Adjust color as needed.
+    this.ctx.strokeStyle = "#666";
     this.ctx.lineWidth = 1;
     this.ctx.stroke();
 
     // Render the volume chart in the bottom panel.
     this.renderVolumeChart(0, pricePanelHeight, this.width, volumePanelHeight);
 
-    // Draw axes (e.g., price labels on the right).
+    // Render the tape speed line over the volume panel.
+    this.renderTapeSpeedChart(0, pricePanelHeight, this.width, volumePanelHeight);
+
+    // Draw axes for the price panel.
     if (this.scalingEngine) {
       this.drawAxes();
     }
@@ -194,11 +213,7 @@ export class Chart {
   }
 
   /**
-   * Renders the candlestick (price) chart in the top panel.
-   * @param {number} x - The x origin of the panel.
-   * @param {number} y - The y origin of the panel.
-   * @param {number} panelWidth - The panel's width.
-   * @param {number} panelHeight - The panel's height.
+   * Renders the candlestick price chart.
    */
   renderPriceChart(x, y, panelWidth, panelHeight) {
     const defaultCandleWidth = this.candleRenderer.options.width;
@@ -219,11 +234,7 @@ export class Chart {
   }
 
   /**
-   * Renders the volume chart in the bottom panel.
-   * @param {number} x - The x origin of the volume panel.
-   * @param {number} y - The y origin of the volume panel.
-   * @param {number} panelWidth - The panel's width.
-   * @param {number} panelHeight - The panel's height.
+   * Renders the volume chart.
    */
   renderVolumeChart(x, y, panelWidth, panelHeight) {
     this.volumeChart.render(
@@ -239,7 +250,34 @@ export class Chart {
   }
 
   /**
-   * Draws axes for the price panel (e.g., price labels on the right).
+   * Renders the tape speed line over the volume panel.
+   * It maps the lowest tape speed to the panel bottom and the highest to the panel top.
+   */
+  renderTapeSpeedChart(x, y, panelWidth, panelHeight) {
+    if (!this.tapeSpeedData || this.tapeSpeedData.length === 0) return;
+    // Compute min and max tape speed.
+    const minTape = this.tapeSpeedData.reduce((min, d) => Math.min(min, d.value), Infinity);
+    const maxTape = this.tapeSpeedData.reduce((max, d) => Math.max(max, d.value), -Infinity);
+    const range = maxTape - minTape || 1;
+    // Use the same spacing as the volume chart.
+    const gapPhysical = this.volumeChart.options.gap;
+    const gapCss = gapPhysical / this.dpr;
+    const barW = this.volumeChart.options.barWidth;
+    // Transform tape speed data to add an x coordinate.
+    const tapeData = this.tapeSpeedData.map((pt, i) => {
+      return {
+        ...pt,
+        x: x + i * (barW + gapCss) + barW / 2 + this.panTimeOffset
+      };
+    });
+    // y-mapper: lowest tape speed maps to y + panelHeight; highest maps to y.
+    const yMapper = (pt) => y + panelHeight - ((pt.value - minTape) / range) * panelHeight;
+    // Render the tape speed line using our TapeSpeed module.
+    this.tapeSpeed.render(this.ctx, tapeData, (time) => 0, yMapper);
+  }
+
+  /**
+   * Draws axes for the price panel.
    */
   drawAxes() {
     if (!this.scalingEngine) return;
@@ -280,7 +318,6 @@ export class Chart {
     const rect = this.canvas.getBoundingClientRect();
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
-    // If not dragging, update crosshair.
     if (!this.isDragging) {
       this.crosshair.updatePosition(mouseX, mouseY);
       this.crosshair.setVisible(true);

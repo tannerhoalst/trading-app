@@ -1,76 +1,86 @@
 <script>
-    import { onMount, onDestroy } from 'svelte';
-    import { Chart } from '$lib/trading-charts/chart.js'; 
-  
-    let canvas;
-    let chartInstance;
-  
-    async function loadCandles() {
-      try {
-        const response = await fetch('BTCUSDT-aggTrades-2025-02-23_filtered.json');
-        if (!response.ok) {
-          throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const data = await response.json();
+  import { onMount, onDestroy } from 'svelte';
+  import { Chart } from '$lib/trading-charts/chart.js';
 
-        // Set candlestick data in the chart instance.
-        chartInstance.setData(data);
+  // Define the moving average function here.
+  function movingAverage(data, windowSize) {
+    return data.map((d, i, arr) => {
+      const start = Math.max(0, i - windowSize + 1);
+      const subset = arr.slice(start, i + 1);
+      const sum = subset.reduce((acc, pt) => acc + pt.value, 0);
+      return {
+        time: d.time,
+        value: sum / subset.length
+      };
+    });
+  }
 
-        // Map volume data.
-        const volumeData = data.map(item => ({
-          time: item.time,
-          value: item.volume,
-          color: '#134965'
-        }));
+  let canvas;
+  let chartInstance;
 
-        // Pass volume data to the chart instance.
-        chartInstance.setVolumeData(volumeData);
-
-        // Re-render the chart.
-        chartInstance.render();
-      } catch (error) {
-        console.error("Error loading candle data:", error);
+  async function loadCandles() {
+    try {
+      const response = await fetch('BTCUSDT-aggTrades-2025-02-23_filtered.json');
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
       }
-    }
-  
-    onMount(() => {
-      // Instantiate your custom Chart class using the canvas.
-      // Pass any candle styling options and reserve space for a right-side price axis.
-      chartInstance = new Chart(canvas, {
-        candleOptions: {
-          // For a physical 1px body, use 1/(window.devicePixelRatio) CSS pixels.
-          width: 1 / (window.devicePixelRatio || 1),
-          // Set the gap in physical pixels (e.g., 0 for no gap, 1 for a 1px gap).
-          gap: 0,
-          upColor: "#4AFEB4",
-          downColor: "#FE4976",
-          wickUpColor: "#828DA1",
-          wickDownColor: "#828DA1"
-        },
-        rightMargin: 40
-      });
+      const data = await response.json();
 
+      // Set candlestick data.
+      chartInstance.setData(data);
 
-  
-      // Load the candlestick (and volume) data from your JSON file.
-      loadCandles();
-    });
-  
-    onDestroy(() => {
-      // Perform any cleanup if needed.
-      chartInstance = null;
-    });
-  </script>
-  
-  <canvas bind:this={canvas} class="w-full h-full"></canvas>
-  
-  <style>
-    /* Ensure the canvas fills its container */
-    canvas {
-      width: 100%;
-      height: 100%;
-      display: block;
-      background-color: #000101;
+      // Map volume data.
+      const volumeData = data.map(item => ({
+        time: item.time,
+        value: item.volume,
+        color: '#134965'
+      }));
+      chartInstance.setVolumeData(volumeData);
+
+      // Map tape speed data using the correct property and smooth it.
+      /*
+      const rawTapeSpeedData = data.map(item => ({
+        time: item.time,
+        value: item.number_of_trades
+      }));
+      const smoothedTapeSpeedData = movingAverage(rawTapeSpeedData, 15);
+      chartInstance.setTapeSpeedData(rawTapeSpeedData);
+      */
+
+      // Render the chart.
+      chartInstance.render();
+    } catch (error) {
+      console.error("Error loading candle data:", error);
     }
-  </style>
-  
+  }
+
+  onMount(() => {
+    chartInstance = new Chart(canvas, {
+      candleOptions: {
+        width: 1 / (window.devicePixelRatio || 1),
+        gap: 0,
+        upColor: "#4AFEB4",
+        downColor: "#FE4976",
+        wickUpColor: "#828DA1",
+        wickDownColor: "#828DA1"
+      },
+      rightMargin: 40
+    });
+    loadCandles();
+  });
+
+  onDestroy(() => {
+    chartInstance = null;
+  });
+</script>
+
+<canvas bind:this={canvas} class="w-full h-full"></canvas>
+
+<style>
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    background-color: #000101;
+  }
+</style>
