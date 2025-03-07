@@ -178,7 +178,7 @@ export class Chart {
     this.ctx.fillRect(0, 0, this.width, this.height);
 
     // Define panel heights.
-    const pricePanelHeight = this.height * 0.7;
+    const pricePanelHeight = this.height * 0.8;
     const volumePanelHeight = this.height - pricePanelHeight;
 
     // Render the price chart in the top panel.
