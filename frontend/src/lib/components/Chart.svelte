@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { Chart } from '$lib/trading-charts/chart.js';
 
-  // Define the moving average function here.
+  // Define the moving average function (if needed).
   function movingAverage(data, windowSize) {
     return data.map((d, i, arr) => {
       const start = Math.max(0, i - windowSize + 1);
@@ -37,14 +37,32 @@
       }));
       chartInstance.setVolumeData(volumeData);
 
-      // Map tape speed data using the correct property and smooth it.
+      // Set CVD data.
+      // (Assuming the data has candlestick fields such as open, high, low, close.)
+      let cumulative = 0;
+      const cvdData = data.map(item => {
+        const open = cumulative;
+        cumulative += item.net_volume_delta;
+        const close = cumulative;
+        return {
+          time: item.time,
+          open,
+          high: Math.max(open, close),
+          low: Math.min(open, close),
+          close,
+          color: '#134965'
+        };
+      });
+      chartInstance.setCvdData(cvdData);
+
+      // (Optional) Set tape speed data.
       /*
       const rawTapeSpeedData = data.map(item => ({
         time: item.time,
         value: item.number_of_trades
       }));
       const smoothedTapeSpeedData = movingAverage(rawTapeSpeedData, 15);
-      chartInstance.setTapeSpeedData(rawTapeSpeedData);
+      chartInstance.setTapeSpeedData(smoothedTapeSpeedData);
       */
 
       // Render the chart.
