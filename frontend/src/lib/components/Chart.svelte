@@ -1,104 +1,119 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
-  import { Chart } from '$lib/trading-charts/chart.js';
+	import { onMount, onDestroy } from 'svelte';
+	import { ChartCanvas } from '$lib/trading-charts/ChartCanvas.js';
+	import { OverlayCanvas } from '$lib/trading-charts/OverlayCanvas.js';
 
-  // Define the moving average function (if needed).
-  function movingAverage(data, windowSize) {
-    return data.map((d, i, arr) => {
-      const start = Math.max(0, i - windowSize + 1);
-      const subset = arr.slice(start, i + 1);
-      const sum = subset.reduce((acc, pt) => acc + pt.value, 0);
-      return {
-        time: d.time,
-        value: sum / subset.length
-      };
-    });
-  }
+	let chartCanvas;
+	let overlayCanvas;
+	let chartInstance;
+	let overlayInstance;
 
-  let canvas;
-  let chartInstance;
+	async function loadCandles() {
+		try {
+			const response = await fetch('BTCUSDT-aggTrades-2025-02-23_filtered.json');
+			if (!response.ok) {
+				throw new Error(`HTTP error! status: ${response.status}`);
+			}
+			const data = await response.json();
 
-  async function loadCandles() {
-    try {
-      const response = await fetch('BTCUSDT-aggTrades-2025-02-23_filtered.json');
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-      const data = await response.json();
+			// Set candlestick data.
+			chartInstance.setData(data);
 
-      // Set candlestick data.
-      chartInstance.setData(data);
+			// Map volume data.
+			const volumeData = data.map((item) => ({
+				time: item.time,
+				value: item.volume,
+				color: '#134965'
+			}));
+			chartInstance.setVolumeData(volumeData);
 
-      // Map volume data.
-      const volumeData = data.map(item => ({
-        time: item.time,
-        value: item.volume,
-        color: '#134965'
-      }));
-      chartInstance.setVolumeData(volumeData);
+			// Set CVD data.
+			let cumulative = 0;
+			const cvdData = data.map((item) => {
+				const open = cumulative;
+				cumulative += item.net_volume_delta;
+				const close = cumulative;
+				return {
+					time: item.time,
+					open,
+					high: Math.max(open, close),
+					low: Math.min(open, close),
+					close,
+					value: close,
+					color: '#134965'
+				};
+			});
+			chartInstance.setCvdData(cvdData);
 
-      // Set CVD data.
-      // (Assuming the data has candlestick fields such as open, high, low, close.)
-      let cumulative = 0;
-      const cvdData = data.map(item => {
-        const open = cumulative;
-        cumulative += item.net_volume_delta;
-        const close = cumulative;
-        return {
-          time: item.time,
-          open,
-          high: Math.max(open, close),
-          low: Math.min(open, close),
-          close,
-          color: '#134965'
-        };
-      });
-      chartInstance.setCvdData(cvdData);
+			// Set indicator window sizes on the CVD renderer.
+			chartInstance.cvdRenderer.setIndicatorOptions({
+				maWindowSize: 200,
+				stdWindowSize: 200
+			});
 
-      // (Optional) Set tape speed data.
-      /*
-      const rawTapeSpeedData = data.map(item => ({
-        time: item.time,
-        value: item.number_of_trades
-      }));
-      const smoothedTapeSpeedData = movingAverage(rawTapeSpeedData, 15);
-      chartInstance.setTapeSpeedData(smoothedTapeSpeedData);
-      */
+			// (Optional) Tape speed data can be added here.
 
-      // Render the chart.
-      chartInstance.render();
-    } catch (error) {
-      console.error("Error loading candle data:", error);
-    }
-  }
+			// Render the static chart.
+			chartInstance.render();
+		} catch (error) {
+			console.error('Error loading candle data:', error);
+		}
+	}
 
-  onMount(() => {
-    chartInstance = new Chart(canvas, {
-      candleOptions: {
-        width: 1 / (window.devicePixelRatio || 1),
-        gap: 0,
-        upColor: "#4AFEB4",
-        downColor: "#FE4976",
-        wickUpColor: "#828DA1",
-        wickDownColor: "#828DA1"
-      },
-      rightMargin: 40
-    });
-    loadCandles();
-  });
+	onMount(() => {
+		// Create the static chart instance.
+		chartInstance = new ChartCanvas(chartCanvas, {
+			candleOptions: {
+				width: 1 / (window.devicePixelRatio || 1),
+				gap: 0,
+				upColor: '#4AFEB4',
+				downColor: '#FE4976',
+				wickUpColor: '#828DA1',
+				wickDownColor: '#828DA1'
+			},
+			rightMargin: 40,
+			data: [] // Optionally pass initial data.
+		});
 
-  onDestroy(() => {
-    chartInstance = null;
-  });
+		// Create the overlay instance and pass the static chart instance.
+		overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
+
+		loadCandles();
+	});
+
+	onDestroy(() => {
+		chartInstance = null;
+		overlayInstance = null;
+	});
 </script>
 
-<canvas bind:this={canvas} class="w-full h-full"></canvas>
+<!-- Container with two layered canvases -->
+<div class="canvas-container">
+	<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
+	<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
+</div>
 
 <style>
-  canvas {
-    width: 100%;
-    height: 100%;
-    display: block;
-    background-color: #000101;
-  }
+	.canvas-container {
+		position: relative;
+		width: 100%;
+		height: 100%;
+	}
+	/* The chart canvas retains the background color for the chart */
+	.chart-canvas {
+		width: 100%;
+		height: 100%;
+		display: block;
+		background-color: #000101;
+	}
+	/* The overlay canvas is transparent so only the crosshair shows over the chart */
+	.overlay-canvas {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: auto;
+		background-color: transparent;
+	}
 </style>
