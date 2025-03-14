@@ -83,6 +83,7 @@ export class CVD {
 	 */
 	render(ctx, cvdData, x, y, width, height, panTimeOffset = 0) {
 		if (!cvdData || cvdData.length === 0) return;
+		console.log('render cvd.js called');
 
 		const candleWidth = this.options.width;
 		const gap = this.options.gap;

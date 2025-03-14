@@ -42,6 +42,7 @@ export class StandardDeviation {
 
 	// Render standard deviation line.
 	render(ctx, points, xMapper, yMapper) {
+		console.log('rendering standard deviation');
 		// Use precomputed points directly.
 		this.lineRenderer.render(ctx, points, xMapper, yMapper);
 	}

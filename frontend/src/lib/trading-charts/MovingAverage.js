@@ -38,6 +38,7 @@ export class MovingAverage {
 
 	// Render the moving average line using precomputed points.
 	render(ctx, points, xMapper, yMapper) {
+		console.log('rendering moving average');
 		// Use the provided points directly; assume they've already been computed.
 		this.lineRenderer.render(ctx, points, xMapper, yMapper);
 	}
