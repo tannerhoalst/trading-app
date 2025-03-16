@@ -165,12 +165,13 @@ export class Chart {
 		const sx = -this.panTimeOffset;
 		const sy = this.padding - this.panPriceOffset;
 
+		// Multiply source coordinates and dimensions by dpr so that we extract the correct region.
 		ctx.drawImage(
 			this.offscreenCanvas,
-			sx,
-			sy,
-			panelWidth,
-			panelHeight,
+			sx * this.dpr,
+			sy * this.dpr,
+			panelWidth * this.dpr,
+			panelHeight * this.dpr,
 			x,
 			y,
 			panelWidth,
