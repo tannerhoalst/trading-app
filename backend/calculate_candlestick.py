@@ -2,92 +2,132 @@ import pandas as pd
 import json
 import os
 
-# Hardcode the filename for the CSV file
-input_csv = "BTCUSDT-aggTrades-2025-02-23_filtered.csv"
+def calc_net_delta(row, quantity_col, maker_flag_col):
+    # If maker flag is True, subtract the quantity; otherwise, add it.
+    return -row[quantity_col] if row[maker_flag_col] else row[quantity_col]
 
-def calc_net_delta(row):
-    # If is_buyer_maker is True, subtract the quantity; otherwise, add it.
-    if row['is_buyer_maker']:
-        return -row['quantity']
-    else:
-        return row['quantity']
-
-def generate_candlesticks_from_csv(csv_file, resample_interval='15s'):
-    # Read CSV file
+def generate_perp_candlesticks(csv_file, resample_interval='15s'):
+    # Read the perp trades CSV file.
+    # Expected columns: id,price,qty,quote_qty,time,is_buyer_maker
     df = pd.read_csv(csv_file)
     
-    # Convert the 'transact_time' column from milliseconds to datetime
-    df['transact_time'] = pd.to_datetime(df['transact_time'], unit='ms')
+    # Convert the 'time' column from milliseconds to datetime.
+    df['time'] = pd.to_datetime(df['time'], unit='ms')
     
-    # Convert price and quantity to numeric types
+    # Convert 'price', 'qty', and 'quote_qty' to numeric.
     df['price'] = pd.to_numeric(df['price'])
-    df['quantity'] = pd.to_numeric(df['quantity'])
+    df['qty'] = pd.to_numeric(df['qty'])
+    df['quote_qty'] = pd.to_numeric(df['quote_qty'])
     
-    # Ensure 'is_buyer_maker' is boolean (mapping from string if necessary)
-    df['is_buyer_maker'] = df['is_buyer_maker'].astype(str).map({'True': True, 'False': False})
+    # Map 'is_buyer_maker' to boolean.
+    df['is_buyer_maker'] = df['is_buyer_maker'].astype(str).str.lower().map({'true': True, 'false': False})
     
-    # Calculate net_delta using a simple if statement via a helper function
-    df['net_delta'] = df.apply(calc_net_delta, axis=1)
+    # Calculate net delta for each trade.
+    df['net_delta'] = df.apply(lambda row: calc_net_delta(row, 'qty', 'is_buyer_maker'), axis=1)
     
-    # Set the datetime as the DataFrame index
-    df.set_index('transact_time', inplace=True)
+    # Set the datetime as the index.
+    df.set_index('time', inplace=True)
     
-    # Resample data into candlesticks:
-    # - Open, high, low, close for price.
+    # Resample to calculate candlestick fields.
     ohlc = df['price'].resample(resample_interval).ohlc()
-    # - Sum the quantity for volume.
-    volume = df['quantity'].resample(resample_interval).sum()
-    # - Sum the net_delta for net_volume_delta.
-    net_delta = df['net_delta'].resample(resample_interval).sum()
-    # - Count the number of trades.
+    # Use quote_qty for USD volume.
+    perp_volume = df['quote_qty'].resample(resample_interval).sum()
+    perp_net_delta = df['net_delta'].resample(resample_interval).sum()
     trade_count = df['price'].resample(resample_interval).count()
     
-    # Combine all aggregations into a single DataFrame
+    # Combine into a candlestick DataFrame.
     candlesticks = ohlc.copy()
-    candlesticks['volume'] = volume
-    candlesticks['net_volume_delta'] = net_delta
+    candlesticks['perp_volume'] = perp_volume
+    candlesticks['perp_net_volume_delta'] = perp_net_delta
     candlesticks['number_of_trades'] = trade_count
     
     return candlesticks
 
-def export_candles_to_json(df):
+def generate_spot_net_delta(csv_file, resample_interval='15s'):
+    # Expected columns for the trade-formatted spot CSV:
+    # trade Id, price, qty, quoteQty, time, isBuyerMaker, isBestMatch
+    columns = ["trade Id", "price", "qty", "quoteQty", "time", "isBuyerMaker", "isBestMatch"]
+    # Read the CSV file without a header, assigning the column names.
+    df = pd.read_csv(csv_file, header=None, names=columns)
+    
+    # Convert the 'time' column from microseconds to datetime.
+    df['time'] = pd.to_datetime(df['time'], unit='us')
+    
+    # Convert 'price' and 'qty' to numeric.
+    df['price'] = pd.to_numeric(df['price'])
+    df['qty'] = pd.to_numeric(df['qty'])
+    
+    # Map 'isBuyerMaker' to boolean.
+    df['isBuyerMaker'] = df['isBuyerMaker'].astype(str).str.lower().map({'true': True, 'false': False})
+    
+    # Calculate net delta for spot trades.
+    df['net_delta'] = df.apply(lambda row: calc_net_delta(row, 'qty', 'isBuyerMaker'), axis=1)
+    
+    # Compute USD volume as price * qty.
+    df['volume_usd'] = df['price'] * df['qty']
+    
+    # Set the datetime as the index.
+    df.set_index('time', inplace=True)
+    
+    # Resample and sum the net delta and USD volume.
+    spot_net_delta = df['net_delta'].resample(resample_interval).sum()
+    spot_volume = df['volume_usd'].resample(resample_interval).sum()
+    
+    # Return as a DataFrame with two columns.
+    spot_df = pd.DataFrame({
+        'spot_net_volume_delta': spot_net_delta,
+        'spot_volume': spot_volume
+    })
+    return spot_df
+
+def export_candles_to_json(df, output_file):
     candles = []
     for timestamp, row in df.iterrows():
-        # Only include intervals with valid data
+        # Only export intervals with valid candlestick data.
         if pd.notna(row['open']):
             candle = {
-                # Export the time as a Unix timestamp in seconds
                 "time": int(timestamp.timestamp()),
                 "open": row["open"],
                 "high": row["high"],
                 "low": row["low"],
                 "close": row["close"],
-                "volume": row["volume"],
-                "net_volume_delta": row["net_volume_delta"],
+                "perp_volume": row.get("perp_volume", 0),
+                "perp_net_volume_delta": row.get("perp_net_volume_delta", 0),
+                "spot_volume": row.get("spot_volume", 0),
+                "spot_net_volume_delta": row.get("spot_net_volume_delta", 0),
                 "number_of_trades": int(row["number_of_trades"])
             }
             candles.append(candle)
-    return candles
+    
+    with open(output_file, "w") as f:
+        json.dump(candles, f, indent=4)
+    print(f"Saved candlestick JSON data to {output_file}")
 
 def main():
-    # Generate the candlestick DataFrame from the CSV file
-    candlesticks = generate_candlesticks_from_csv(input_csv, resample_interval='15s')
+    # Define file names.
+    perp_file = "BTCUSDT-perp-trades-2025-03-17.csv"
+    spot_file = "BTCUSDT-spot-trades-2025-03-17.csv"
     
-    # Convert the DataFrame to a list of candlestick dictionaries
-    candles = export_candles_to_json(candlesticks)
+    resample_interval = '15s'
     
-    # Convert the list to a formatted JSON string
-    json_data = json.dumps(candles, indent=4)
+    # Generate candlesticks from the perp data.
+    perp_candles = generate_perp_candlesticks(perp_file, resample_interval)
     
-    # Create the output filename by replacing the .csv extension with .json
-    base_name = os.path.splitext(input_csv)[0]
-    output_file = base_name + ".json"
+    # Generate spot data (net delta and volume in USD).
+    spot_data = generate_spot_net_delta(spot_file, resample_interval)
     
-    # Write the JSON data to the output file
-    with open(output_file, "w") as f:
-        f.write(json_data)
+    # Merge spot data into the perp candlesticks based on the resampled time index.
+    candlesticks = perp_candles.join(spot_data, how='outer')
     
-    print(f"Saved candlestick JSON data to {output_file}")
+    # Fill missing spot data with 0.
+    candlesticks['spot_net_volume_delta'] = candlesticks['spot_net_volume_delta'].fillna(0)
+    candlesticks['spot_volume'] = candlesticks['spot_volume'].fillna(0)
+    
+    # Define the output JSON filename.
+    output_file = "BTCUSDT-candlesticks-2025-03-17.json"
+    
+    # Export the merged candlestick data to JSON.
+    export_candles_to_json(candlesticks, output_file)
 
 if __name__ == "__main__":
     main()
