@@ -2,7 +2,7 @@
 import { Chart } from './Chart.js';
 import { VolumeChart } from './volume.js';
 import { TapeSpeed } from './tapeSpeed.js';
-import { CVD } from './cvd.js';
+import PerpImbalance from './PerpImbalance.js';
 
 export class ChartCanvas {
 	/**
@@ -20,7 +20,7 @@ export class ChartCanvas {
 		this.data = (config.data || []).sort((a, b) => a.time - b.time);
 		this.volumeData = [];
 		this.tapeSpeedData = [];
-		this.cvdData = [];
+		this.perpImbalanceData = [];
 
 		// Instantiate the Chart (price chart) instance.
 		this.chart = new Chart({
@@ -41,11 +41,10 @@ export class ChartCanvas {
 			lineWidth: 1,
 			dashPattern: []
 		});
-		this.cvdRenderer = new CVD({
-			width: config.candleOptions.width,
-			gap: config.candleOptions.gap || 0,
-			upColor: config.candleOptions.upColor,
-			downColor: config.candleOptions.downColor
+		// Instantiate PerpImbalance with similar options.
+		this.perpImbalance = new PerpImbalance({
+			barWidth: 1 / this.dpr,
+			gap: config.candleOptions.gap || 0
 		});
 
 		// Pan offsets (updated by panning from overlay events).
@@ -86,7 +85,8 @@ export class ChartCanvas {
 		// Define panel heights.
 		const pricePanelHeight = this.height * 0.6;
 		const volumePanelHeight = this.height * 0.2;
-		const cvdPanelHeight = this.height - pricePanelHeight - volumePanelHeight;
+		// The remaining panel is for perp imbalance.
+		const imbalancePanelHeight = this.height - pricePanelHeight - volumePanelHeight;
 
 		// Render the price chart.
 		this.ctx.save();
@@ -119,7 +119,7 @@ export class ChartCanvas {
 			this.dpr
 		);
 
-		// Draw separator between volume and CVD panels.
+		// Draw separator between volume and imbalance panels.
 		this.ctx.beginPath();
 		this.ctx.moveTo(0, pricePanelHeight + volumePanelHeight);
 		this.ctx.lineTo(this.width, pricePanelHeight + volumePanelHeight);
@@ -127,15 +127,25 @@ export class ChartCanvas {
 		this.ctx.lineWidth = 1;
 		this.ctx.stroke();
 
-		// Render the CVD candlestick chart.
-		this.cvdRenderer.render(
+		// Get visible time range from chart's scaling engine if available.
+		const visibleMinTime = this.chart.scalingEngine
+			? this.chart.scalingEngine.minTime
+			: this.perpImbalanceData[0]?.time;
+		const visibleMaxTime = this.chart.scalingEngine
+			? this.chart.scalingEngine.maxTime
+			: this.perpImbalanceData[this.perpImbalanceData.length - 1]?.time;
+
+		// Render the Perp Imbalance background.
+		this.perpImbalance.render(
 			this.ctx,
-			this.cvdData,
+			this.perpImbalanceData,
 			0,
 			pricePanelHeight + volumePanelHeight,
 			this.width,
-			cvdPanelHeight,
-			this.panTimeOffset
+			imbalancePanelHeight,
+			this.panTimeOffset,
+			visibleMinTime,
+			visibleMaxTime
 		);
 
 		// Draw axes for the price panel.
@@ -181,8 +191,13 @@ export class ChartCanvas {
 		this.render();
 	}
 
-	setCvdData(cvdData) {
-		this.cvdData = cvdData.sort((a, b) => a.time - b.time);
+	/**
+	 * Set the data for the Perp Imbalance rendering.
+	 * Each data point should contain time, open, and close values.
+	 * @param {Array} perpImbalanceData
+	 */
+	setPerpImbalanceData(perpImbalanceData) {
+		this.perpImbalanceData = perpImbalanceData.sort((a, b) => a.time - b.time);
 		this.render();
 	}
 }

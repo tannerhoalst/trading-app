@@ -35,29 +35,28 @@
 			}));
 			chartInstance.setVolumeData(volumeData);
 
-			// Set CVD data using perp_net_volume_delta.
-			let cumulative = 0;
-			const cvdData = data.map((item) => {
-				const open = cumulative;
-				cumulative += item.perp_net_volume_delta;
-				const close = cumulative;
+			let perpCumulative = 0;
+			let spotCumulative = 0;
+			const perpImbalanceData = data.map((item) => {
+				// Record the starting cumulative values as the open.
+				const open = { perp: perpCumulative, spot: spotCumulative };
+
+				// Update cumulative values using net volume deltas.
+				perpCumulative += item.perp_net_volume_delta;
+				spotCumulative += item.spot_net_volume_delta;
+
+				// Record the new cumulative values as the close.
+				const close = { perp: perpCumulative, spot: spotCumulative };
+
 				return {
 					time: item.time,
 					open,
-					high: Math.max(open, close),
-					low: Math.min(open, close),
-					close,
-					value: close,
-					color: '#134965'
+					close
 				};
 			});
-			chartInstance.setCvdData(cvdData);
 
-			// Set indicator window sizes on the CVD renderer.
-			chartInstance.cvdRenderer.setIndicatorOptions({
-				maWindowSize: 200,
-				stdWindowSize: 200
-			});
+			// Pass the imbalance data to your chart.
+			chartInstance.setPerpImbalanceData(perpImbalanceData);
 
 			// (Optional) Tape speed data can be added here.
 
