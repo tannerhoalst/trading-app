@@ -17,17 +17,25 @@
 			const data = await response.json();
 
 			// Set candlestick data.
-			chartInstance.setData(data);
+			const candleData = data.map((item) => ({
+				time: item.time,
+				open: item.open,
+				high: item.high,
+				low: item.low,
+				close: item.close,
+				volume: item.perp_volume
+			}));
+			chartInstance.setData(candleData);
 
-			// Map volume data.
+			// Map volume data (using perp_volume; adjust if needed).
 			const volumeData = data.map((item) => ({
 				time: item.time,
-				value: item.perp_volume,
+				value: item.perp_volume, // Use item.spot_volume or a combination if needed.
 				color: '#134965'
 			}));
 			chartInstance.setVolumeData(volumeData);
 
-			// Set CVD data.
+			// Set CVD data using perp_net_volume_delta.
 			let cumulative = 0;
 			const cvdData = data.map((item) => {
 				const open = cumulative;
@@ -99,14 +107,12 @@
 		width: 100%;
 		height: 100%;
 	}
-	/* The chart canvas retains the background color for the chart */
 	.chart-canvas {
 		width: 100%;
 		height: 100%;
 		display: block;
 		background-color: #000101;
 	}
-	/* The overlay canvas is transparent so only the crosshair shows over the chart */
 	.overlay-canvas {
 		position: absolute;
 		top: 0;
