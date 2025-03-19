@@ -10,7 +10,7 @@
 
 	async function loadCandles() {
 		try {
-			const response = await fetch('BTCUSDT-aggTrades-2025-02-23_filtered.json');
+			const response = await fetch('BTCUSDT-candlesticks-2025-03-17.json');
 			if (!response.ok) {
 				throw new Error(`HTTP error! status: ${response.status}`);
 			}
@@ -22,7 +22,7 @@
 			// Map volume data.
 			const volumeData = data.map((item) => ({
 				time: item.time,
-				value: item.volume,
+				value: item.perp_volume,
 				color: '#134965'
 			}));
 			chartInstance.setVolumeData(volumeData);
@@ -31,7 +31,7 @@
 			let cumulative = 0;
 			const cvdData = data.map((item) => {
 				const open = cumulative;
-				cumulative += item.net_volume_delta;
+				cumulative += item.perp_net_volume_delta;
 				const close = cumulative;
 				return {
 					time: item.time,
