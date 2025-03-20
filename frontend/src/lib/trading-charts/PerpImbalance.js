@@ -1,5 +1,7 @@
 // PerpImbalance.js
 
+import { Line } from './line.js';
+
 class PerpImbalance {
 	/**
 	 * Creates a new instance of the PerpImbalance indicator.
@@ -12,44 +14,53 @@ class PerpImbalance {
 			barWidth: options.barWidth || 1, // default to 1px if not provided
 			gap: options.gap !== undefined ? options.gap : 0
 		};
+		// Set an alpha parameter for the exponential transformation.
+		this.alpha = options.alpha || 0.15;
 	}
 
 	/**
-	 * Returns an RGBA color string based on the raw difference using the provided global min and max.
-	 * The absolute value of the normalized difference determines the opacity.
+	 * Applies an exponential transformation to emphasize extremes.
+	 * The input value should be in the range [-0.5, 0.5]. The function maps -0.5 to -1 and 0.5 to 1.
 	 *
-	 * @param {number} raw - The raw difference (perp - spot) for a data point.
-	 * @param {number} globalMin - The global minimum raw difference.
-	 * @param {number} globalMax - The global maximum raw difference.
+	 * @param {number} x - The value (normalized value minus 0.5).
+	 * @param {number} alpha - A parameter controlling the steepness.
+	 * @returns {number} - The transformed value in approximately [-1, 1].
+	 */
+	expTransform(x, alpha) {
+		// x is in [-0.5, 0.5]. Compute the exponential transformation.
+		const absx = Math.abs(x);
+		const factor = (Math.exp(absx / alpha) - 1) / (Math.exp(0.5 / alpha) - 1);
+		return Math.sign(x) * factor;
+	}
+
+	/**
+	 * Returns an RGBA color string based on the relative percentage difference.
+	 * If the relative value is 1 (or near 1) the result is pure red,
+	 * if -1 (or near -1) it's pure blue, with opacity proportional to the magnitude.
+	 *
+	 * @param {number} relative - The computed value in the range [-1, 1].
 	 * @returns {string} - An RGBA color string.
 	 */
-	getColor(raw, globalMin, globalMax) {
-		if (globalMax === globalMin) {
-			if (raw > 0) return 'rgba(255, 0, 0, 1)';
-			else if (raw < 0) return 'rgba(0, 0, 255, 1)';
-			else return 'rgba(0, 0, 0, 1)';
+	getRelativeColor(relative) {
+		// Clamp to [-1, 1]
+		const clamped = Math.max(-1, Math.min(1, relative));
+		const opacity = Math.abs(clamped);
+		if (clamped > 0) {
+			return `rgba(255, 0, 0, ${opacity})`;
+		} else if (clamped < 0) {
+			return `rgba(0, 0, 255, ${opacity})`;
+		} else {
+			return 'rgba(0, 0, 0, 1)';
 		}
-		let normalized = ((raw - globalMin) / (globalMax - globalMin)) * 2 - 1;
-		normalized = Math.max(-1, Math.min(1, normalized));
-		const opacity = Math.abs(normalized);
-		return normalized > 0
-			? `rgba(255, 0, 0, ${opacity})`
-			: normalized < 0
-				? `rgba(0, 0, 255, ${opacity})`
-				: 'rgba(0, 0, 0, 1)';
 	}
 
 	/**
-	 * Renders the background for each data point based on its perp imbalance.
-	 * Each data point is drawn as a 1px‑wide vertical rectangle.
-	 * The x position is calculated similarly to VolumeChart:
-	 *   xCenter = xOrigin + i * (barWidth + gapCss) + barWidth/2 + panTimeOffset.
-	 *
-	 * Global min and max values (computed from the entire data array) are used for normalization.
+	 * Renders the background bars and then draws two lines for the perp and spot CVD values.
+	 * The background bars are colored based on a weighted relative difference that uses an exponential
+	 * transformation to accentuate the extremes.
 	 *
 	 * @param {CanvasRenderingContext2D} ctx - The canvas drawing context.
-	 * @param {Array} data - Array of data objects (each with a "time" property and either:
-	 *     legacy: { perpCvd, spotCvd } or new: { open: {...}, close: { perp, spot } }).
+	 * @param {Array} data - Array of data objects.
 	 * @param {number} xOrigin - The x-coordinate of the panel.
 	 * @param {number} yOrigin - The y-coordinate of the panel.
 	 * @param {number} panelWidth - The width of the panel.
@@ -62,47 +73,103 @@ class PerpImbalance {
 		const barWidth = this.options.barWidth;
 		const gapCss = this.options.gap;
 
-		// Compute global min and max raw differences over the entire dataset.
-		let globalMin = Infinity;
-		let globalMax = -Infinity;
+		// Compute the individual min/max for perp and spot CVD.
+		let perpMin = Infinity,
+			perpMax = -Infinity;
+		let spotMin = Infinity,
+			spotMax = -Infinity;
 		for (let i = 0; i < data.length; i++) {
 			const d = data[i];
-			let raw;
+			let perpVal, spotVal;
 			if (d.close && d.close.perp != null && d.close.spot != null) {
-				raw = d.close.perp - d.close.spot;
+				perpVal = d.close.perp;
+				spotVal = d.close.spot;
 			} else if (d.perpCvd != null && d.spotCvd != null) {
-				raw = d.perpCvd - d.spotCvd;
+				perpVal = d.perpCvd;
+				spotVal = d.spotCvd;
 			} else {
 				continue;
 			}
-			if (raw < globalMin) globalMin = raw;
-			if (raw > globalMax) globalMax = raw;
+			perpMin = Math.min(perpMin, perpVal);
+			perpMax = Math.max(perpMax, perpVal);
+			spotMin = Math.min(spotMin, spotVal);
+			spotMax = Math.max(spotMax, spotVal);
 		}
 
+		// Clip drawing to panel area.
 		ctx.save();
 		ctx.beginPath();
 		ctx.rect(xOrigin, yOrigin, panelWidth, panelHeight);
 		ctx.clip();
 
-		// Iterate over data by index.
+		// Render background bars using the exponential weighting.
 		for (let i = 0; i < data.length; i++) {
 			const d = data[i];
-			let raw;
+			let perpVal, spotVal;
 			if (d.close && d.close.perp != null && d.close.spot != null) {
-				raw = d.close.perp - d.close.spot;
+				perpVal = d.close.perp;
+				spotVal = d.close.spot;
 			} else if (d.perpCvd != null && d.spotCvd != null) {
-				raw = d.perpCvd - d.spotCvd;
+				perpVal = d.perpCvd;
+				spotVal = d.spotCvd;
 			} else {
 				continue;
 			}
-			const fillColor = this.getColor(raw, globalMin, globalMax);
-			// Compute x position using the same logic as VolumeChart.
-			// xCenter = xOrigin + i * (barWidth + gapCss) + barWidth/2 + panTimeOffset.
+			const perpPct = (perpVal - perpMin) / (perpMax - perpMin); // [0, 1]
+			const spotPct = (spotVal - spotMin) / (spotMax - spotMin); // [0, 1]
+
+			// Shift to [-0.5, 0.5]
+			const shiftedPerp = perpPct - 0.5;
+			const shiftedSpot = spotPct - 0.5;
+			// Apply the exponential transformation.
+			const weightedPerp = this.expTransform(shiftedPerp, this.alpha);
+			const weightedSpot = this.expTransform(shiftedSpot, this.alpha);
+			// Compute relative difference.
+			const relative = weightedPerp - weightedSpot;
+
+			const fillColor = this.getRelativeColor(relative);
+
 			const xCenter = xOrigin + i * (barWidth + gapCss) + barWidth / 2 + panTimeOffset;
 			const xBar = xCenter - barWidth / 2;
 			ctx.fillStyle = fillColor;
 			ctx.fillRect(xBar, yOrigin, barWidth, panelHeight);
 		}
+
+		// ----------------------------
+		// PART 2: CVD Lines (Percentage Scaling)
+		// ----------------------------
+		const perpLineDataPct = [];
+		const spotLineDataPct = [];
+		for (let i = 0; i < data.length; i++) {
+			const d = data[i];
+			let perpVal, spotVal;
+			if (d.close && d.close.perp != null && d.close.spot != null) {
+				perpVal = d.close.perp;
+				spotVal = d.close.spot;
+			} else if (d.perpCvd != null && d.spotCvd != null) {
+				perpVal = d.perpCvd;
+				spotVal = d.spotCvd;
+			} else {
+				continue;
+			}
+			const perpPct = (perpVal - perpMin) / (perpMax - perpMin);
+			const spotPct = (spotVal - spotMin) / (spotMax - spotMin);
+			perpLineDataPct.push({ time: i, value: perpPct });
+			spotLineDataPct.push({ time: i, value: spotPct });
+		}
+
+		const xMapper = (time) => xOrigin + time * (barWidth + gapCss) + barWidth / 2 + panTimeOffset;
+		// For percentage data, 0 maps to the bottom and 1 maps to the top.
+		const yMapperPct = (value) => yOrigin + panelHeight - value * panelHeight;
+
+		// Render the white perp CVD line.
+		const perpLine = new Line({ lineColor: 'white', lineWidth: 1 });
+		perpLine.render(ctx, perpLineDataPct, xMapper, yMapperPct);
+
+		// Render the green spot CVD line.
+		const spotLine = new Line({ lineColor: 'yellow', lineWidth: 1 });
+		spotLine.render(ctx, spotLineDataPct, xMapper, yMapperPct);
+
 		ctx.restore();
 	}
 }
