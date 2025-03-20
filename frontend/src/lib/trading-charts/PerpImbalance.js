@@ -15,7 +15,7 @@ class PerpImbalance {
 			gap: options.gap !== undefined ? options.gap : 0
 		};
 		// Set an alpha parameter for the exponential transformation.
-		this.alpha = options.alpha || 0.15;
+		this.alpha = options.alpha || 0.125;
 	}
 
 	/**
