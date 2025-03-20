@@ -104,30 +104,41 @@ def export_candles_to_json(df, output_file):
     print(f"Saved candlestick JSON data to {output_file}")
 
 def main():
-    # Define file names.
-    perp_file = "BTCUSDT-perp-trades-2025-03-17.csv"
-    spot_file = "BTCUSDT-spot-trades-2025-03-17.csv"
-    
+    # List of dates to process.
+    dates = ["2025-03-17", "2025-03-18", "2025-03-19"]
     resample_interval = '15s'
     
-    # Generate candlesticks from the perp data.
-    perp_candles = generate_perp_candlesticks(perp_file, resample_interval)
+    # Container for all candlesticks across the dates.
+    all_candlesticks = pd.DataFrame()
     
-    # Generate spot data (net delta and volume in USD).
-    spot_data = generate_spot_net_delta(spot_file, resample_interval)
+    for date in dates:
+        # Construct file names based on the date.
+        perp_file = f"BTCUSDT-perp-trades-{date}.csv"
+        spot_file = f"BTCUSDT-spot-trades-{date}.csv"
+        print(f"Processing files: {perp_file} and {spot_file}")
+        
+        # Generate candlesticks from the perp trades CSV.
+        perp_candles = generate_perp_candlesticks(perp_file, resample_interval)
+        
+        # Generate spot trade data (net delta and USD volume).
+        spot_data = generate_spot_net_delta(spot_file, resample_interval)
+        
+        # Merge spot data into the perp candlesticks based on the resampled time index.
+        candlesticks = perp_candles.join(spot_data, how='outer')
+        candlesticks['spot_net_volume_delta'] = candlesticks['spot_net_volume_delta'].fillna(0)
+        candlesticks['spot_volume'] = candlesticks['spot_volume'].fillna(0)
+        
+        # Concatenate the current day's candlesticks with the overall DataFrame.
+        all_candlesticks = pd.concat([all_candlesticks, candlesticks])
     
-    # Merge spot data into the perp candlesticks based on the resampled time index.
-    candlesticks = perp_candles.join(spot_data, how='outer')
-    
-    # Fill missing spot data with 0.
-    candlesticks['spot_net_volume_delta'] = candlesticks['spot_net_volume_delta'].fillna(0)
-    candlesticks['spot_volume'] = candlesticks['spot_volume'].fillna(0)
+    # Sort by datetime index.
+    all_candlesticks.sort_index(inplace=True)
     
     # Define the output JSON filename.
-    output_file = "BTCUSDT-candlesticks-2025-03-17.json"
+    output_file = "BTCUSDT-candlesticks-2025-03-17-19.json"
     
     # Export the merged candlestick data to JSON.
-    export_candles_to_json(candlesticks, output_file)
+    export_candles_to_json(all_candlesticks, output_file)
 
 if __name__ == "__main__":
     main()

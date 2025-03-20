@@ -1,3 +1,5 @@
 # Ignore all CSV files
 *.csv
 
+# Ignore all JSON files
+*.json
