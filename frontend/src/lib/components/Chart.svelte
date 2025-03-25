@@ -75,8 +75,8 @@
 				gap: 0,
 				upColor: '#00C531',
 				downColor: '#FF5F5F',
-				wickUpColor: '#3B3B3B',
-				wickDownColor: '#3B3B3B'
+				wickUpColor: '#848484',
+				wickDownColor: '#848484'
 			},
 			rightMargin: 40,
 			data: [] // Optionally pass initial data.
