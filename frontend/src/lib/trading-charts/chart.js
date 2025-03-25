@@ -18,7 +18,7 @@ export class Chart {
 		// Instantiate deviation bands.
 		this.deviationBands = new DeviationBands({
 			multiplier: 2.5,
-			lineColor: '#FF0000',
+			lineColor: '#3B3B3B',
 			lineWidth: 1
 		});
 

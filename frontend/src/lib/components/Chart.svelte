@@ -73,10 +73,10 @@
 			candleOptions: {
 				width: 1 / (window.devicePixelRatio || 1),
 				gap: 0,
-				upColor: '#4AFEB4',
-				downColor: '#FE4976',
-				wickUpColor: '#828DA1',
-				wickDownColor: '#828DA1'
+				upColor: '#00C531',
+				downColor: '#FF5F5F',
+				wickUpColor: '#3B3B3B',
+				wickDownColor: '#3B3B3B'
 			},
 			rightMargin: 40,
 			data: [] // Optionally pass initial data.
@@ -110,7 +110,7 @@
 		width: 100%;
 		height: 100%;
 		display: block;
-		background-color: #000101;
+		background-color: #ffffff;
 	}
 	.overlay-canvas {
 		position: absolute;
