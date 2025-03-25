@@ -13,10 +13,10 @@ export class OverlayCanvas {
 		this.dpr = window.devicePixelRatio || 1;
 		this.resizeCanvas();
 
-		// Instantiate the crosshair.
+		// Instantiate the crosshair with an adjusted line width.
 		this.crosshair = new Crosshair({
-			color: 'rgba(255,255,255,0.8)',
-			lineWidth: 1,
+			color: '#666666',
+			lineWidth: 1 / this.dpr,
 			dashPattern: [4, 4]
 		});
 
