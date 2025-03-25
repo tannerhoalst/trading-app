@@ -1,4 +1,3 @@
-// ChartCanvas.js
 import { Chart } from './Chart.js';
 import { VolumeChart } from './volume.js';
 import { TapeSpeed } from './tapeSpeed.js';
@@ -127,25 +126,17 @@ export class ChartCanvas {
 		this.ctx.lineWidth = 1;
 		this.ctx.stroke();
 
-		// Get visible time range from chart's scaling engine if available.
-		const visibleMinTime = this.chart.scalingEngine
-			? this.chart.scalingEngine.minTime
-			: this.perpImbalanceData[0]?.time;
-		const visibleMaxTime = this.chart.scalingEngine
-			? this.chart.scalingEngine.maxTime
-			: this.perpImbalanceData[this.perpImbalanceData.length - 1]?.time;
+		// Update PerpImbalance dimensions for its panel.
+		this.perpImbalance.updateDimensions(this.width, imbalancePanelHeight);
 
-		// Render the Perp Imbalance background.
+		// Render the Perp Imbalance using the new API (only 6 parameters).
 		this.perpImbalance.render(
 			this.ctx,
-			this.perpImbalanceData,
 			0,
 			pricePanelHeight + volumePanelHeight,
 			this.width,
 			imbalancePanelHeight,
-			this.panTimeOffset,
-			visibleMinTime,
-			visibleMaxTime
+			this.panTimeOffset
 		);
 
 		// Draw axes for the price panel.
@@ -198,6 +189,8 @@ export class ChartCanvas {
 	 */
 	setPerpImbalanceData(perpImbalanceData) {
 		this.perpImbalanceData = perpImbalanceData.sort((a, b) => a.time - b.time);
+		// Update the PerpImbalance instance with new data so it rebuilds the pixel map.
+		this.perpImbalance.updateData(this.perpImbalanceData);
 		this.render();
 	}
 }

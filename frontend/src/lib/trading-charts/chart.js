@@ -158,6 +158,7 @@ export class Chart {
 	 * @param {number} panelHeight - The visible height of the chart section.
 	 */
 	render(ctx, x, y, panelWidth, panelHeight) {
+		console.log('rendering chart.js');
 		if (!this.data.length) return;
 
 		// The offscreen canvas covers the full chart width and has extra vertical padding.
