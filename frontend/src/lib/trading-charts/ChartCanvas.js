@@ -1,3 +1,5 @@
+// ChartCanvas.js
+
 import { Chart } from './Chart.js';
 import { VolumeChart } from './volume.js';
 import { TapeSpeed } from './tapeSpeed.js';
@@ -7,6 +9,11 @@ export class ChartCanvas {
 	/**
 	 * @param {HTMLCanvasElement} canvas - The canvas element for static rendering.
 	 * @param {Object} config - Configuration options.
+	 *   Expected properties:
+	 *     - data: initial candle data
+	 *     - candleOptions: options for the candle chart
+	 *     - rightMargin: right margin for the price axis
+	 *     - tapeSpeed: (boolean) if true, render the tape speed indicator; otherwise render volume.
 	 */
 	constructor(canvas, config = {}) {
 		this.canvas = canvas;
@@ -20,6 +27,9 @@ export class ChartCanvas {
 		this.volumeData = [];
 		this.tapeSpeedData = [];
 		this.perpImbalanceData = [];
+
+		// Flag to decide which indicator to render.
+		this.tapeSpeedEnabled = config.tapeSpeed === true;
 
 		// Instantiate the Chart (price chart) instance.
 		this.chart = new Chart({
@@ -83,22 +93,20 @@ export class ChartCanvas {
 
 		// Define panel heights.
 		const pricePanelHeight = this.height * 0.6;
-		const volumePanelHeight = this.height * 0.2;
-		// The remaining panel is for perp imbalance.
-		const imbalancePanelHeight = this.height - pricePanelHeight - volumePanelHeight;
+		const indicatorPanelHeight = this.height * 0.2; // used for volume OR tape speed
+		const imbalancePanelHeight = this.height - pricePanelHeight - indicatorPanelHeight;
 
 		// Render the price chart.
 		this.ctx.save();
 		this.ctx.beginPath();
 		this.ctx.rect(0, 0, this.width, pricePanelHeight);
 		this.ctx.clip();
-		// Pass pan offsets.
 		this.chart.panTimeOffset = this.panTimeOffset;
 		this.chart.panPriceOffset = this.panPriceOffset;
 		this.chart.render(this.ctx, 0, 0, this.width, pricePanelHeight);
 		this.ctx.restore();
 
-		// Draw separator between price and volume panels.
+		// Separator between price and indicator panels.
 		this.ctx.beginPath();
 		this.ctx.moveTo(0, pricePanelHeight);
 		this.ctx.lineTo(this.width, pricePanelHeight);
@@ -106,34 +114,50 @@ export class ChartCanvas {
 		this.ctx.lineWidth = 1;
 		this.ctx.stroke();
 
-		// Render the volume chart.
-		this.volumeChart.render(
-			this.ctx,
-			this.volumeData,
-			0,
-			pricePanelHeight,
-			this.width,
-			volumePanelHeight,
-			this.panTimeOffset,
-			this.dpr
-		);
+		// Inside ChartCanvas.render(), in the tapeSpeedEnabled branch:
+		if (this.tapeSpeedEnabled) {
+			// Use the full chart width from the candle chart’s offscreen canvas.
+			const totalChartWidth = this.chart.offscreenCanvas.width / this.dpr;
+			// Update tape speed dimensions before rendering.
+			this.tapeSpeed.updateDimensions(totalChartWidth, this.width, indicatorPanelHeight, this.dpr);
+			// Render tape speed indicator.
+			this.tapeSpeed.render(
+				this.ctx,
+				0,
+				pricePanelHeight,
+				this.width,
+				indicatorPanelHeight,
+				this.panTimeOffset,
+				this.dpr
+			);
+		} else {
+			// Render volume indicator.
+			this.volumeChart.render(
+				this.ctx,
+				this.volumeData,
+				0,
+				pricePanelHeight,
+				this.width,
+				indicatorPanelHeight,
+				this.panTimeOffset,
+				this.dpr
+			);
+		}
 
-		// Draw separator between volume and imbalance panels.
+		// Separator between indicator and imbalance panels.
 		this.ctx.beginPath();
-		this.ctx.moveTo(0, pricePanelHeight + volumePanelHeight);
-		this.ctx.lineTo(this.width, pricePanelHeight + volumePanelHeight);
+		this.ctx.moveTo(0, pricePanelHeight + indicatorPanelHeight);
+		this.ctx.lineTo(this.width, pricePanelHeight + indicatorPanelHeight);
 		this.ctx.strokeStyle = '#666';
 		this.ctx.lineWidth = 1;
 		this.ctx.stroke();
 
 		// Update PerpImbalance dimensions for its panel.
 		this.perpImbalance.updateDimensions(this.width, imbalancePanelHeight);
-
-		// Render the Perp Imbalance using the new API (only 6 parameters).
 		this.perpImbalance.render(
 			this.ctx,
 			0,
-			pricePanelHeight + volumePanelHeight,
+			pricePanelHeight + indicatorPanelHeight,
 			this.width,
 			imbalancePanelHeight,
 			this.panTimeOffset
@@ -178,7 +202,9 @@ export class ChartCanvas {
 	}
 
 	setTapeSpeedData(tapeSpeedData) {
+		console.log('setting tape speed data');
 		this.tapeSpeedData = tapeSpeedData.sort((a, b) => a.time - b.time);
+		this.tapeSpeed.updateData(this.tapeSpeedData);
 		this.render();
 	}
 
@@ -189,7 +215,6 @@ export class ChartCanvas {
 	 */
 	setPerpImbalanceData(perpImbalanceData) {
 		this.perpImbalanceData = perpImbalanceData.sort((a, b) => a.time - b.time);
-		// Update the PerpImbalance instance with new data so it rebuilds the pixel map.
 		this.perpImbalance.updateData(this.perpImbalanceData);
 		this.render();
 	}

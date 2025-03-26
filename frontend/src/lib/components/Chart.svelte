@@ -27,13 +27,18 @@
 			}));
 			chartInstance.setData(candleData);
 
-			// Map volume data (using perp_volume; adjust if needed).
 			const volumeData = data.map((item) => ({
 				time: item.time,
-				value: item.perp_volume, // Use item.spot_volume or a combination if needed.
+				value: item.perp_volume,
 				color: '#134965'
 			}));
 			chartInstance.setVolumeData(volumeData);
+
+			const rawTapeSpeedData = data.map((item) => ({
+				time: item.time,
+				value: item.number_of_trades
+			}));
+			chartInstance.setTapeSpeedData(rawTapeSpeedData);
 
 			let perpCumulative = 0;
 			let spotCumulative = 0;
@@ -79,7 +84,8 @@
 				wickDownColor: '#848484'
 			},
 			rightMargin: 40,
-			data: [] // Optionally pass initial data.
+			tapeSpeed: true,
+			data: []
 		});
 
 		// Create the overlay instance and pass the static chart instance.

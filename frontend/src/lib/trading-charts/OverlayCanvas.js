@@ -17,7 +17,7 @@ export class OverlayCanvas {
 		this.crosshair = new Crosshair({
 			color: '#666666',
 			lineWidth: 1 / this.dpr,
-			dashPattern: [4, 4]
+			dashPattern: [1, 3]
 		});
 
 		// State for panning.
@@ -86,7 +86,6 @@ export class OverlayCanvas {
 
 	onMouseUp(e) {
 		this.isDragging = false;
-		this.chartCanvasInstance.render();
 		this.renderCrosshair();
 	}
 

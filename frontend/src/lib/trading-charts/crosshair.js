@@ -11,7 +11,7 @@ export class Crosshair {
 		this.options = {
 			color: options.color || 'rgba(255,255,255,0.7)',
 			lineWidth: options.lineWidth || 1,
-			dashPattern: options.dashPattern || [4, 4]
+			dashPattern: options.dashPattern || [1, 3]
 		};
 		this.x = 0;
 		this.y = 0;
