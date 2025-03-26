@@ -19,6 +19,8 @@ export class TapeSpeed {
 		this.totalChartWidth = 0; // full width (in CSS pixels) for the entire tape speed line
 		this.visibleWidth = 0; // visible panel width
 		this.visibleHeight = 0; // visible panel height
+		// Cached mapped points.
+		this.mappedPoints = [];
 	}
 
 	/**
@@ -27,6 +29,8 @@ export class TapeSpeed {
 	 */
 	updateData(data) {
 		this.data = data.sort((a, b) => a.time - b.time);
+		// Rebuild the pixel map since data changed.
+		this.updatePixelMap();
 	}
 
 	/**
@@ -39,6 +43,7 @@ export class TapeSpeed {
 	 * @param {number} dpr - Device pixel ratio.
 	 */
 	updateDimensions(totalChartWidth, visibleWidth, visibleHeight, dpr) {
+		console.log('tape speed dimensions');
 		this.totalChartWidth = totalChartWidth;
 		this.visibleWidth = visibleWidth;
 		this.visibleHeight = visibleHeight;
@@ -53,34 +58,51 @@ export class TapeSpeed {
 	 * Pre-render the tape speed line on the offscreen canvas.
 	 */
 	updatePixelMap() {
+		console.log('tape speed pixel map');
 		if (!this.data.length) return;
-		// Determine full time domain.
+
+		// Determine full time and value domains.
 		const times = this.data.map((point) => point.time);
 		const minTime = Math.min(...times);
 		const maxTime = Math.max(...times);
-		// Determine value domain.
+
 		const values = this.data.map((point) => point.value);
 		const minValue = Math.min(...values);
 		const maxValue = Math.max(...values);
 		const valueRange = maxValue - minValue || 1;
 
-		// xMapper: Map a time value over the full offscreen width.
-		const xMapper = (time) => {
-			const scale = this.totalChartWidth / (maxTime - minTime);
-			return (time - minTime) * scale;
-		};
+		// Compute scale for x mapping.
+		const xScale = this.totalChartWidth / (maxTime - minTime);
 
-		// yMapper: Map a value to a y-coordinate (inverting so higher values are toward the top).
-		const yMapper = (value) => {
-			return (
-				this.padding + this.visibleHeight - ((value - minValue) / valueRange) * this.visibleHeight
-			);
-		};
+		// Precompute mapped points.
+		this.mappedPoints = this.data.map((point) => {
+			const x = (point.time - minTime) * xScale;
+			const y =
+				this.padding +
+				this.visibleHeight -
+				((point.value - minValue) / valueRange) * this.visibleHeight;
+			return { x, y };
+		});
 
 		// Clear the offscreen canvas.
 		this.offscreenCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight + 2 * this.padding);
-		// Render the line onto the offscreen canvas.
-		this.line.render(this.offscreenCtx, this.data, xMapper, yMapper);
+
+		// Draw the line using cached mapped points.
+		this.offscreenCtx.save();
+		this.offscreenCtx.beginPath();
+		if (this.mappedPoints.length) {
+			this.offscreenCtx.moveTo(this.mappedPoints[0].x, this.mappedPoints[0].y);
+			for (let i = 1; i < this.mappedPoints.length; i++) {
+				this.offscreenCtx.lineTo(this.mappedPoints[i].x, this.mappedPoints[i].y);
+			}
+		}
+		this.offscreenCtx.strokeStyle = this.line.options.lineColor;
+		this.offscreenCtx.lineWidth = this.line.options.lineWidth;
+		if (this.line.options.dashPattern.length > 0) {
+			this.offscreenCtx.setLineDash(this.line.options.dashPattern);
+		}
+		this.offscreenCtx.stroke();
+		this.offscreenCtx.restore();
 	}
 
 	/**
@@ -96,7 +118,7 @@ export class TapeSpeed {
 	 */
 	render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset, dpr) {
 		if (!this.data.length) return;
-		// Here, panTimeOffset shifts the source rectangle (just like in Chart.js).
+		// panTimeOffset shifts the source rectangle (just like in Chart.js).
 		const sx = -panTimeOffset;
 		// Use the same top padding as when rendering offscreen.
 		const sy = this.padding;

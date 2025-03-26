@@ -114,13 +114,9 @@ export class ChartCanvas {
 		this.ctx.lineWidth = 1;
 		this.ctx.stroke();
 
-		// Inside ChartCanvas.render(), in the tapeSpeedEnabled branch:
+		// Render indicator panel.
 		if (this.tapeSpeedEnabled) {
-			// Use the full chart width from the candle chart’s offscreen canvas.
-			const totalChartWidth = this.chart.offscreenCanvas.width / this.dpr;
-			// Update tape speed dimensions before rendering.
-			this.tapeSpeed.updateDimensions(totalChartWidth, this.width, indicatorPanelHeight, this.dpr);
-			// Render tape speed indicator.
+			// For panning, simply render using the existing offscreen canvas.
 			this.tapeSpeed.render(
 				this.ctx,
 				0,
@@ -185,6 +181,12 @@ export class ChartCanvas {
 
 	handleResize() {
 		this.resizeCanvas();
+		// Update tape speed dimensions on resize.
+		if (this.tapeSpeedEnabled) {
+			const totalChartWidth = this.chart.offscreenCanvas.width / this.dpr;
+			const indicatorPanelHeight = this.height * 0.2;
+			this.tapeSpeed.updateDimensions(totalChartWidth, this.width, indicatorPanelHeight, this.dpr);
+		}
 		this.render();
 	}
 
@@ -205,6 +207,10 @@ export class ChartCanvas {
 		console.log('setting tape speed data');
 		this.tapeSpeedData = tapeSpeedData.sort((a, b) => a.time - b.time);
 		this.tapeSpeed.updateData(this.tapeSpeedData);
+		// Update dimensions since new data may change the full time range.
+		const totalChartWidth = this.chart.offscreenCanvas.width / this.dpr;
+		const indicatorPanelHeight = this.height * 0.2;
+		this.tapeSpeed.updateDimensions(totalChartWidth, this.width, indicatorPanelHeight, this.dpr);
 		this.render();
 	}
 
