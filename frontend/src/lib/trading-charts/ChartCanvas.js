@@ -31,7 +31,7 @@ export class ChartCanvas {
 		// Flag to decide which indicator to render.
 		this.tapeSpeedEnabled = config.tapeSpeed === true;
 
-		// Instantiate the Chart (price chart) instance.
+		// Instantiate the main Chart (price chart) instance.
 		this.chart = new Chart({
 			data: this.data,
 			candleOptions: config.candleOptions,
@@ -54,6 +54,7 @@ export class ChartCanvas {
 			barWidth: 1 / this.dpr,
 			gap: config.candleOptions.gap || 0
 		});
+		// Pass barWidth and gap to Premium so it matches the Chart.
 		this.premium = new Premium({
 			barWidth: 1 / this.dpr,
 			gap: config.candleOptions.gap || 0
@@ -96,6 +97,7 @@ export class ChartCanvas {
 	 * and premium indicators. Call this when the canvas or data dimensions change.
 	 */
 	updateIndicatorDimensions() {
+		// Compute totalChartWidth from the main chart's offscreen canvas.
 		const totalChartWidth = this.chart.offscreenCanvas.width / this.dpr;
 		// Define panel heights:
 		this.pricePanelHeight = this.height * 0.625; // 62.5% for price chart
@@ -139,7 +141,7 @@ export class ChartCanvas {
 		this.ctx.lineWidth = 1;
 		this.ctx.stroke();
 
-		// Render indicator panel.
+		// Render indicator panel (tape speed or volume).
 		if (this.tapeSpeedEnabled) {
 			this.tapeSpeed.render(
 				this.ctx,
