@@ -1,4 +1,3 @@
-// tapeSpeed.js
 import { Line } from './line.js';
 
 export class TapeSpeed {
@@ -21,6 +20,8 @@ export class TapeSpeed {
 		this.visibleHeight = 0; // visible panel height
 		// Cached mapped points.
 		this.mappedPoints = [];
+		// Flag to indicate if the offscreen canvas needs to be re-rendered.
+		this.pixelMapDirty = true;
 	}
 
 	/**
@@ -29,12 +30,12 @@ export class TapeSpeed {
 	 */
 	updateData(data) {
 		this.data = data.sort((a, b) => a.time - b.time);
-		// Rebuild the pixel map since data changed.
-		this.updatePixelMap();
+		// Mark the pixel map as dirty since the data has changed.
+		this.pixelMapDirty = true;
 	}
 
 	/**
-	 * Update the offscreen canvas dimensions and rebuild the pixel map.
+	 * Update the offscreen canvas dimensions and mark the pixel map as dirty.
 	 *
 	 * @param {number} totalChartWidth - Full width for the tape speed line (in CSS pixels).
 	 *        (Typically derived from the candle chart offscreen canvas width.)
@@ -50,12 +51,15 @@ export class TapeSpeed {
 		this.offscreenCanvas.width = totalChartWidth * dpr;
 		this.offscreenCanvas.height = (visibleHeight + 2 * this.padding) * dpr;
 		this.offscreenCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-		// Pre-render the entire tape speed line.
-		this.updatePixelMap();
+		// Mark the pixel map as dirty since dimensions have changed.
+		this.pixelMapDirty = true;
+		// Optionally, you can update the pixel map immediately here:
+		// this.updatePixelMap();
 	}
 
 	/**
 	 * Pre-render the tape speed line on the offscreen canvas.
+	 * This method is only called when the data or dimensions change.
 	 */
 	updatePixelMap() {
 		console.log('tape speed pixel map');
@@ -87,7 +91,7 @@ export class TapeSpeed {
 		// Clear the offscreen canvas.
 		this.offscreenCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight + 2 * this.padding);
 
-		// Draw the line using cached mapped points.
+		// Draw the tape speed line using cached mapped points.
 		this.offscreenCtx.save();
 		this.offscreenCtx.beginPath();
 		if (this.mappedPoints.length) {
@@ -103,6 +107,21 @@ export class TapeSpeed {
 		}
 		this.offscreenCtx.stroke();
 		this.offscreenCtx.restore();
+
+		// Draw a horizontal dotted line in the middle of the tape speed indicator.
+		this.offscreenCtx.save();
+		this.offscreenCtx.beginPath();
+		this.offscreenCtx.strokeStyle = 'rgba(255,255,255,0.7)';
+		this.offscreenCtx.lineWidth = 1;
+		this.offscreenCtx.setLineDash([1, 3]);
+		const yCenter = this.padding + this.visibleHeight / 2;
+		this.offscreenCtx.moveTo(0, yCenter);
+		this.offscreenCtx.lineTo(this.totalChartWidth, yCenter);
+		this.offscreenCtx.stroke();
+		this.offscreenCtx.restore();
+
+		// Mark the pixel map as up-to-date.
+		this.pixelMapDirty = false;
 	}
 
 	/**
@@ -118,6 +137,10 @@ export class TapeSpeed {
 	 */
 	render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset, dpr) {
 		if (!this.data.length) return;
+		// Only update the pixel map if it is marked dirty.
+		if (this.pixelMapDirty) {
+			this.updatePixelMap();
+		}
 		// panTimeOffset shifts the source rectangle (just like in Chart.js).
 		const sx = -panTimeOffset;
 		// Use the same top padding as when rendering offscreen.

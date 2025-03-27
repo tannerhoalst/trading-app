@@ -34,11 +34,17 @@
 			}));
 			chartInstance.setVolumeData(volumeData);
 
-			const rawTapeSpeedData = data.map((item) => ({
+			const tapeSpeedData = data.map((item) => ({
 				time: item.time,
 				value: item.number_of_trades
 			}));
-			chartInstance.setTapeSpeedData(rawTapeSpeedData);
+			chartInstance.setTapeSpeedData(tapeSpeedData);
+
+			const premiumData = data.map((item) => ({
+				time: item.time,
+				close: { perp: item.close, spot: item.spot_close }
+			}));
+			chartInstance.setPremiumData(premiumData);
 
 			let perpCumulative = 0;
 			let spotCumulative = 0;
@@ -59,13 +65,7 @@
 					close
 				};
 			});
-
-			// Pass the imbalance data to your chart.
 			chartInstance.setPerpImbalanceData(perpImbalanceData);
-
-			// (Optional) Tape speed data can be added here.
-
-			// Render the static chart.
 			chartInstance.render();
 		} catch (error) {
 			console.error('Error loading candle data:', error);

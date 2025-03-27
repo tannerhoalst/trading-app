@@ -1,6 +1,4 @@
-import { Line } from './line.js';
-
-class PerpImbalance {
+export class PerpImbalance {
 	/**
 	 * Creates a new instance of the PerpImbalance indicator.
 	 * @param {Object} options - Options for rendering.
@@ -12,8 +10,6 @@ class PerpImbalance {
 			barWidth: options.barWidth || 1,
 			gap: options.gap !== undefined ? options.gap : 0
 		};
-		// Set an alpha parameter for the exponential transformation.
-		this.alpha = options.alpha || 0.05;
 
 		// Create an offscreen canvas for caching the rendered pixel map.
 		this.offscreenCanvas = document.createElement('canvas');
@@ -32,10 +28,6 @@ class PerpImbalance {
 
 		// Flag to indicate when the offscreen canvas (pixel map) is outdated.
 		this.pixelMapDirty = true;
-
-		// Cache the line renderers so they aren't recreated on every render.
-		this.perpLine = new Line({ lineColor: 'white', lineWidth: 1 });
-		this.spotLine = new Line({ lineColor: 'yellow', lineWidth: 1 });
 	}
 
 	/**
@@ -70,7 +62,7 @@ class PerpImbalance {
 	}
 
 	/**
-	 * Pre-renders the entire indicator (background bars and lines) onto the offscreen canvas.
+	 * Pre-renders the entire indicator (background bars and dotted horizontal line) onto the offscreen canvas.
 	 */
 	updatePixelMap() {
 		const ctx = this.offscreenCtx;
@@ -89,16 +81,8 @@ class PerpImbalance {
 		// Clear the offscreen canvas.
 		ctx.clearRect(0, 0, totalChartWidth, this.height + 2 * this.padding);
 
-		// Arrays to store the line data (in normalized percentage values).
-		const perpLineDataPct = [];
-		const spotLineDataPct = [];
-
-		// Use running variables to calculate historical min and max values.
-		let runningPerpMin = Infinity;
-		let runningPerpMax = -Infinity;
-		let runningSpotMin = Infinity;
-		let runningSpotMax = -Infinity;
-
+		// First pass: compute the global maximum absolute difference over the dataset.
+		let globalMaxAbs = 0;
 		for (let i = 0; i < this.data.length; i++) {
 			const d = this.data[i];
 			let perpVal, spotVal;
@@ -112,32 +96,27 @@ class PerpImbalance {
 				continue;
 			}
 
-			// For the first data point, use its value as the historical baseline.
-			const histPerpMin = i === 0 ? perpVal : runningPerpMin;
-			const histPerpMax = i === 0 ? perpVal : runningPerpMax;
-			const histSpotMin = i === 0 ? spotVal : runningSpotMin;
-			const histSpotMax = i === 0 ? spotVal : runningSpotMax;
+			const diff = perpVal - spotVal;
+			globalMaxAbs = Math.max(globalMaxAbs, Math.abs(diff));
+		}
 
-			// Compute normalized percentages (default to 0.5 if range is zero).
-			let perpPct = 0.5,
-				spotPct = 0.5;
-			if (histPerpMax > histPerpMin) {
-				perpPct = (perpVal - histPerpMin) / (histPerpMax - histPerpMin);
+		// Second pass: render each background bar.
+		for (let i = 0; i < this.data.length; i++) {
+			const d = this.data[i];
+			let perpVal, spotVal;
+			if (d.close && d.close.perp != null && d.close.spot != null) {
+				perpVal = d.close.perp;
+				spotVal = d.close.spot;
+			} else if (d.perpCvd != null && d.spotCvd != null) {
+				perpVal = d.perpCvd;
+				spotVal = d.spotCvd;
+			} else {
+				continue;
 			}
-			if (histSpotMax > histSpotMin) {
-				spotPct = (spotVal - histSpotMin) / (histSpotMax - histSpotMin);
-			}
 
-			// Save percentage values for line rendering.
-			perpLineDataPct.push({ time: i, value: perpPct });
-			spotLineDataPct.push({ time: i, value: spotPct });
-
-			// Calculate the weighted relative difference for the background color.
-			const shiftedPerp = perpPct - 0.5;
-			const shiftedSpot = spotPct - 0.5;
-			const weightedPerp = this.expTransform(shiftedPerp, this.alpha);
-			const weightedSpot = this.expTransform(shiftedSpot, this.alpha);
-			const relative = weightedPerp - weightedSpot;
+			const diff = perpVal - spotVal;
+			// Compute normalized value in range [-1, 1]. If globalMaxAbs is 0, default to 0.
+			const relative = globalMaxAbs > 0 ? diff / globalMaxAbs : 0;
 			const fillColor = this.getRelativeColor(relative);
 
 			// Compute the x position for the background bar.
@@ -146,47 +125,46 @@ class PerpImbalance {
 			ctx.fillStyle = fillColor;
 			// Draw the bar using the top padding offset.
 			ctx.fillRect(xBar, this.padding, barWidth, this.height);
-
-			// Update the running min and max AFTER processing the current bar.
-			runningPerpMin = Math.min(runningPerpMin, perpVal);
-			runningPerpMax = Math.max(runningPerpMax, perpVal);
-			runningSpotMin = Math.min(runningSpotMin, spotVal);
-			runningSpotMax = Math.max(runningSpotMax, spotVal);
 		}
 
-		// Mapping functions to convert data values to canvas coordinates.
-		const xMapper = (time) => time * (barWidth + gap) + barWidth / 2;
-		// For line data (percentages), 0 maps to the bottom and 1 maps to the top.
-		const yMapperPct = (value) => this.padding + this.height - value * this.height;
+		// Draw a horizontal dotted line in the middle of the indicator.
+		ctx.save();
+		ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+		ctx.lineWidth = 1;
+		ctx.setLineDash([1, 3]);
+		ctx.beginPath();
+		const yCenter = this.padding + this.height / 2;
+		ctx.moveTo(0, yCenter);
+		ctx.lineTo(totalChartWidth, yCenter);
+		ctx.stroke();
+		ctx.restore();
 
-		// Render the lines using the cached line renderers.
-		this.perpLine.render(ctx, perpLineDataPct, xMapper, yMapperPct);
-		this.spotLine.render(ctx, spotLineDataPct, xMapper, yMapperPct);
-
-		// Mark the pixel map as updated.
 		this.pixelMapDirty = false;
 	}
 
 	/**
-	 * Applies an exponential transformation to emphasize extremes.
-	 * @param {number} x - The value (normalized value minus 0.5).
-	 * @param {number} alpha - A parameter controlling the steepness.
+	 * Applies a parabolic transformation to the absolute normalized value.
+	 * This function returns (|x|)^2, which is 0 when x is 0 and 1 when |x| is 1.
+	 * @param {number} x - The input value (between 0 and 1).
 	 * @returns {number} - The transformed value.
 	 */
-	expTransform(x, alpha) {
-		const absx = Math.abs(x);
-		const factor = (Math.exp(absx / alpha) - 1) / (Math.exp(0.5 / alpha) - 1);
-		return Math.sign(x) * factor;
+	parabolicTransform(x) {
+		return Math.pow(x, 2);
 	}
 
 	/**
 	 * Returns an RGBA color string based on a value in the range [-1, 1].
+	 * Uses a parabolic transformation for a smooth, symmetric transition:
+	 * minimal opacity near 0 and opacity 1 at the extremes.
+	 * Positive values return shades of red (Perp CVD > Spot CVD), negative values return shades of blue (Perp CVD < Spot CVD),
+	 * and zero returns black.
 	 * @param {number} relative - A number in the range [-1, 1].
 	 * @returns {string} - An RGBA color string.
 	 */
 	getRelativeColor(relative) {
 		const clamped = Math.max(-1, Math.min(1, relative));
-		const opacity = Math.abs(clamped);
+		// Apply the parabolic transformation on the absolute value.
+		const opacity = this.parabolicTransform(Math.abs(clamped));
 		if (clamped > 0) {
 			return `rgba(255, 0, 0, ${opacity})`;
 		} else if (clamped < 0) {
@@ -226,5 +204,3 @@ class PerpImbalance {
 		);
 	}
 }
-
-export default PerpImbalance;
