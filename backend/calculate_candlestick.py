@@ -63,20 +63,18 @@ def generate_spot_net_delta(csv_file, resample_interval='15s'):
     # Calculate net delta for spot trades.
     df['net_delta'] = df.apply(lambda row: calc_net_delta(row, 'qty', 'isBuyerMaker'), axis=1)
     
-    # Compute USD volume as price * qty.
-    df['volume_usd'] = df['price'] * df['qty']
-    
     # Set the datetime as the index.
     df.set_index('time', inplace=True)
     
-    # Resample and sum the net delta and USD volume.
+    # Resample and sum the net delta.
     spot_net_delta = df['net_delta'].resample(resample_interval).sum()
-    spot_volume = df['volume_usd'].resample(resample_interval).sum()
+    # Calculate spot closing price for each interval.
+    spot_close = df['price'].resample(resample_interval).last()
     
     # Return as a DataFrame with two columns.
     spot_df = pd.DataFrame({
         'spot_net_volume_delta': spot_net_delta,
-        'spot_volume': spot_volume
+        'spot_close': spot_close
     })
     return spot_df
 
@@ -93,8 +91,8 @@ def export_candles_to_json(df, output_file):
                 "close": row["close"],
                 "perp_volume": row.get("perp_volume", 0),
                 "perp_net_volume_delta": row.get("perp_net_volume_delta", 0),
-                "spot_volume": row.get("spot_volume", 0),
                 "spot_net_volume_delta": row.get("spot_net_volume_delta", 0),
+                "spot_close": row.get("spot_close", None),
                 "number_of_trades": int(row["number_of_trades"])
             }
             candles.append(candle)
@@ -120,13 +118,13 @@ def main():
         # Generate candlesticks from the perp trades CSV.
         perp_candles = generate_perp_candlesticks(perp_file, resample_interval)
         
-        # Generate spot trade data (net delta and USD volume).
+        # Generate spot trade data (net delta and closing price).
         spot_data = generate_spot_net_delta(spot_file, resample_interval)
         
         # Merge spot data into the perp candlesticks based on the resampled time index.
         candlesticks = perp_candles.join(spot_data, how='outer')
         candlesticks['spot_net_volume_delta'] = candlesticks['spot_net_volume_delta'].fillna(0)
-        candlesticks['spot_volume'] = candlesticks['spot_volume'].fillna(0)
+        # Note: For spot_close, you can choose to fill missing values if needed.
         
         # Concatenate the current day's candlesticks with the overall DataFrame.
         all_candlesticks = pd.concat([all_candlesticks, candlesticks])
