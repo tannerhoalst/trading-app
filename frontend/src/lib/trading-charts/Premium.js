@@ -4,12 +4,12 @@ export class Premium {
 	constructor(options = {}) {
 		// Use the provided barWidth (if any) for crisp 1px candles.
 		this.candlestick = new Candlestick({
-			upColor: options.upColor || '#4bffb5',
-			downColor: options.downColor || '#ff4976',
-			borderUpColor: options.borderUpColor || '#4bffb5',
-			borderDownColor: options.borderDownColor || '#ff4976',
-			wickUpColor: options.wickUpColor || '#838ca1',
-			wickDownColor: options.wickDownColor || '#838ca1',
+			upColor: options.upColor || '#651319',
+			downColor: options.downColor || '#196513',
+			borderUpColor: options.borderUpColor || '#651319',
+			borderDownColor: options.borderDownColor || '#196513',
+			wickUpColor: options.wickUpColor || '#651319',
+			wickDownColor: options.wickDownColor || '#196513',
 			width: options.barWidth || 1, // use barWidth from options
 			gap: options.gap !== undefined ? options.gap : 0
 		});
@@ -118,18 +118,6 @@ export class Premium {
 			const xCenter = i * (candleWidth + gap) + candleWidth / 2;
 			this.candlestick.render(this.offscreenCtx, xCenter, candle, yMapper, candleWidth);
 		}
-
-		// Draw the center dotted line representing 0 premium.
-		this.offscreenCtx.save();
-		this.offscreenCtx.beginPath();
-		this.offscreenCtx.strokeStyle = 'rgba(255,255,255,0.7)';
-		this.offscreenCtx.lineWidth = 1;
-		this.offscreenCtx.setLineDash([1, 3]);
-		const yCenter = yMapper(0);
-		this.offscreenCtx.moveTo(0, yCenter);
-		this.offscreenCtx.lineTo(this.totalChartWidth, yCenter);
-		this.offscreenCtx.stroke();
-		this.offscreenCtx.restore();
 	}
 
 	/**
