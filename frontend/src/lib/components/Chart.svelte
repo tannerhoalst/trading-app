@@ -2,6 +2,7 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { ChartCanvas } from '$lib/trading-charts/ChartCanvas.js';
 	import { OverlayCanvas } from '$lib/trading-charts/OverlayCanvas.js';
+	import ChartHeader from './ChartHeader.svelte';
 
 	let chartCanvas;
 	let overlayCanvas;
@@ -100,24 +101,38 @@
 	});
 </script>
 
-<!-- Container with two layered canvases -->
-<div class="canvas-container">
-	<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
-	<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
+<!-- Chart container including header and canvases -->
+<div class="chart-container">
+	<!-- New Chart Header -->
+	<ChartHeader pair="BTC/USD" />
+
+	<!-- Container with two layered canvases -->
+	<div class="canvas-container">
+		<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
+		<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
+	</div>
 </div>
 
 <style>
-	.canvas-container {
-		position: relative;
-		width: 100%;
+	.chart-container {
+		display: flex;
+		flex-direction: column;
 		height: 100%;
 	}
+
+	.canvas-container {
+		position: relative;
+		flex: 1;
+		width: 100%;
+	}
+
 	.chart-canvas {
 		width: 100%;
 		height: 100%;
 		display: block;
 		background-color: #ffffff;
 	}
+
 	.overlay-canvas {
 		position: absolute;
 		top: 0;
