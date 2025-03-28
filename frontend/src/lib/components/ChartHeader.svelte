@@ -8,7 +8,6 @@
 
 	// --- Time Bar Canvas Setup ---
 	// The total CSS width is 504px (24 hours × 21px per hour).
-	// The total CSS height is 21px.
 	const canvasWidth = 504;
 	const canvasHeight = 17;
 
@@ -64,7 +63,7 @@
 		ctx.clearRect(0, 0, timeBarCanvas.width, timeBarCanvas.height);
 
 		// Each hour block is 21 CSS px, i.e. 21*dpr device px
-		const blockWidth = 17 * dpr;
+		const blockWidth = 21 * dpr;
 		const totalHeight = canvasHeight * dpr;
 
 		// Draw each hour block
