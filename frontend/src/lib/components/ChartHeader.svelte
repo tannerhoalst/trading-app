@@ -1,72 +1,97 @@
 <script>
-	// Trading pair can be passed as a prop (default "BTC/USD")
-	export let pair = 'BTCUSD';
+	import { onMount } from 'svelte';
 
-	// Timeframe options and selected state
+	// Prop for the current base symbol is not used for display anymore,
+	// since the pair selector is the only control for the pair.
+	// You can still pass a default if needed.
+
+	// Binance logo path
+	const binanceLogoPath = '/binance-logo.png';
+
+	// Timeframe options
 	let selectedTimeframe = '1m';
-	const timeframes = ['15s', '1m', '5m', '15m', '1h'];
+	const timeframes = ['15s', '1m', '5m', '15m', '30m', '1h'];
 
-	// --- Time Bar Canvas Setup ---
-	// The total CSS width is 504px (24 hours × 21px per hour).
+	// Pair selector options – base symbols only. We'll always append "USDT" when displaying.
+	let selectedPair = 'BTC';
+	const availablePairs = [
+		'BTC',
+		'ETH',
+		'XRP',
+		'SOL',
+		'FARTCOIN',
+		'ONDO',
+		'LINK',
+		'HYPE',
+		'APTOS',
+		'SUI',
+		'FIL',
+		'BERA',
+		'CRV',
+		'JUP',
+		'DOGE',
+		'SHIB',
+		'TAO',
+		'BITCOIN',
+		'PEPE',
+		'LTC'
+	];
+
+	// Mapping for pair logos (update paths as needed)
+	const pairLogos = {
+		BTC: '/bitcoin-btc-logo.png',
+		ETH: '/ethereum-eth-logo.png',
+		XRP: '/xrp-xrp-logo.png',
+		SOL: '/solana-sol-logo.png',
+		FARTCOIN: '/fartcoin-fartcoin-logo.png',
+		ONDO: '/ondo-finance-ondo-logo.png',
+		LINK: '/chainlink-link-logo.png',
+		HYPE: '/hyperliquid-hype-logo.png',
+		APTOS: '/aptos-apt-logo.png',
+		SUI: '/sui-sui-logo.png',
+		FIL: '/filecoin-fil-logo.png',
+		BERA: '/berachain-bera-logo.png',
+		CRV: '/curve-crv-logo.png',
+		JUP: '/jupiter-ag-jup-logo.png',
+		DOGE: '/dogecoin-doge-logo.png',
+		SHIB: '/shiba-inu-shib-logo.png',
+		TAO: '/bittensor-tao-logo.png',
+		BITCOIN: '/hpos10i-bitcoin-logo.png',
+		PEPE: '/pepe-pepe-logo.png',
+		LTC: '/litecoin-ltc-logo.png'
+	};
+
+	// Time Bar Canvas Setup (for the horizontal session bar)
 	const canvasWidth = 504;
 	const canvasHeight = 17;
-
 	let timeBarCanvas;
-	let dpr = 1; // updated onMount
-
-	/**
-	 * Return a color for each hour (0–23). If outside your defined sessions,
-	 * return "transparent" so the block remains see-through.
-	 */
+	let dpr = 1;
 	function getSessionColor(hour) {
 		const inAsia = hour >= 0 && hour < 9;
 		const inLondon = hour >= 8 && hour < 17;
 		const inNY = hour >= 13 && hour < 22;
-
-		// Overlapping sessions
-		if (inAsia && inLondon) return '#FF00FF'; // Magenta (Red + Blue)
-		if (inLondon && inNY) return '#00FFFF'; // Cyan (Blue + Green)
-
-		// Individual sessions
-		if (inAsia) return '#FF0000'; // Red: Asia
-		if (inLondon) return '#0000FF'; // Blue: London
-		if (inNY) return '#00FF00'; // Green: New York
-
-		return 'transparent'; // No active session
+		if (inAsia && inLondon) return '#FF00FF';
+		if (inLondon && inNY) return '#00FFFF';
+		if (inAsia) return '#FF0000';
+		if (inLondon) return '#0000FF';
+		if (inNY) return '#00FF00';
+		return 'transparent';
 	}
-
-	/**
-	 * Draw the 24-hour day bar. Each hour is 21px wide in CSS.
-	 * We use device-pixel coordinates to place 1px lines exactly.
-	 */
 	function drawTimeBar() {
 		if (!timeBarCanvas) return;
-
 		const ctx = timeBarCanvas.getContext('2d');
-		// On the client, read the devicePixelRatio
 		dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-
-		// Set the canvas resolution in device pixels:
 		timeBarCanvas.width = canvasWidth * dpr;
 		timeBarCanvas.height = canvasHeight * dpr;
-		// Match the CSS size (so it displays at 504×21 in layout):
 		timeBarCanvas.style.width = canvasWidth + 'px';
 		timeBarCanvas.style.height = canvasHeight + 'px';
-
-		// Disable smoothing so edges don’t get antialiased:
 		ctx.imageSmoothingEnabled = false;
 		ctx.mozImageSmoothingEnabled = false;
 		ctx.webkitImageSmoothingEnabled = false;
 		ctx.msImageSmoothingEnabled = false;
-
-		// Clear everything
 		ctx.clearRect(0, 0, timeBarCanvas.width, timeBarCanvas.height);
-
-		// Each hour block is 21 CSS px, i.e. 21*dpr device px
 		const blockWidth = 21 * dpr;
 		const totalHeight = canvasHeight * dpr;
-
-		// Draw each hour block
 		for (let hr = 0; hr < 24; hr++) {
 			const x = hr * blockWidth;
 			const color = getSessionColor(hr);
@@ -75,46 +100,63 @@
 				ctx.fillRect(x, 0, blockWidth, totalHeight);
 			}
 		}
-
-		// Draw the white horizontal line (1 device pixel tall) across the center
 		ctx.fillStyle = '#FFFFFF';
-		// The middle row in device pixels:
 		const lineY = Math.floor(totalHeight / 2);
 		ctx.fillRect(0, lineY, timeBarCanvas.width, 1);
-
-		// Draw 1 device pixel wide white vertical bars at the left & right edges
 		ctx.fillRect(0, 0, 1, totalHeight);
 		ctx.fillRect(timeBarCanvas.width - 1, 0, 1, totalHeight);
 	}
-
-	/**
-	 * Called when a timeframe button is clicked.
-	 */
-	function selectTimeframe(tf) {
-		selectedTimeframe = tf;
-		// Dispatch an event if needed.
-	}
-
-	import { onMount } from 'svelte';
 	onMount(() => {
 		drawTimeBar();
 	});
+	function handleTimeframeChange(e) {
+		selectedTimeframe = e.target.value;
+		console.log('Timeframe changed to:', selectedTimeframe);
+	}
+	function handlePairChange(e) {
+		selectedPair = e.target.value;
+		console.log('Pair changed to:', selectedPair);
+	}
 </script>
 
+<!-- Header structure:
+     1. Binance logo and "Binance" text
+     2. Pair selector box (with pair logo on left, displays e.g. "BTCUSDT")
+     3. Timeframe selector box (with MDI finance icon on left)
+     4. Horizontal session bar (canvas)
+     5. Live indicator (green circle)
+-->
 <div class="chart-header">
-	<!-- Trading pair display -->
-	<div class="trading-pair">{pair}</div>
-
-	<!-- Timeframe options -->
-	<div class="timeframes">
-		{#each timeframes as tf}
-			<button class:selected={tf === selectedTimeframe} on:click={() => selectTimeframe(tf)}>
-				{tf}
-			</button>
-		{/each}
+	<div class="binance-brand">
+		<img src={binanceLogoPath} alt="Binance" class="binance-logo" />
+		<span class="binance-text">Binance</span>
 	</div>
 
-	<!-- Time-of-day bar drawn on canvas -->
+	<!-- Pair selector with logo -->
+	<div class="pair-dropdown">
+		<div class="custom-select pair-select">
+			<img src={pairLogos[selectedPair]} alt="{selectedPair} logo" class="pair-logo" />
+			<select bind:value={selectedPair} on:change={handlePairChange}>
+				{#each availablePairs as p}
+					<option value={p}>{p}USDT</option>
+				{/each}
+			</select>
+		</div>
+	</div>
+
+	<!-- Timeframe selector with finance icon -->
+	<div class="timeframe-dropdown">
+		<div class="custom-select">
+			<i class="mdi mdi-finance"></i>
+			<select bind:value={selectedTimeframe} on:change={handleTimeframeChange}>
+				{#each timeframes as tf}
+					<option value={tf}>{tf}</option>
+				{/each}
+			</select>
+		</div>
+	</div>
+
+	<!-- Time-of-day session bar -->
 	<canvas bind:this={timeBarCanvas} class="time-bar-canvas"></canvas>
 
 	<!-- Live indicator (green circle) -->
@@ -123,40 +165,74 @@
 
 <style>
 	.chart-header {
-		cursor: crosshair !important;
 		position: absolute;
 		top: 0;
 		left: 0;
 		right: 0;
 		z-index: 10;
-		padding: 10px;
-		gap: 15px;
 		display: flex;
 		align-items: center;
-
-		/* Force transparent background. */
+		gap: 15px;
+		padding: 10px;
 		background-color: transparent !important;
-
-		font-family: Calibri, sans-serif;
-	}
-
-	.trading-pair {
-		font-size: 1em;
-	}
-
-	.timeframes button {
-		margin: 0 5px;
-		padding: 5px 10px;
-		border: none;
-		background: none;
-		cursor: pointer;
-		font-size: 1em;
+		cursor: crosshair !important;
+		font-family: sans-serif;
 		color: inherit;
 	}
-	.timeframes button.selected {
-		text-decoration: underline;
+	.binance-brand {
+		display: flex;
+		align-items: center;
 	}
-
+	.binance-logo {
+		width: 20px;
+		height: 20px;
+		margin-right: 6px;
+	}
+	.binance-text {
+		margin-right: 10px;
+	}
+	.custom-select {
+		position: relative;
+		display: inline-block;
+	}
+	.custom-select select {
+		background: none;
+		border: none;
+		color: inherit;
+		cursor: pointer;
+		font-size: 1em;
+		padding: 5px 10px;
+		border-radius: 4px;
+		outline: none;
+		appearance: none;
+		/* leave space for the icon */
+		padding-left: 30px;
+	}
+	/* Finance icon in timeframe selector */
+	.custom-select i.mdi {
+		position: absolute;
+		left: 8px;
+		top: 50%;
+		transform: translateY(-50%);
+		pointer-events: none;
+	}
+	/* Pair selector styling with pair logo */
+	.pair-select .pair-logo {
+		position: absolute;
+		left: 8px;
+		top: 50%;
+		transform: translateY(-50%);
+		width: 16px;
+		height: 16px;
+		pointer-events: none;
+	}
+	.pair-select select {
+		padding-left: 30px;
+	}
+	.time-bar-canvas {
+		width: 504px;
+		height: 17px;
+	}
 	.live-indicator {
 		width: 12px;
 		height: 12px;

@@ -73,40 +73,87 @@
 		}
 	}
 
+	// Helper: Check if the event occurred inside the overlay canvas.
+	function isInsideOverlay(e) {
+		if (!overlayCanvas) return false;
+		const rect = overlayCanvas.getBoundingClientRect();
+		return (
+			e.clientX >= rect.left &&
+			e.clientX <= rect.right &&
+			e.clientY >= rect.top &&
+			e.clientY <= rect.bottom
+		);
+	}
+
+	// Global event handlers attached to the window.
+	function handleWindowMouseMove(e) {
+		if (!overlayInstance) return;
+		if (isInsideOverlay(e)) {
+			overlayInstance.onMouseMove(e);
+		} else {
+			overlayInstance.onMouseLeave(e);
+		}
+	}
+
+	function handleWindowMouseDown(e) {
+		if (overlayInstance && isInsideOverlay(e)) {
+			overlayInstance.onMouseDown(e);
+		}
+	}
+
+	function handleWindowMouseUp(e) {
+		if (overlayInstance && isInsideOverlay(e)) {
+			overlayInstance.onMouseUp(e);
+		}
+	}
+
 	onMount(() => {
-		// Create the static chart instance.
-		chartInstance = new ChartCanvas(chartCanvas, {
-			candleOptions: {
-				width: 1 / (window.devicePixelRatio || 1),
-				gap: 0,
-				upColor: '#00C531',
-				downColor: '#FF5F5F',
-				wickUpColor: '#848484',
-				wickDownColor: '#848484'
-			},
-			rightMargin: 40,
-			tapeSpeed: true,
-			data: []
-		});
+		// Only run this code on the client.
+		if (typeof window !== 'undefined') {
+			// Create the chart instance.
+			chartInstance = new ChartCanvas(chartCanvas, {
+				candleOptions: {
+					width: 1 / (window.devicePixelRatio || 1),
+					gap: 0,
+					upColor: '#00C531',
+					downColor: '#FF5F5F',
+					wickUpColor: '#848484',
+					wickDownColor: '#848484'
+				},
+				rightMargin: 40,
+				tapeSpeed: true,
+				data: []
+			});
 
-		// Create the overlay instance and pass the static chart instance.
-		overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
+			// Create the overlay instance, which uses window.devicePixelRatio internally.
+			overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
 
-		loadCandles();
+			loadCandles();
+
+			// Attach global event listeners.
+			window.addEventListener('mousemove', handleWindowMouseMove);
+			window.addEventListener('mousedown', handleWindowMouseDown);
+			window.addEventListener('mouseup', handleWindowMouseUp);
+		}
 	});
 
 	onDestroy(() => {
+		if (typeof window !== 'undefined') {
+			window.removeEventListener('mousemove', handleWindowMouseMove);
+			window.removeEventListener('mousedown', handleWindowMouseDown);
+			window.removeEventListener('mouseup', handleWindowMouseUp);
+		}
 		chartInstance = null;
 		overlayInstance = null;
 	});
 </script>
 
-<!-- Chart container including header and canvases -->
+<!--
+  Since we’re not attaching event listeners to the container element,
+  we can use plain markup here without tabindex or ARIA role adjustments.
+-->
 <div class="chart-container">
-	<!-- New Chart Header -->
 	<ChartHeader pair="BTC/USD" />
-
-	<!-- Container with two layered canvases -->
 	<div class="canvas-container">
 		<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
 		<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
@@ -118,6 +165,7 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
+		position: relative;
 	}
 
 	.canvas-container {
