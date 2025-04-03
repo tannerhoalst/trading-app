@@ -1,6 +1,41 @@
 use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
 use serde_json::Value;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+
+#[derive(Debug, Deserialize)]
+struct BinanceTrade {
+    e: String, // event type
+    E: u64,    // event time
+    s: String, // symbol
+    t: u64,    // trade ID
+    p: String, // price
+    q: String, // quantity
+    m: bool,   // is buyer the market maker?
+    M: bool,   // ignore
+    T: u64,    // trade time
+}
+
+#[derive(Debug)]
+struct Trade {
+    symbol: String,
+    price: f64,
+    quantity: f64,
+    is_buyer_maker: bool,
+    timestamp: u64,
+}
+
+impl From<BinanceTrade> for Trade {
+    fn from(bt: BinanceTrade) -> Self {
+        Self {
+            symbol: bt.s,
+            price: bt.p.parse().unwrap_or(0.0),
+            quantity: bt.q.parse().unwrap_or(0.0),
+            is_buyer_maker: bt.m,
+            timestamp: bt.T,
+        }
+    }
+}
 
 pub async fn start_binance_stream() {
     let url = "wss://stream.binance.com:9443/ws/btcusdt@trade";
@@ -17,9 +52,20 @@ pub async fn start_binance_stream() {
         match msg_result {
             Ok(Message::Text(payload)) => {
                 let text = payload.to_string();
-                match serde_json::from_str::<Value>(&text) {
-                    Ok(json) => println!("📈 Raw trade data: {}", json),
-                    Err(e) => eprintln!("❌ Failed to parse JSON: {}", e),
+
+                // Try parsing into struct
+                match serde_json::from_str::<BinanceTrade>(&text) {
+                    Ok(raw_trade) => {
+                        let trade: Trade = raw_trade.into();
+                        println!("📦 Parsed trade: {:?}", trade);
+                    }
+                    Err(_) => {
+                        // fallback: print raw JSON if it doesn’t match the expected format
+                        match serde_json::from_str::<Value>(&text) {
+                            Ok(json) => println!("📈 Raw trade data (unparsed): {}", json),
+                            Err(e) => eprintln!("❌ Failed to parse JSON: {}", e),
+                        }
+                    }
                 }
             }
 
