@@ -1,21 +1,37 @@
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::Value;
+use tokio::join;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 
-use crate::engine::math;
-
 #[derive(Debug, Deserialize)]
-struct BinanceTrade {
-    e: String, // event type
-    E: u64,    // event time
-    s: String, // symbol
-    t: u64,    // trade ID
-    p: String, // price
-    q: String, // quantity
-    m: bool,   // is buyer the market maker?
-    M: bool,   // ignore
-    T: u64,    // trade time
+struct SpotTrade {
+    e: String,
+    E: u64,
+    s: String,
+    t: u64,
+    p: String,
+    q: String,
+    m: bool,
+    M: bool,
+    T: u64,
+}
+#[derive(Debug, Deserialize)]
+struct PerpTrade {
+    e: String,
+    E: u64,
+    s: String,
+    t: u64,
+    p: String,
+    q: String,
+    m: bool,
+    T: u64,
+}
+#[derive(Debug, Deserialize)]
+struct OpenInterestUpdate {
+    e: String,  // Event type
+    E: u64,     // Event time
+    s: String,  // Symbol
+    oi: String, // Open interest (string float)
 }
 
 #[derive(Debug)]
@@ -27,75 +43,163 @@ struct Trade {
     timestamp: u64,
 }
 
-impl From<BinanceTrade> for Trade {
-    fn from(bt: BinanceTrade) -> Self {
+impl From<SpotTrade> for Trade {
+    fn from(st: SpotTrade) -> Self {
         Self {
-            symbol: bt.s,
-            price: bt.p.parse().unwrap_or(0.0),
-            quantity: bt.q.parse().unwrap_or(0.0),
-            is_buyer_maker: bt.m,
-            timestamp: bt.T,
+            symbol: st.s,
+            price: st.p.parse().unwrap_or(0.0),
+            quantity: st.q.parse().unwrap_or(0.0),
+            is_buyer_maker: st.m,
+            timestamp: st.T,
+        }
+    }
+}
+
+impl From<PerpTrade> for Trade {
+    fn from(pt: PerpTrade) -> Self {
+        Self {
+            symbol: pt.s,
+            price: pt.p.parse().unwrap_or(0.0),
+            quantity: pt.q.parse().unwrap_or(0.0),
+            is_buyer_maker: pt.m,
+            timestamp: pt.T,
         }
     }
 }
 
 pub async fn start_binance_stream() {
-    let url = "wss://stream.binance.com:9443/ws/btcusdt@trade";
+    let spot = start_spot_trade_stream();
+    let futures = start_futures_trade_and_oi_stream();
+    join!(spot, futures);
+}
 
+async fn start_spot_trade_stream() {
+    let url = "wss://stream.binance.com:9443/ws/btcusdt@trade";
     let (ws_stream, _) = connect_async(url)
         .await
-        .expect("Failed to connect to Binance WebSocket");
-
-    println!("Connected to Binance raw trade stream");
+        .expect("Failed to connect to Binance SPOT stream");
+    println!("Connected to Binance SPOT trade stream");
 
     let (mut write, mut read) = ws_stream.split();
 
     while let Some(msg_result) = read.next().await {
         match msg_result {
-            Ok(Message::Text(payload)) => {
-                let text = payload.to_string();
-
-                // Try parsing into struct
-                match serde_json::from_str::<BinanceTrade>(&text) {
-                    Ok(raw_trade) => {
-                        let trade: Trade = raw_trade.into();
-                        println!("Parsed trade: {:?}", trade);
-
-                        // Send trade into candle builder
-                        let is_buy = !trade.is_buyer_maker; // buyer_maker = true means SELL
-                        math::process_trade(trade.price, trade.quantity, is_buy, trade.timestamp);
-                    }
-                    Err(_) => {
-                        // fallback: print raw JSON if it doesn’t match the expected format
-                        match serde_json::from_str::<Value>(&text) {
-                            Ok(json) => println!("Raw trade data (unparsed): {}", json),
-                            Err(e) => eprintln!("Failed to parse JSON: {}", e),
-                        }
-                    }
+            Ok(Message::Text(text)) => match serde_json::from_str::<SpotTrade>(&text) {
+                Ok(raw_trade) => {
+                    let trade: Trade = raw_trade.into();
+                    println!("[SPOT] Trade: {:?}", trade);
                 }
-            }
+                Err(_) => println!("[SPOT] Raw: {}", text),
+            },
 
             Ok(Message::Ping(payload)) => {
-                println!("Received ping, sending pong");
+                println!("Received ping from SPOT stream, sending pong");
                 if let Err(e) = write.send(Message::Pong(payload)).await {
-                    eprintln!("Error sending pong: {}", e);
+                    eprintln!("Error sending SPOT pong: {}", e);
                     break;
                 }
             }
 
             Ok(Message::Close(frame)) => {
-                println!("Connection closed: {:?}", frame);
+                println!("SPOT stream closed: {:?}", frame);
                 break;
             }
 
             Ok(_) => {}
 
             Err(e) => {
-                eprintln!("WebSocket error: {}", e);
+                eprintln!("WebSocket error on SPOT stream: {}", e);
                 break;
             }
         }
     }
 
-    println!("Disconnected from Binance stream.");
+    println!("Disconnected from Binance SPOT stream.");
+}
+
+async fn start_futures_trade_and_oi_stream() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::Value;
+    use tokio_tungstenite::tungstenite::protocol::Message;
+
+    let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@openInterest";
+    let (ws_stream, _) = connect_async(url)
+        .await
+        .expect("Failed to connect to Binance FUTURES stream");
+
+    println!("Connected to Binance FUTURES stream (trades + open interest)");
+
+    let (mut write, mut read) = ws_stream.split();
+
+    while let Some(msg_result) = read.next().await {
+        match msg_result {
+            Ok(Message::Text(text)) => {
+                // Combined stream format: {"stream": "...", "data": { ... }}
+                match serde_json::from_str::<Value>(&text) {
+                    Ok(parsed) => {
+                        let stream_type = parsed["stream"].as_str().unwrap_or("");
+                        let data = &parsed["data"];
+
+                        match stream_type {
+                            s if s.ends_with("@trade") => {
+                                match serde_json::from_value::<PerpTrade>(data.clone()) {
+                                    Ok(raw_trade) => {
+                                        let trade: Trade = raw_trade.into();
+                                        println!("[PERP] Trade: {:?}", trade);
+                                    }
+                                    Err(e) => eprintln!(
+                                        "[PERP] Failed to parse trade: {} | Data: {}",
+                                        e, data
+                                    ),
+                                }
+                            }
+
+                            s if s.ends_with("@openInterest") => {
+                                match serde_json::from_value::<OpenInterestUpdate>(data.clone()) {
+                                    Ok(oi) => {
+                                        let open_interest: f64 = oi.oi.parse().unwrap_or(0.0);
+                                        println!(
+                                            "[PERP] Open Interest for {}: {}",
+                                            oi.s, open_interest
+                                        );
+                                    }
+                                    Err(e) => eprintln!(
+                                        "[PERP] Failed to parse open interest: {} | Data: {}",
+                                        e, data
+                                    ),
+                                }
+                            }
+
+                            _ => {
+                                println!("[PERP] Unknown stream type: {}", stream_type);
+                            }
+                        }
+                    }
+                    Err(e) => eprintln!("[PERP] Failed to parse combined stream JSON: {}", e),
+                }
+            }
+
+            Ok(Message::Ping(payload)) => {
+                println!("Received ping from FUTURES stream, sending pong");
+                if let Err(e) = write.send(Message::Pong(payload)).await {
+                    eprintln!("Error sending FUTURES pong: {}", e);
+                    break;
+                }
+            }
+
+            Ok(Message::Close(frame)) => {
+                println!("FUTURES stream closed: {:?}", frame);
+                break;
+            }
+
+            Ok(_) => {}
+
+            Err(e) => {
+                eprintln!("WebSocket error on FUTURES stream: {}", e);
+                break;
+            }
+        }
+    }
+
+    println!("Disconnected from Binance FUTURES stream.");
 }

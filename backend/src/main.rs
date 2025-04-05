@@ -10,6 +10,4 @@ async fn main() {
     tokio::spawn(async {
         websocket::binance::start_binance_stream().await;
     });
-
-    websocket::inbound::start().await;
 }
