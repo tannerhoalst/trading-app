@@ -464,7 +464,7 @@ impl CandlestickBuilder {
                     if is_buy {
                         price * quantity
                     } else {
-                        -price * quantity
+                        price * -quantity
                     }
                 } else {
                     0.0
@@ -473,7 +473,7 @@ impl CandlestickBuilder {
                     if is_buy {
                         price * quantity
                     } else {
-                        -price * quantity
+                        price * -quantity
                     }
                 } else {
                     0.0
