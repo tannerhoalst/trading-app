@@ -1,0 +1,140 @@
+// src/math/rolling_week.rs
+use crate::math::math_utils::SegmentTree;
+use crate::math::types::TotalData;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RollingWeeklyData {
+    pub data: Vec<Option<TotalData>>,
+    pub start_index: usize,
+    pub len: usize,
+    #[serde(skip)]
+    perp_imbalance_tree: SegmentTree<f64>,
+    #[serde(skip)]
+    tape_speed_tree: SegmentTree<u64>,
+    #[serde(skip)]
+    open_interest_tree: SegmentTree<f64>,
+}
+
+impl RollingWeeklyData {
+    pub fn new() -> Self {
+        let capacity = 10080;
+        Self {
+            data: vec![None; capacity],
+            start_index: 0,
+            len: 0,
+            perp_imbalance_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+            tape_speed_tree: SegmentTree::new(capacity, u64::MAX, 0),
+            open_interest_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+        }
+    }
+
+    fn recalc_perp_relative(&mut self) {
+        let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
+        for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
+            item_opt.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
+                item_opt.imbalance.perp_imbalance / global_perp_max
+            } else {
+                0.0
+            };
+        }
+    }
+
+    fn recalc_open_interest_relative(&mut self) {
+        let (oi_min, _) = self.open_interest_tree.query_min();
+        let (oi_max, _) = self.open_interest_tree.query_max();
+        for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
+            if oi_max > oi_min {
+                item_opt.imbalance.relative_open_interest =
+                    (item_opt.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
+            } else {
+                item_opt.imbalance.relative_open_interest = 0.0;
+            }
+        }
+    }
+
+    fn recalc_tape_relative(&mut self) {
+        let (ts_min, _) = self.tape_speed_tree.query_min();
+        let (ts_max, _) = self.tape_speed_tree.query_max();
+        for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
+            if ts_max > ts_min {
+                item_opt.tape.relative_tape_speed =
+                    ((item_opt.tape.number_of_trades - ts_min) as f64) / ((ts_max - ts_min) as f64)
+                        * 100.0;
+            } else {
+                item_opt.tape.relative_tape_speed = 0.0;
+            }
+        }
+    }
+
+    pub fn push(&mut self, mut item: TotalData) {
+        let capacity = self.data.len();
+        let index = (self.start_index + self.len) % capacity;
+
+        if let Some(old_item) = &self.data[index] {
+            item.cumulative_perp_volume_delta -= old_item.imbalance.perp_volume_delta;
+            item.cumulative_spot_volume_delta -= old_item.imbalance.spot_volume_delta;
+        }
+
+        let (_, perp_max_idx) = self.perp_imbalance_tree.query_max();
+        let (_, tape_max_idx) = self.tape_speed_tree.query_max();
+        let (_, tape_min_idx) = self.tape_speed_tree.query_min();
+        let (_, oi_max_idx) = self.open_interest_tree.query_max();
+        let (_, oi_min_idx) = self.open_interest_tree.query_min();
+
+        let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
+        item.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
+            item.imbalance.perp_imbalance / global_perp_max
+        } else {
+            0.0
+        };
+        let (oi_min, _) = self.open_interest_tree.query_min();
+        let (oi_max, _) = self.open_interest_tree.query_max();
+        if oi_max > oi_min {
+            item.imbalance.relative_open_interest =
+                (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
+        } else {
+            item.imbalance.relative_open_interest = 0.0;
+        }
+        let (ts_min, _) = self.tape_speed_tree.query_min();
+        let (ts_max, _) = self.tape_speed_tree.query_max();
+        if ts_max > ts_min {
+            item.tape.relative_tape_speed =
+                ((item.tape.number_of_trades - ts_min) as f64) / ((ts_max - ts_min) as f64) * 100.0;
+        } else {
+            item.tape.relative_tape_speed = 0.0;
+        }
+
+        self.data[index] = Some(item.clone());
+
+        self.perp_imbalance_tree
+            .update(index, item.imbalance.perp_imbalance.abs());
+        self.tape_speed_tree
+            .update(index, item.tape.number_of_trades);
+        self.open_interest_tree
+            .update(index, item.imbalance.open_interest);
+
+        if index == perp_max_idx {
+            self.recalc_perp_relative();
+        }
+        if index == tape_max_idx || index == tape_min_idx {
+            self.recalc_tape_relative();
+        }
+        if index == oi_max_idx || index == oi_min_idx {
+            self.recalc_open_interest_relative();
+        }
+
+        if self.len < capacity {
+            self.len += 1;
+        } else {
+            self.start_index = (self.start_index + 1) % capacity;
+        }
+    }
+
+    pub fn get_all(&self) -> Vec<&TotalData> {
+        (0..self.len)
+            .map(|i| &self.data[(self.start_index + i) % self.data.len()])
+            .filter_map(|d| d.as_ref())
+            .collect()
+    }
+}

@@ -1,8 +1,15 @@
 use futures_util::{SinkExt, StreamExt};
+use once_cell::sync::Lazy;
 use serde::Deserialize;
+use std::sync::Mutex;
 use tokio::join;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 
+// === MATH MODULES ===
+use crate::math::rolling_week::RollingWeeklyData;
+use crate::math::trades::{CandlestickBuilder, TradeType};
+
+// === Types ===
 #[derive(Debug, Deserialize)]
 struct SpotTrade {
     e: String,
@@ -15,6 +22,7 @@ struct SpotTrade {
     M: bool,
     T: u64,
 }
+
 #[derive(Debug, Deserialize)]
 struct PerpTrade {
     e: String,
@@ -26,12 +34,13 @@ struct PerpTrade {
     m: bool,
     T: u64,
 }
+
 #[derive(Debug, Deserialize)]
 struct OpenInterestUpdate {
-    e: String,  // Event type
-    E: u64,     // Event time
-    s: String,  // Symbol
-    oi: String, // Open interest (string float)
+    e: String,
+    E: u64,
+    s: String,
+    oi: String,
 }
 
 #[derive(Debug)]
@@ -67,12 +76,20 @@ impl From<PerpTrade> for Trade {
     }
 }
 
+// === Shared State ===
+static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
+    Lazy::new(|| Mutex::new(CandlestickBuilder::new(60)));
+
+static DATA: Lazy<Mutex<RollingWeeklyData>> = Lazy::new(|| Mutex::new(RollingWeeklyData::new()));
+
+// === Start Stream Entrypoint ===
 pub async fn start_binance_stream() {
     let spot = start_spot_trade_stream();
     let futures = start_futures_trade_and_oi_stream();
     join!(spot, futures);
 }
 
+// === SPOT Trade Stream ===
 async fn start_spot_trade_stream() {
     let url = "wss://stream.binance.com:9443/ws/btcusdt@trade";
     let (ws_stream, _) = connect_async(url)
@@ -87,7 +104,22 @@ async fn start_spot_trade_stream() {
             Ok(Message::Text(text)) => match serde_json::from_str::<SpotTrade>(&text) {
                 Ok(raw_trade) => {
                     let trade: Trade = raw_trade.into();
-                    println!("[SPOT] Trade: {:?}", trade);
+                    let mut builder = BUILDER.lock().unwrap();
+                    let mut buffer = DATA.lock().unwrap();
+                    if let Some(total_data) = builder.process_trade(
+                        trade.price,
+                        trade.quantity,
+                        !trade.is_buyer_maker,
+                        trade.timestamp,
+                        TradeType::Spot,
+                    ) {
+                        let cloned = total_data.clone();
+                        buffer.push(total_data);
+                        println!(
+                            "[SPOT] Pushed new TotalData for time={}",
+                            cloned.candle.time
+                        );
+                    }
                 }
                 Err(_) => println!("[SPOT] Raw: {}", text),
             },
@@ -117,10 +149,9 @@ async fn start_spot_trade_stream() {
     println!("Disconnected from Binance SPOT stream.");
 }
 
+// === FUTURES Trade + Open Interest Stream ===
 async fn start_futures_trade_and_oi_stream() {
-    use futures_util::{SinkExt, StreamExt};
     use serde_json::Value;
-    use tokio_tungstenite::tungstenite::protocol::Message;
 
     let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@openInterest";
     let (ws_stream, _) = connect_async(url)
@@ -133,51 +164,73 @@ async fn start_futures_trade_and_oi_stream() {
 
     while let Some(msg_result) = read.next().await {
         match msg_result {
-            Ok(Message::Text(text)) => {
-                // Combined stream format: {"stream": "...", "data": { ... }}
-                match serde_json::from_str::<Value>(&text) {
-                    Ok(parsed) => {
-                        let stream_type = parsed["stream"].as_str().unwrap_or("");
-                        let data = &parsed["data"];
+            Ok(Message::Text(text)) => match serde_json::from_str::<Value>(&text) {
+                Ok(parsed) => {
+                    let stream_type = parsed["stream"].as_str().unwrap_or("");
+                    let data = &parsed["data"];
 
-                        match stream_type {
-                            s if s.ends_with("@trade") => {
-                                match serde_json::from_value::<PerpTrade>(data.clone()) {
-                                    Ok(raw_trade) => {
-                                        let trade: Trade = raw_trade.into();
-                                        println!("[PERP] Trade: {:?}", trade);
-                                    }
-                                    Err(e) => eprintln!(
-                                        "[PERP] Failed to parse trade: {} | Data: {}",
-                                        e, data
-                                    ),
-                                }
-                            }
-
-                            s if s.ends_with("@openInterest") => {
-                                match serde_json::from_value::<OpenInterestUpdate>(data.clone()) {
-                                    Ok(oi) => {
-                                        let open_interest: f64 = oi.oi.parse().unwrap_or(0.0);
+                    match stream_type {
+                        s if s.ends_with("@trade") => {
+                            match serde_json::from_value::<PerpTrade>(data.clone()) {
+                                Ok(raw_trade) => {
+                                    let trade: Trade = raw_trade.into();
+                                    let mut builder = BUILDER.lock().unwrap();
+                                    let mut buffer = DATA.lock().unwrap();
+                                    if let Some(total_data) = builder.process_trade(
+                                        trade.price,
+                                        trade.quantity,
+                                        !trade.is_buyer_maker,
+                                        trade.timestamp,
+                                        TradeType::Perp,
+                                    ) {
+                                        let cloned = total_data.clone();
+                                        buffer.push(total_data);
                                         println!(
-                                            "[PERP] Open Interest for {}: {}",
-                                            oi.s, open_interest
+                                            "[PERP] Pushed new TotalData for time={}",
+                                            cloned.candle.time
                                         );
                                     }
-                                    Err(e) => eprintln!(
-                                        "[PERP] Failed to parse open interest: {} | Data: {}",
-                                        e, data
-                                    ),
                                 }
-                            }
-
-                            _ => {
-                                println!("[PERP] Unknown stream type: {}", stream_type);
+                                Err(e) => eprintln!(
+                                    "[PERP] Failed to parse trade: {} | Data: {}",
+                                    e, data
+                                ),
                             }
                         }
+
+                        s if s.ends_with("@openInterest") => {
+                            match serde_json::from_value::<OpenInterestUpdate>(data.clone()) {
+                                Ok(oi) => {
+                                    let open_interest: f64 = oi.oi.parse().unwrap_or(0.0);
+                                    let mut buffer = DATA.lock().unwrap();
+                                    if let Some(last) = buffer
+                                        .data
+                                        .iter_mut()
+                                        .rev()
+                                        .filter_map(|x| x.as_mut())
+                                        .next()
+                                    {
+                                        last.imbalance.open_interest = open_interest;
+                                        println!(
+                                            "[PERP] Updated open interest: {} at time={}",
+                                            open_interest, last.candle.time
+                                        );
+                                    }
+                                }
+                                Err(e) => eprintln!(
+                                    "[PERP] Failed to parse open interest: {} | Data: {}",
+                                    e, data
+                                ),
+                            }
+                        }
+
+                        _ => {
+                            println!("[PERP] Unknown stream type: {}", stream_type);
+                        }
                     }
-                    Err(e) => eprintln!("[PERP] Failed to parse combined stream JSON: {}", e),
                 }
-            }
+                Err(e) => eprintln!("[PERP] Failed to parse combined stream JSON: {}", e),
+            },
 
             Ok(Message::Ping(payload)) => {
                 println!("Received ping from FUTURES stream, sending pong");
