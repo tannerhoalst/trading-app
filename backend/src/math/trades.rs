@@ -1,5 +1,5 @@
-// src/math/candle.rs
-use crate::math::types::{Candle, DeviationBand, PerpImbalance, TapeSpeed, TotalData};
+// src/math/trades.rs
+use crate::math::types::{Candle, PerpImbalance, PremiumIndex, TapeSpeed, TotalData};
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -12,6 +12,7 @@ pub struct CandlestickBuilder {
     current_spot_volume_delta: f64,
     cumulative_perp_volume_delta: f64,
     cumulative_spot_volume_delta: f64,
+    latest_spot_price: f64,
     interval: Duration,
 }
 
@@ -32,6 +33,7 @@ impl CandlestickBuilder {
             current_spot_volume_delta: 0.0,
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
+            latest_spot_price: 0.0,
             interval: Duration::from_secs(interval_secs),
         }
     }
@@ -53,6 +55,9 @@ impl CandlestickBuilder {
                     candle.high = candle.high.max(price);
                     candle.low = candle.low.min(price);
                     candle.close = price;
+                    if let TradeType::Spot = trade_type {
+                        self.latest_spot_price = price;
+                    }
                     match trade_type {
                         TradeType::Perp => {
                             candle.volume += price * quantity;
@@ -98,6 +103,15 @@ impl CandlestickBuilder {
                     perp_volume_delta: self.current_perp_volume_delta,
                     spot_volume_delta: self.current_spot_volume_delta,
                 };
+                let premium = PremiumIndex {
+                    time: finalized.time,
+                    premium: if self.latest_spot_price != 0.0 {
+                        finalized.close / self.latest_spot_price
+                    } else {
+                        0.0
+                    },
+                    relative_premium: 0.0,
+                };
 
                 self.current_interval_time = Some(interval_start);
                 self.current_trade_count = if let TradeType::Perp = trade_type {
@@ -124,12 +138,17 @@ impl CandlestickBuilder {
                     0.0
                 };
 
+                if let TradeType::Spot = trade_type {
+                    self.latest_spot_price = price;
+                }
+
                 self.current_candle = Some(Candle {
                     time: interval_start,
                     open: price,
                     high: price,
                     low: price,
                     close: price,
+                    spot_close: self.latest_spot_price,
                     volume: if let TradeType::Perp = trade_type {
                         price * quantity
                     } else {
@@ -142,6 +161,7 @@ impl CandlestickBuilder {
                     bands,
                     tape,
                     imbalance,
+                    premium,
                     cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
                 })
@@ -176,12 +196,17 @@ impl CandlestickBuilder {
                 self.cumulative_perp_volume_delta += perp_delta;
                 self.cumulative_spot_volume_delta += spot_delta;
 
+                if let TradeType::Spot = trade_type {
+                    self.latest_spot_price = price;
+                }
+
                 self.current_candle = Some(Candle {
                     time: interval_start,
                     open: price,
                     high: price,
                     low: price,
                     close: price,
+                    spot_close: self.latest_spot_price,
                     volume: if let TradeType::Perp = trade_type {
                         price * quantity
                     } else {
@@ -214,11 +239,21 @@ impl CandlestickBuilder {
                     perp_volume_delta: self.current_perp_volume_delta,
                     spot_volume_delta: self.current_spot_volume_delta,
                 };
+                let premium = PremiumIndex {
+                    time: candle.time,
+                    premium: if self.latest_spot_price != 0.0 {
+                        candle.close / self.latest_spot_price
+                    } else {
+                        0.0
+                    },
+                    relative_premium: 0.0,
+                };
                 TotalData {
                     candle,
                     bands,
                     tape,
                     imbalance,
+                    premium,
                     cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
                 }

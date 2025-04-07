@@ -14,6 +14,8 @@ pub struct RollingWeeklyData {
     tape_speed_tree: SegmentTree<u64>,
     #[serde(skip)]
     open_interest_tree: SegmentTree<f64>,
+    #[serde(skip)]
+    premium_tree: SegmentTree<f64>,
 }
 
 impl RollingWeeklyData {
@@ -26,6 +28,7 @@ impl RollingWeeklyData {
             perp_imbalance_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
             tape_speed_tree: SegmentTree::new(capacity, u64::MAX, 0),
             open_interest_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+            premium_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
         }
     }
 
@@ -67,6 +70,19 @@ impl RollingWeeklyData {
         }
     }
 
+    fn recalc_premium_relative(&mut self) {
+        let (pmin, _) = self.premium_tree.query_min();
+        let (pmax, _) = self.premium_tree.query_max();
+        for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
+            let raw = item_opt.premium.premium;
+            item_opt.premium.relative_premium = if pmax > pmin {
+                (raw - pmin) / (pmax - pmin) * 100.0
+            } else {
+                0.0
+            };
+        }
+    }
+
     pub fn push(&mut self, mut item: TotalData) {
         let capacity = self.data.len();
         let index = (self.start_index + self.len) % capacity;
@@ -76,11 +92,21 @@ impl RollingWeeklyData {
             item.cumulative_spot_volume_delta -= old_item.imbalance.spot_volume_delta;
         }
 
+        let perp_price = item.candle.close;
+        let spot_price = item.candle.spot_close;
+        item.premium.premium = if spot_price != 0.0 {
+            perp_price / spot_price
+        } else {
+            0.0
+        };
+
         let (_, perp_max_idx) = self.perp_imbalance_tree.query_max();
         let (_, tape_max_idx) = self.tape_speed_tree.query_max();
         let (_, tape_min_idx) = self.tape_speed_tree.query_min();
         let (_, oi_max_idx) = self.open_interest_tree.query_max();
         let (_, oi_min_idx) = self.open_interest_tree.query_min();
+        let (_, premium_max_idx) = self.premium_tree.query_max();
+        let (_, premium_min_idx) = self.premium_tree.query_min();
 
         let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
         item.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
@@ -104,6 +130,13 @@ impl RollingWeeklyData {
         } else {
             item.tape.relative_tape_speed = 0.0;
         }
+        let (pmin, _) = self.premium_tree.query_min();
+        let (pmax, _) = self.premium_tree.query_max();
+        if pmax > pmin {
+            item.premium.relative_premium = (item.premium.premium - pmin) / (pmax - pmin) * 100.0;
+        } else {
+            item.premium.relative_premium = 0.0;
+        }
 
         self.data[index] = Some(item.clone());
 
@@ -113,6 +146,7 @@ impl RollingWeeklyData {
             .update(index, item.tape.number_of_trades);
         self.open_interest_tree
             .update(index, item.imbalance.open_interest);
+        self.premium_tree.update(index, item.premium.premium);
 
         if index == perp_max_idx {
             self.recalc_perp_relative();
@@ -122,6 +156,9 @@ impl RollingWeeklyData {
         }
         if index == oi_max_idx || index == oi_min_idx {
             self.recalc_open_interest_relative();
+        }
+        if index == premium_max_idx || index == premium_min_idx {
+            self.recalc_premium_relative();
         }
 
         if self.len < capacity {

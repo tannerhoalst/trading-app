@@ -1,4 +1,3 @@
-// src/math/types.rs
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -9,6 +8,7 @@ pub struct Candle {
     pub low: f64,
     pub close: f64,
     pub volume: f64,
+    pub spot_close: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,11 +41,19 @@ pub struct PerpImbalance {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PremiumIndex {
+    pub time: u64,
+    pub premium: f64,
+    pub relative_premium: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct TotalData {
     pub candle: Candle,
     pub bands: DeviationBand,
     pub tape: TapeSpeed,
     pub imbalance: PerpImbalance,
+    pub premium: PremiumIndex,
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
 }
