@@ -79,8 +79,8 @@ impl From<PerpTrade> for Trade {
 // === Shared State ===
 static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
     Lazy::new(|| Mutex::new(CandlestickBuilder::new(60)));
-
 static DATA: Lazy<Mutex<RollingWeeklyData>> = Lazy::new(|| Mutex::new(RollingWeeklyData::new()));
+static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 
 // === Start Stream Entrypoint ===
 pub async fn start_binance_stream() {
@@ -104,20 +104,26 @@ async fn start_spot_trade_stream() {
             Ok(Message::Text(text)) => match serde_json::from_str::<SpotTrade>(&text) {
                 Ok(raw_trade) => {
                     let trade: Trade = raw_trade.into();
+                    *LATEST_SPOT_PRICE.lock().unwrap() = trade.price;
+
                     let mut builder = BUILDER.lock().unwrap();
                     let mut buffer = DATA.lock().unwrap();
-                    if let Some(total_data) = builder.process_trade(
+
+                    if let Some(mut total_data) = builder.process_trade(
                         trade.price,
                         trade.quantity,
                         !trade.is_buyer_maker,
                         trade.timestamp,
                         TradeType::Spot,
                     ) {
+                        total_data.candle.spot_close = trade.price;
+
                         let cloned = total_data.clone();
                         buffer.push(total_data);
+
                         println!(
-                            "[SPOT] Pushed new TotalData for time={}",
-                            cloned.candle.time
+                            "[SPOT] Pushed new TotalData for time={} with spot_close={}",
+                            cloned.candle.time, cloned.candle.spot_close
                         );
                     }
                 }
@@ -125,7 +131,6 @@ async fn start_spot_trade_stream() {
             },
 
             Ok(Message::Ping(payload)) => {
-                println!("Received ping from SPOT stream, sending pong");
                 if let Err(e) = write.send(Message::Pong(payload)).await {
                     eprintln!("Error sending SPOT pong: {}", e);
                     break;
@@ -174,20 +179,26 @@ async fn start_futures_trade_and_oi_stream() {
                             match serde_json::from_value::<PerpTrade>(data.clone()) {
                                 Ok(raw_trade) => {
                                     let trade: Trade = raw_trade.into();
+                                    let spot_price = *LATEST_SPOT_PRICE.lock().unwrap();
+
                                     let mut builder = BUILDER.lock().unwrap();
                                     let mut buffer = DATA.lock().unwrap();
-                                    if let Some(total_data) = builder.process_trade(
+
+                                    if let Some(mut total_data) = builder.process_trade(
                                         trade.price,
                                         trade.quantity,
                                         !trade.is_buyer_maker,
                                         trade.timestamp,
                                         TradeType::Perp,
                                     ) {
+                                        total_data.candle.spot_close = spot_price;
+
                                         let cloned = total_data.clone();
                                         buffer.push(total_data);
+
                                         println!(
-                                            "[PERP] Pushed new TotalData for time={}",
-                                            cloned.candle.time
+                                            "[PERP] Pushed new TotalData for time={} with spot_close={}",
+                                            cloned.candle.time, cloned.candle.spot_close
                                         );
                                     }
                                 }
@@ -233,7 +244,6 @@ async fn start_futures_trade_and_oi_stream() {
             },
 
             Ok(Message::Ping(payload)) => {
-                println!("Received ping from FUTURES stream, sending pong");
                 if let Err(e) = write.send(Message::Pong(payload)).await {
                     eprintln!("Error sending FUTURES pong: {}", e);
                     break;
