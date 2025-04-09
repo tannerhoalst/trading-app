@@ -1,10 +1,23 @@
 // src/math/trades.rs
-use crate::math::types::{Candle, PerpImbalance, PremiumIndex, TapeSpeed, TotalData};
+use crate::math::types::{
+    Candle, DeviationBand, PerpImbalance, PremiumIndex, TapeSpeed, TotalData,
+};
 use std::time::Duration;
+
+// Helper function to get the current Unix timestamp (in milli-seconds)
+fn current_unix_time() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 #[derive(Debug)]
 pub struct CandlestickBuilder {
+    // The current in-progress candle
     current_candle: Option<Candle>,
+    // current_interval_time represents the fixed open time for the current candle
     current_interval_time: Option<u64>,
     previous_candles: Vec<Candle>,
     current_trade_count: u64,
@@ -38,6 +51,8 @@ impl CandlestickBuilder {
         }
     }
 
+    /// process_trade updates the in-progress candle with new trade data.
+    /// When a trade falls into a new interval, it finalizes the previous candle and returns a TotalData snapshot.
     pub fn process_trade(
         &mut self,
         price: f64,
@@ -50,8 +65,10 @@ impl CandlestickBuilder {
         let interval_start = timestamp - (timestamp % self.interval.as_secs());
 
         match self.current_interval_time {
+            // Trade is in the same candle interval
             Some(current_time) if current_time == interval_start => {
                 if let Some(candle) = &mut self.current_candle {
+                    // Update high, low, close; open remains unchanged.
                     candle.high = candle.high.max(price);
                     candle.low = candle.low.min(price);
                     candle.close = price;
@@ -83,19 +100,23 @@ impl CandlestickBuilder {
                 }
                 None
             }
+            // Trade falls into a new candle interval: finalize the previous candle.
             Some(_) => {
+                let candle_open_time = self.current_interval_time.unwrap();
                 let finalized = self.current_candle.take().unwrap();
                 self.previous_candles.push(finalized.clone());
-                let bands = super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
+                let now = current_unix_time();
+
+                // Compute deviation bands from previous candles.
+                let bands: DeviationBand =
+                    super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
                 let tape = TapeSpeed {
-                    time: finalized.time,
                     number_of_trades: self.current_trade_count,
                     relative_tape_speed: 0.0,
                 };
                 let perp_imbalance_value =
                     self.cumulative_perp_volume_delta - self.cumulative_spot_volume_delta;
                 let imbalance = PerpImbalance {
-                    time: finalized.time,
                     perp_imbalance: perp_imbalance_value,
                     relative_perp_imbalance: 0.0,
                     open_interest: 0.0,
@@ -104,7 +125,6 @@ impl CandlestickBuilder {
                     spot_volume_delta: self.current_spot_volume_delta,
                 };
                 let premium = PremiumIndex {
-                    time: finalized.time,
                     premium: if self.latest_spot_price != 0.0 {
                         finalized.close / self.latest_spot_price
                     } else {
@@ -113,6 +133,7 @@ impl CandlestickBuilder {
                     relative_premium: 0.0,
                 };
 
+                // Start a new candle for the new interval.
                 self.current_interval_time = Some(interval_start);
                 self.current_trade_count = if let TradeType::Perp = trade_type {
                     1
@@ -137,13 +158,10 @@ impl CandlestickBuilder {
                 } else {
                     0.0
                 };
-
                 if let TradeType::Spot = trade_type {
                     self.latest_spot_price = price;
                 }
-
                 self.current_candle = Some(Candle {
-                    time: interval_start,
                     open: price,
                     high: price,
                     low: price,
@@ -157,6 +175,8 @@ impl CandlestickBuilder {
                 });
 
                 Some(TotalData {
+                    candle_open_time,
+                    current_time: now,
                     candle: finalized,
                     bands,
                     tape,
@@ -166,6 +186,7 @@ impl CandlestickBuilder {
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
                 })
             }
+            // First trade: initialize the candle.
             None => {
                 self.current_interval_time = Some(interval_start);
                 self.current_trade_count = if let TradeType::Perp = trade_type {
@@ -195,13 +216,10 @@ impl CandlestickBuilder {
                 self.current_spot_volume_delta = spot_delta;
                 self.cumulative_perp_volume_delta += perp_delta;
                 self.cumulative_spot_volume_delta += spot_delta;
-
                 if let TradeType::Spot = trade_type {
                     self.latest_spot_price = price;
                 }
-
                 self.current_candle = Some(Candle {
-                    time: interval_start,
                     open: price,
                     high: price,
                     low: price,
@@ -218,20 +236,20 @@ impl CandlestickBuilder {
         }
     }
 
+    /// flush finalizes the current candle and returns a TotalData snapshot.
     pub fn flush(&mut self) -> Option<TotalData> {
-        self.current_interval_time.take().and_then(|_time| {
+        self.current_interval_time.take().and_then(|open_time| {
             self.current_candle.take().map(|candle| {
                 self.previous_candles.push(candle.clone());
+                let now = current_unix_time();
                 let bands = super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
                 let tape = TapeSpeed {
-                    time: candle.time,
                     number_of_trades: self.current_trade_count,
                     relative_tape_speed: 0.0,
                 };
                 let perp_imbalance_value =
                     self.cumulative_perp_volume_delta - self.cumulative_spot_volume_delta;
                 let imbalance = PerpImbalance {
-                    time: candle.time,
                     perp_imbalance: perp_imbalance_value,
                     relative_perp_imbalance: 0.0,
                     open_interest: 0.0,
@@ -240,7 +258,6 @@ impl CandlestickBuilder {
                     spot_volume_delta: self.current_spot_volume_delta,
                 };
                 let premium = PremiumIndex {
-                    time: candle.time,
                     premium: if self.latest_spot_price != 0.0 {
                         candle.close / self.latest_spot_price
                     } else {
@@ -249,6 +266,8 @@ impl CandlestickBuilder {
                     relative_premium: 0.0,
                 };
                 TotalData {
+                    candle_open_time: open_time,
+                    current_time: now,
                     candle,
                     bands,
                     tape,
@@ -258,6 +277,43 @@ impl CandlestickBuilder {
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
                 }
             })
+        })
+    }
+
+    /// live_total_data returns a live snapshot of the current candle.
+    /// It uses the current system time as 'current_time' while preserving the candle_open_time.
+    pub fn live_total_data(&self) -> Option<TotalData> {
+        self.current_candle.as_ref().map(|candle| {
+            let now = current_unix_time();
+            TotalData {
+                candle_open_time: self.current_interval_time.unwrap_or(now),
+                current_time: now,
+                candle: candle.clone(),
+                bands: super::deviation::calculate_deviation_band(&self.previous_candles, 2.5),
+                tape: TapeSpeed {
+                    number_of_trades: self.current_trade_count,
+                    relative_tape_speed: 0.0,
+                },
+                imbalance: PerpImbalance {
+                    perp_imbalance: self.cumulative_perp_volume_delta
+                        - self.cumulative_spot_volume_delta,
+                    relative_perp_imbalance: 0.0,
+                    open_interest: 0.0,
+                    relative_open_interest: 0.0,
+                    perp_volume_delta: self.current_perp_volume_delta,
+                    spot_volume_delta: self.current_spot_volume_delta,
+                },
+                premium: PremiumIndex {
+                    premium: if self.latest_spot_price != 0.0 {
+                        candle.close / self.latest_spot_price
+                    } else {
+                        0.0
+                    },
+                    relative_premium: 0.0,
+                },
+                cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
+                cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
+            }
         })
     }
 }

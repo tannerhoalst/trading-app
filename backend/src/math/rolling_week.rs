@@ -61,8 +61,10 @@ impl RollingWeeklyData {
         let (ts_max, _) = self.tape_speed_tree.query_max();
         for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
             if ts_max > ts_min {
+                // Use saturating_sub to avoid underflow
                 item_opt.tape.relative_tape_speed =
-                    ((item_opt.tape.number_of_trades - ts_min) as f64) / ((ts_max - ts_min) as f64)
+                    ((item_opt.tape.number_of_trades.saturating_sub(ts_min)) as f64)
+                        / ((ts_max - ts_min) as f64)
                         * 100.0;
             } else {
                 item_opt.tape.relative_tape_speed = 0.0;
@@ -125,8 +127,11 @@ impl RollingWeeklyData {
         let (ts_min, _) = self.tape_speed_tree.query_min();
         let (ts_max, _) = self.tape_speed_tree.query_max();
         if ts_max > ts_min {
-            item.tape.relative_tape_speed =
-                ((item.tape.number_of_trades - ts_min) as f64) / ((ts_max - ts_min) as f64) * 100.0;
+            // Use saturating_sub here as well
+            item.tape.relative_tape_speed = ((item.tape.number_of_trades.saturating_sub(ts_min))
+                as f64)
+                / ((ts_max - ts_min) as f64)
+                * 100.0;
         } else {
             item.tape.relative_tape_speed = 0.0;
         }
@@ -173,5 +178,15 @@ impl RollingWeeklyData {
             .map(|i| &self.data[(self.start_index + i) % self.data.len()])
             .filter_map(|d| d.as_ref())
             .collect()
+    }
+
+    pub fn get_latest(&self) -> Option<TotalData> {
+        if self.len == 0 {
+            None
+        } else {
+            let idx = (self.start_index + self.len - 1) % self.data.len();
+            // Clone the item (assuming TotalData: Clone)
+            self.data[idx].clone()
+        }
     }
 }

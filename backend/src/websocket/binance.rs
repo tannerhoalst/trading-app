@@ -2,6 +2,7 @@ use futures_util::{SinkExt, StreamExt};
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::join;
 use tokio::sync::Mutex;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
@@ -84,14 +85,12 @@ pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
     Lazy::new(|| Arc::new(Mutex::new(RollingWeeklyData::new())));
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 
-// === Start Stream Entrypoint ===
 pub async fn start_binance_stream() {
     let spot = start_spot_trade_stream();
     let futures = start_futures_trade_and_oi_stream();
     join!(spot, futures);
 }
 
-// === SPOT Trade Stream ===
 async fn start_spot_trade_stream() {
     let url = "wss://stream.binance.com:9443/ws/btcusdt@trade";
     let (ws_stream, _) = connect_async(url)
@@ -113,7 +112,6 @@ async fn start_spot_trade_stream() {
                             let mut latest = LATEST_SPOT_PRICE.lock().await;
                             *latest = trade.price;
                         }
-
                         let mut builder = BUILDER.lock().await;
                         let mut buffer = DATA.lock().await;
 
@@ -124,14 +122,13 @@ async fn start_spot_trade_stream() {
                             trade.timestamp,
                             TradeType::Spot,
                         ) {
+                            // Update the spot close.
                             total_data.candle.spot_close = trade.price;
-
-                            let cloned = total_data.clone();
-                            buffer.push(total_data);
-
+                            buffer.push(total_data.clone());
+                            // Log using current_time field
                             println!(
-                                "[SPOT] Pushed new TotalData for time={} with spot_close={}",
-                                cloned.candle.time, cloned.candle.spot_close
+                                "[SPOT] Pushed new TotalData for current_time={} with spot_close={}",
+                                total_data.current_time, total_data.candle.spot_close
                             );
                         }
                     }
@@ -163,16 +160,39 @@ async fn start_spot_trade_stream() {
     println!("Disconnected from Binance SPOT stream.");
 }
 
-// === FUTURES Trade + Open Interest Stream ===
 async fn start_futures_trade_and_oi_stream() {
     use serde_json::Value;
-
     let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@openInterest";
     let (ws_stream, _) = connect_async(url)
         .await
         .expect("Failed to connect to Binance FUTURES stream");
 
     println!("Connected to Binance FUTURES stream (trades + open interest)");
+
+    // Spawn a background task to broadcast live snapshot updates every 200ms.
+    {
+        let data = DATA.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(200));
+            loop {
+                interval.tick().await;
+                let spot_price = {
+                    let ls = LATEST_SPOT_PRICE.lock().await;
+                    *ls
+                };
+                let mut builder_lock = BUILDER.lock().await;
+                if let Some(mut live_data) = builder_lock.live_total_data() {
+                    live_data.candle.spot_close = spot_price;
+                    let mut buffer = data.lock().await;
+                    buffer.push(live_data.clone());
+                    println!(
+                        "[PERP] Broadcast live update for current_time={} with spot_close={}",
+                        live_data.current_time, live_data.candle.spot_close
+                    );
+                }
+            }
+        });
+    }
 
     let (mut write, mut read) = ws_stream.split();
 
@@ -181,62 +201,45 @@ async fn start_futures_trade_and_oi_stream() {
             Ok(Message::Text(text)) => match serde_json::from_str::<Value>(&text) {
                 Ok(parsed) => {
                     let stream_type = parsed["stream"].as_str().unwrap_or("");
-                    let data = &parsed["data"];
-
+                    let data_field = &parsed["data"];
                     match stream_type {
                         s if s.ends_with("@trade") => {
-                            match serde_json::from_value::<PerpTrade>(data.clone()) {
+                            match serde_json::from_value::<PerpTrade>(data_field.clone()) {
                                 Ok(raw_trade) => {
                                     let trade: Trade = raw_trade.into();
-                                    let spot_price = {
-                                        let latest = LATEST_SPOT_PRICE.lock().await;
-                                        *latest
-                                    };
-
+                                    // Update builder state with the new trade.
                                     let mut builder = BUILDER.lock().await;
-                                    let mut buffer = DATA.lock().await;
-
-                                    if let Some(mut total_data) = builder.process_trade(
+                                    let _ = builder.process_trade(
                                         trade.price,
                                         trade.quantity,
                                         !trade.is_buyer_maker,
                                         trade.timestamp,
                                         TradeType::Perp,
-                                    ) {
-                                        total_data.candle.spot_close = spot_price;
-
-                                        let cloned = total_data.clone();
-                                        buffer.push(total_data);
-
-                                        println!(
-                                            "[PERP] Pushed new TotalData for time={} with spot_close={}",
-                                            cloned.candle.time, cloned.candle.spot_close
-                                        );
-                                    }
+                                    );
                                 }
                                 Err(e) => eprintln!(
                                     "[PERP] Failed to parse trade: {} | Data: {}",
-                                    e, data
+                                    e, data_field
                                 ),
                             }
                         }
 
                         s if s.ends_with("@openInterest") => {
-                            match serde_json::from_value::<OpenInterestUpdate>(data.clone()) {
+                            match serde_json::from_value::<OpenInterestUpdate>(data_field.clone()) {
                                 Ok(oi) => {
                                     let open_interest: f64 = oi.oi.parse().unwrap_or(0.0);
                                     let mut buffer = DATA.lock().await;
                                     if let Some(Some(last)) = buffer.data.iter_mut().rev().next() {
                                         last.imbalance.open_interest = open_interest;
                                         println!(
-                                            "[PERP] Updated open interest: {} at time={}",
-                                            open_interest, last.candle.time
+                                            "[PERP] Updated open interest: {} at current_time={}",
+                                            open_interest, last.current_time
                                         );
                                     }
                                 }
                                 Err(e) => eprintln!(
                                     "[PERP] Failed to parse open interest: {} | Data: {}",
-                                    e, data
+                                    e, data_field
                                 ),
                             }
                         }

@@ -1,3 +1,4 @@
+use crate::math::rolling_week::RollingWeeklyData;
 use axum::{
     Router,
     extract::State,
@@ -5,10 +6,9 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-
-use crate::math::rolling_week::RollingWeeklyData;
 use futures::StreamExt;
 use serde_json;
+use std::time::Duration;
 use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::{Mutex, broadcast};
 use tracing::{error, info};
@@ -20,37 +20,35 @@ pub struct AppState {
 }
 
 pub async fn run_ws_server(state: AppState) {
-    // Spawn a background task to broadcast updates every second.
+    // Spawn a background task to broadcast the latest update every 20ms.
     let state_for_broadcast = state.clone();
     tokio::spawn(async move {
         loop {
-            // Lock the buffer and clone the owned data from get_all.
-            let data: Vec<_> = {
+            // Lock the buffer and get the latest update using our new helper.
+            let latest_data_opt = {
                 let buf = state_for_broadcast.buffer.lock().await;
-                buf.get_all().iter().map(|d| (*d).clone()).collect()
+                buf.get_latest()
             };
-
-            // Serialize the owned data to JSON.
-            match serde_json::to_string(&data) {
-                Ok(json) => {
-                    let _ = state_for_broadcast.tx.send(json);
+            if let Some(latest_data) = latest_data_opt {
+                match serde_json::to_string(&latest_data) {
+                    Ok(json) => {
+                        let _ = state_for_broadcast.tx.send(json);
+                    }
+                    Err(e) => error!("Error serializing data: {e}"),
                 }
-                Err(e) => error!("Error serializing data: {e}"),
             }
-            tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
 
-    // Build the router using the State extractor.
+    // Build the router with the State extractor.
     let app = Router::new().route("/ws", get(handle_ws)).with_state(state);
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 3001));
     info!("WebSocket server running at ws://{addr}/ws");
 
-    // Bind a TcpListener to addr.
+    // Bind a TcpListener and start the server.
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
-
-    // Start the server using axum::serve.
     axum::serve(listener, app.into_make_service())
         .await
         .unwrap();
@@ -64,27 +62,26 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
     // Subscribe to the broadcast channel.
     let mut rx = state.tx.subscribe();
 
-    // Collect initial data from the buffer by cloning its owned values.
-    let initial_data: Vec<_> = {
+    // Get the latest update from the buffer.
+    let initial_data_opt = {
         let buf = state.buffer.lock().await;
-        buf.get_all().iter().map(|d| (*d).clone()).collect()
+        buf.get_latest()
     };
 
-    // Serialize and send the initial data. Convert the String into Utf8Bytes via .into()
-    if let Ok(json) = serde_json::to_string(&initial_data) {
-        if let Err(e) = socket.send(Message::Text(json.into())).await {
-            error!("Failed to send initial data: {e}");
+    if let Some(data) = initial_data_opt {
+        if let Ok(json) = serde_json::to_string(&data) {
+            if let Err(e) = socket.send(Message::Text(json.into())).await {
+                error!("Failed to send initial data: {e}");
+            }
         }
     }
 
-    // Enter a loop that simultaneously listens for broadcast messages and incoming socket messages.
+    // Listen for broadcast and client messages.
     loop {
         tokio::select! {
-            // Listen for messages from the broadcast channel.
             result = rx.recv() => {
                 match result {
                     Ok(msg) => {
-                        // Convert msg (a String) into Utf8Bytes by calling .into() before sending.
                         if let Err(e) = socket.send(Message::Text(msg.into())).await {
                             error!("Failed to send broadcast message: {e}");
                             break;
@@ -99,14 +96,13 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
                     }
                 }
             },
-            // Listen for client messages.
             maybe_msg = socket.next() => {
                 match maybe_msg {
                     Some(Ok(Message::Close(_))) | None => {
                         info!("Client disconnected");
                         break;
                     },
-                    Some(Ok(_)) => { /* Ignore other messages */ },
+                    Some(Ok(_)) => { /* Ignore non-close messages */ },
                     Some(Err(e)) => {
                         error!("WebSocket error: {e}");
                         break;

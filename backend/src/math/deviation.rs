@@ -23,10 +23,8 @@ pub fn calculate_deviation_band(candles: &[Candle], multiplier: f64) -> Deviatio
     let outer_lower = vwap - multiplier * std;
     let inner_upper = (vwap + outer_upper) / 2.0;
     let inner_lower = (vwap + outer_lower) / 2.0;
-    let latest_time = candles.last().map_or(0, |c| c.time);
 
     DeviationBand {
-        time: latest_time,
         vwap,
         std,
         outer_upper,
