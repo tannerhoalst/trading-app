@@ -218,7 +218,7 @@ async fn start_futures_trade_and_oi_stream() {
                                         .data
                                         .iter_mut()
                                         .rev()
-                                        .filter_map(|x| x.as_mut())
+                                        .filter_map(|x| Some(x.as_mut()))
                                         .next()
                                     {
                                         last.imbalance.open_interest = open_interest;

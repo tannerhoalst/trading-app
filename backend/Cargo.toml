@@ -4,11 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-tokio = { version = "1.44.1", features = ["full"] }
+tokio = { version = "1.44.2", features = ["full"] }
 tokio-tungstenite = { version = "0.26.2", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3.31"
+futures = "0.3.31"             # ✅ Needed for `SinkExt`, `StreamExt`
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 rustls = { version = "0.23.25", features = ["aws-lc-rs"] }
 aws-lc-rs = "1.13.0"
 once_cell = "1.21.3"
+axum = "0.8.3"  
+axum-extra = { version = "0.10.1", features = ["ws"] } # 
