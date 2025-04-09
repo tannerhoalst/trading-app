@@ -28,7 +28,7 @@
 </script>
 
 <main class="w-screen h-screen flex items-center justify-center">
-	<h1 class="text-xl font-bold">WebSocket Debug Mode</h1>
+	<h1 class="text-xl font-bold">Open console to debug websocket</h1>
 </main>
 
 <style>
