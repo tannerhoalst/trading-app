@@ -9,68 +9,56 @@
 	let chartInstance;
 	let overlayInstance;
 
-	async function loadCandles() {
-		try {
-			const response = await fetch('BTCUSDT-candlesticks-2025-03-17-19.json');
-			if (!response.ok) {
-				throw new Error(`HTTP error! status: ${response.status}`);
+	async function connectToWebSocket() {
+		const socket = new WebSocket('ws://127.0.0.1:3001/ws');
+
+		socket.onmessage = (event) => {
+			try {
+				const data = JSON.parse(event.data);
+
+				const candleData = data.map((item) => ({
+					time: item.candle.time,
+					open: item.candle.open,
+					high: item.candle.high,
+					low: item.candle.low,
+					close: item.candle.close,
+					volume: item.candle.volume
+				}));
+				chartInstance.setData(candleData);
+
+				const volumeData = data.map((item) => ({
+					time: item.candle.time,
+					value: item.candle.volume,
+					color: '#134965'
+				}));
+				chartInstance.setVolumeData(volumeData);
+
+				const tapeSpeedData = data.map((item) => ({
+					time: item.tape.time,
+					value: item.tape.relative_tape_speed
+				}));
+				chartInstance.setTapeSpeedData(tapeSpeedData);
+
+				const premiumData = data.map((item) => ({
+					time: item.premium.time,
+					value: item.premium.relative_premium
+				}));
+				chartInstance.setPremiumData(premiumData);
+
+				const perpImbalanceData = data.map((item) => ({
+					time: item.imbalance.time,
+					value: item.imbalance.relative_perp_imbalance
+				}));
+				chartInstance.setPerpImbalanceData(perpImbalanceData);
+
+				chartInstance.render();
+			} catch (error) {
+				console.error('Error parsing WebSocket data:', error);
 			}
-			const data = await response.json();
+		};
 
-			// Set candlestick data.
-			const candleData = data.map((item) => ({
-				time: item.time,
-				open: item.open,
-				high: item.high,
-				low: item.low,
-				close: item.close,
-				volume: item.perp_volume
-			}));
-			chartInstance.setData(candleData);
-
-			const volumeData = data.map((item) => ({
-				time: item.time,
-				value: item.perp_volume,
-				color: '#134965'
-			}));
-			chartInstance.setVolumeData(volumeData);
-
-			const tapeSpeedData = data.map((item) => ({
-				time: item.time,
-				value: item.number_of_trades
-			}));
-			chartInstance.setTapeSpeedData(tapeSpeedData);
-
-			const premiumData = data.map((item) => ({
-				time: item.time,
-				close: { perp: item.close, spot: item.spot_close }
-			}));
-			chartInstance.setPremiumData(premiumData);
-
-			let perpCumulative = 0;
-			let spotCumulative = 0;
-			const perpImbalanceData = data.map((item) => {
-				// Record the starting cumulative values as the open.
-				const open = { perp: perpCumulative, spot: spotCumulative };
-
-				// Update cumulative values using net volume deltas.
-				perpCumulative += item.perp_net_volume_delta;
-				spotCumulative += item.spot_net_volume_delta;
-
-				// Record the new cumulative values as the close.
-				const close = { perp: perpCumulative, spot: spotCumulative };
-
-				return {
-					time: item.time,
-					open,
-					close
-				};
-			});
-			chartInstance.setPerpImbalanceData(perpImbalanceData);
-			chartInstance.render();
-		} catch (error) {
-			console.error('Error loading candle data:', error);
-		}
+		socket.onerror = (e) => console.error('WebSocket error:', e);
+		socket.onclose = () => console.log('WebSocket connection closed');
 	}
 
 	// Helper: Check if the event occurred inside the overlay canvas.
@@ -128,7 +116,7 @@
 			// Create the overlay instance, which uses window.devicePixelRatio internally.
 			overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
 
-			loadCandles();
+			connectToWebSocket();
 
 			// Attach global event listeners.
 			window.addEventListener('mousemove', handleWindowMouseMove);

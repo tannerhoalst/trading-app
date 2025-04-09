@@ -3,9 +3,9 @@ mod router;
 mod websocket;
 
 use std::sync::Arc;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::broadcast;
 
-use websocket::binance::{BUILDER, DATA, start_binance_stream};
+use websocket::binance::{DATA, start_binance_stream};
 use websocket::outbound::{AppState, run_ws_server};
 
 #[tokio::main]

@@ -1,8 +1,9 @@
 use futures_util::{SinkExt, StreamExt};
 use once_cell::sync::Lazy;
 use serde::Deserialize;
-use std::sync::Mutex;
+use std::sync::Arc;
 use tokio::join;
+use tokio::sync::Mutex;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 
 // === MATH MODULES ===
@@ -77,10 +78,11 @@ impl From<PerpTrade> for Trade {
 }
 
 // === Shared State ===
-static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
+pub static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
     Lazy::new(|| Mutex::new(CandlestickBuilder::new(60)));
-static DATA: Lazy<Mutex<RollingWeeklyData>> = Lazy::new(|| Mutex::new(RollingWeeklyData::new()));
-static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
+pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
+    Lazy::new(|| Arc::new(Mutex::new(RollingWeeklyData::new())));
+pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 
 // === Start Stream Entrypoint ===
 pub async fn start_binance_stream() {
@@ -101,34 +103,41 @@ async fn start_spot_trade_stream() {
 
     while let Some(msg_result) = read.next().await {
         match msg_result {
-            Ok(Message::Text(text)) => match serde_json::from_str::<SpotTrade>(&text) {
-                Ok(raw_trade) => {
-                    let trade: Trade = raw_trade.into();
-                    *LATEST_SPOT_PRICE.lock().unwrap() = trade.price;
+            Ok(Message::Text(text)) => {
+                match serde_json::from_str::<SpotTrade>(&text) {
+                    Ok(raw_trade) => {
+                        let trade: Trade = raw_trade.into();
 
-                    let mut builder = BUILDER.lock().unwrap();
-                    let mut buffer = DATA.lock().unwrap();
+                        {
+                            // Update latest spot price.
+                            let mut latest = LATEST_SPOT_PRICE.lock().await;
+                            *latest = trade.price;
+                        }
 
-                    if let Some(mut total_data) = builder.process_trade(
-                        trade.price,
-                        trade.quantity,
-                        !trade.is_buyer_maker,
-                        trade.timestamp,
-                        TradeType::Spot,
-                    ) {
-                        total_data.candle.spot_close = trade.price;
+                        let mut builder = BUILDER.lock().await;
+                        let mut buffer = DATA.lock().await;
 
-                        let cloned = total_data.clone();
-                        buffer.push(total_data);
+                        if let Some(mut total_data) = builder.process_trade(
+                            trade.price,
+                            trade.quantity,
+                            !trade.is_buyer_maker,
+                            trade.timestamp,
+                            TradeType::Spot,
+                        ) {
+                            total_data.candle.spot_close = trade.price;
 
-                        println!(
-                            "[SPOT] Pushed new TotalData for time={} with spot_close={}",
-                            cloned.candle.time, cloned.candle.spot_close
-                        );
+                            let cloned = total_data.clone();
+                            buffer.push(total_data);
+
+                            println!(
+                                "[SPOT] Pushed new TotalData for time={} with spot_close={}",
+                                cloned.candle.time, cloned.candle.spot_close
+                            );
+                        }
                     }
+                    Err(_) => println!("[SPOT] Raw: {}", text),
                 }
-                Err(_) => println!("[SPOT] Raw: {}", text),
-            },
+            }
 
             Ok(Message::Ping(payload)) => {
                 if let Err(e) = write.send(Message::Pong(payload)).await {
@@ -179,10 +188,13 @@ async fn start_futures_trade_and_oi_stream() {
                             match serde_json::from_value::<PerpTrade>(data.clone()) {
                                 Ok(raw_trade) => {
                                     let trade: Trade = raw_trade.into();
-                                    let spot_price = *LATEST_SPOT_PRICE.lock().unwrap();
+                                    let spot_price = {
+                                        let latest = LATEST_SPOT_PRICE.lock().await;
+                                        *latest
+                                    };
 
-                                    let mut builder = BUILDER.lock().unwrap();
-                                    let mut buffer = DATA.lock().unwrap();
+                                    let mut builder = BUILDER.lock().await;
+                                    let mut buffer = DATA.lock().await;
 
                                     if let Some(mut total_data) = builder.process_trade(
                                         trade.price,
@@ -213,14 +225,8 @@ async fn start_futures_trade_and_oi_stream() {
                             match serde_json::from_value::<OpenInterestUpdate>(data.clone()) {
                                 Ok(oi) => {
                                     let open_interest: f64 = oi.oi.parse().unwrap_or(0.0);
-                                    let mut buffer = DATA.lock().unwrap();
-                                    if let Some(last) = buffer
-                                        .data
-                                        .iter_mut()
-                                        .rev()
-                                        .filter_map(|x| Some(x.as_mut()))
-                                        .next()
-                                    {
+                                    let mut buffer = DATA.lock().await;
+                                    if let Some(Some(last)) = buffer.data.iter_mut().rev().next() {
                                         last.imbalance.open_interest = open_interest;
                                         println!(
                                             "[PERP] Updated open interest: {} at time={}",
