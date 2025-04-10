@@ -2,6 +2,7 @@
 	import { onMount, onDestroy } from 'svelte';
 
 	let socket;
+	let lastLoggedTime = null;
 
 	onMount(() => {
 		socket = new WebSocket('ws://127.0.0.1:3001/ws');
@@ -9,7 +10,12 @@
 		socket.onmessage = (event) => {
 			try {
 				const data = JSON.parse(event.data);
-				console.log('Full Data:', data);
+
+				// Only log if current_time has changed
+				if (data.current_time !== lastLoggedTime) {
+					lastLoggedTime = data.current_time;
+					console.log(data);
+				}
 			} catch (error) {
 				console.error('Error parsing WebSocket data:', error);
 			}
