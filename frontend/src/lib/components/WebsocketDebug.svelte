@@ -5,6 +5,10 @@
 	let lastLoggedTime = null;
 
 	onMount(() => {
+		console.log('Viewport CSS Width:', window.innerWidth);
+		console.log('Viewport CSS Height:', window.innerHeight);
+		console.log('Device Pixel Ratio:', window.devicePixelRatio);
+
 		socket = new WebSocket('ws://127.0.0.1:3001/ws');
 
 		socket.onmessage = (event) => {

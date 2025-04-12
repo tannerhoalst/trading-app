@@ -1,6 +1,5 @@
 import { Chart } from './Chart.js';
-import { VolumeChart } from './volume.js';
-import { TapeSpeed } from './tapeSpeed.js';
+import { TapeSpeed } from './TapeSpeed.js';
 import { PerpImbalance } from './PerpImbalance.js';
 import { Premium } from './Premium.js';
 
@@ -28,33 +27,19 @@ export class ChartCanvas {
 		this.perpImbalanceData = [];
 		this.premiumData = [];
 
-		// Flag to decide which indicator to render.
-		this.tapeSpeedEnabled = config.tapeSpeed === true;
-
-		// Instantiate the main Chart (price chart) instance.
 		this.chart = new Chart({
 			data: this.data,
 			candleOptions: config.candleOptions,
 			rightMargin: this.rightMargin
 		});
-
-		// Instantiate additional renderers.
-		this.volumeChart = new VolumeChart({
-			barWidth: 1 / this.dpr,
-			gap: config.candleOptions.gap || 0,
-			upColor: config.candleOptions.upColor || '#4bffb5',
-			downColor: config.candleOptions.downColor || '#ff4976'
-		});
 		this.tapeSpeed = new TapeSpeed({
 			lineColor: '#fff',
-			lineWidth: 1,
-			dashPattern: []
+			lineWidth: 1
 		});
 		this.perpImbalance = new PerpImbalance({
 			barWidth: 1 / this.dpr,
-			gap: config.candleOptions.gap || 0
+			gap: 0
 		});
-		// Pass barWidth and gap to Premium so it matches the Chart.
 		this.premium = new Premium({
 			barWidth: 1 / this.dpr,
 			gap: config.candleOptions.gap || 0
@@ -105,14 +90,12 @@ export class ChartCanvas {
 		this.imbalancePanelHeight = this.height * 0.125; // 12.5% for perp imbalance
 		this.premiumPanelHeight = this.height * 0.125; // 12.5% for premium index
 
-		if (this.tapeSpeedEnabled) {
-			this.tapeSpeed.updateDimensions(
-				totalChartWidth,
-				this.width,
-				this.indicatorPanelHeight,
-				this.dpr
-			);
-		}
+		this.tapeSpeed.updateDimensions(
+			totalChartWidth,
+			this.width,
+			this.indicatorPanelHeight,
+			this.dpr
+		);
 		this.perpImbalance.updateDimensions(this.width, this.imbalancePanelHeight);
 		this.premium.updateDimensions(totalChartWidth, this.width, this.premiumPanelHeight, this.dpr);
 	}
@@ -142,28 +125,15 @@ export class ChartCanvas {
 		this.ctx.stroke();
 
 		// Render indicator panel (tape speed or volume).
-		if (this.tapeSpeedEnabled) {
-			this.tapeSpeed.render(
-				this.ctx,
-				0,
-				this.pricePanelHeight,
-				this.width,
-				this.indicatorPanelHeight,
-				this.panTimeOffset,
-				this.dpr
-			);
-		} else {
-			this.volumeChart.render(
-				this.ctx,
-				this.volumeData,
-				0,
-				this.pricePanelHeight,
-				this.width,
-				this.indicatorPanelHeight,
-				this.panTimeOffset,
-				this.dpr
-			);
-		}
+		this.tapeSpeed.render(
+			this.ctx,
+			0,
+			this.pricePanelHeight,
+			this.width,
+			this.indicatorPanelHeight,
+			this.panTimeOffset,
+			this.dpr
+		);
 
 		// Separator between indicator and imbalance panels.
 		this.ctx.beginPath();
@@ -234,47 +204,112 @@ export class ChartCanvas {
 		this.render();
 	}
 
-	// Data update methods.
-	setData(data) {
-		this.data = data.sort((a, b) => a.time - b.time);
-		this.chart.updateData(this.data);
-		this.updateAxes();
-		this.updateIndicatorDimensions();
-		this.render();
-	}
+	// ======================================================
+	// New methods for incremental updates.
 
-	setVolumeData(volumeData) {
-		this.volumeData = volumeData.sort((a, b) => a.time - b.time);
-		this.render();
-	}
-
-	setTapeSpeedData(tapeSpeedData) {
-		console.log('setting tape speed data');
-		this.tapeSpeedData = tapeSpeedData.sort((a, b) => a.time - b.time);
-		this.tapeSpeed.updateData(this.tapeSpeedData);
+	/**
+	 * Add a new candle.
+	 * This should be called when a new candle_open_time is detected.
+	 * @param {Object} candle - The new candle object.
+	 */
+	newCandle(candle) {
+		this.data.push(candle);
+		if (typeof this.chart.newCandle === 'function') {
+			this.chart.newCandle(candle);
+		} else {
+			this.chart.updateData(this.data);
+		}
+		// You can also add similar calls for volume if needed.
 		this.render();
 	}
 
 	/**
-	 * Set the data for the Perp Imbalance rendering.
-	 * Each data point should contain time, open, and close values.
-	 * @param {Array} perpImbalanceData
+	 * Update the current (most recent) candle.
+	 * This should be called for live updates when the candle_open_time remains the same.
+	 * @param {Object} updatedCandle - The updated candle object.
 	 */
-	setPerpImbalanceData(perpImbalanceData) {
-		this.perpImbalanceData = perpImbalanceData.sort((a, b) => a.time - b.time);
-		this.perpImbalance.updateData(this.perpImbalanceData);
-		this.perpImbalance.updateDimensions(this.width, this.imbalancePanelHeight);
+	updateCandle(updatedCandle) {
+		if (this.data.length > 0) {
+			this.data[this.data.length - 1] = updatedCandle;
+			if (typeof this.chart.updateCandle === 'function') {
+				this.chart.updateCandle(updatedCandle);
+			} else {
+				this.chart.updateData(this.data);
+			}
+			this.render();
+		}
+	}
+
+	// ------------------------------------------------------
+	// New methods for incremental tape speed updates.
+	newTapeSpeed(newPoint) {
+		// Add a new tape speed data point.
+		this.tapeSpeedData.push(newPoint);
+		if (typeof this.tapeSpeed.newTapeSpeed === 'function') {
+			this.tapeSpeed.newTapeSpeed(newPoint);
+		} else {
+			this.tapeSpeed.updateData(this.tapeSpeedData);
+		}
 		this.render();
 	}
 
-	/**
-	 * Set the data for the Premium rendering.
-	 * Each data point should contain time and close prices for both perp and spot.
-	 * @param {Array} premiumData
-	 */
-	setPremiumData(premiumData) {
-		this.premiumData = premiumData.sort((a, b) => a.time - b.time);
-		this.premium.updateData(this.premiumData);
+	updateTapeSpeed(updatedPoint) {
+		if (this.tapeSpeedData.length > 0) {
+			this.tapeSpeedData[this.tapeSpeedData.length - 1] = updatedPoint;
+			if (typeof this.tapeSpeed.updateTapeSpeed === 'function') {
+				this.tapeSpeed.updateTapeSpeed(updatedPoint);
+			} else {
+				this.tapeSpeed.updateData(this.tapeSpeedData);
+			}
+			this.render();
+		}
+	}
+
+	// ------------------------------------------------------
+	// New methods for incremental perp imbalance updates.
+	newPerpImbalance(newPoint) {
+		this.perpImbalanceData.push(newPoint);
+		if (typeof this.perpImbalance.newPerpImbalance === 'function') {
+			this.perpImbalance.newPerpImbalance(newPoint);
+		} else {
+			this.perpImbalance.updateData(this.perpImbalanceData);
+		}
 		this.render();
+	}
+
+	updatePerpImbalance(updatedPoint) {
+		if (this.perpImbalanceData.length > 0) {
+			this.perpImbalanceData[this.perpImbalanceData.length - 1] = updatedPoint;
+			if (typeof this.perpImbalance.updatePerpImbalance === 'function') {
+				this.perpImbalance.updatePerpImbalance(updatedPoint);
+			} else {
+				this.perpImbalance.updateData(this.perpImbalanceData);
+			}
+			this.render();
+		}
+	}
+
+	// ------------------------------------------------------
+	// New methods for incremental premium updates.
+	newPremium(newPoint) {
+		this.premiumData.push(newPoint);
+		if (typeof this.premium.newPremium === 'function') {
+			this.premium.newPremium(newPoint);
+		} else {
+			this.premium.updateData(this.premiumData);
+		}
+		this.render();
+	}
+
+	updatePremium(updatedPoint) {
+		if (this.premiumData.length > 0) {
+			this.premiumData[this.premiumData.length - 1] = updatedPoint;
+			if (typeof this.premium.updatePremium === 'function') {
+				this.premium.updatePremium(updatedPoint);
+			} else {
+				this.premium.updateData(this.premiumData);
+			}
+			this.render();
+		}
 	}
 }
