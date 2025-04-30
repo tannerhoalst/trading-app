@@ -1,94 +1,89 @@
+// src/lib/trading-charts/ChartCanvas.js
+
 import { Chart } from './Chart.js';
 import { TapeSpeed } from './TapeSpeed.js';
 import { PerpImbalance } from './PerpImbalance.js';
 import { Premium } from './Premium.js';
+import { PRICE_PANEL_HEIGHT, INDICATOR_PANEL_HEIGHT } from './pixel_mapper.js';
 
 export class ChartCanvas {
 	/**
-	 * @param {HTMLCanvasElement} canvas - The canvas element for static rendering.
-	 * @param {Object} config - Configuration options.
-	 *   Expected properties:
-	 *     - data: initial candle data
-	 *     - candleOptions: options for the candle chart
-	 *     - rightMargin: right margin for the price axis
-	 *     - tapeSpeed: (boolean) if true, render the tape speed indicator; otherwise render volume.
+	 * @param {HTMLCanvasElement} canvas
+	 * @param {Object} config
+	 *   - data: initial candle data
+	 *   - candleOptions: for the price chart
+	 *   - rightMargin: space for Y‑axis labels
 	 */
 	constructor(canvas, config = {}) {
 		this.canvas = canvas;
 		this.ctx = canvas.getContext('2d');
 		this.dpr = window.devicePixelRatio || 1;
-		this.rightMargin = config.rightMargin || 40;
-		this.resizeCanvas();
+		this.rightMargin = config.rightMargin ?? 40;
 
-		// Data arrays.
-		this.data = (config.data || []).sort((a, b) => a.time - b.time);
+		// fixed panel heights (px) to match your backend
+		this.pricePanelHeight = PRICE_PANEL_HEIGHT;
+		this.indicatorPanelHeight = INDICATOR_PANEL_HEIGHT;
+		this.imbalancePanelHeight = INDICATOR_PANEL_HEIGHT;
+		this.premiumPanelHeight = INDICATOR_PANEL_HEIGHT;
+
+		// raw data series
+		this.data = (config.data || []).slice().sort((a, b) => a.time - b.time);
 		this.volumeData = [];
 		this.tapeSpeedData = [];
 		this.perpImbalanceData = [];
 		this.premiumData = [];
 
+		// core chart objects
 		this.chart = new Chart({
 			data: this.data,
 			candleOptions: config.candleOptions,
 			rightMargin: this.rightMargin
 		});
-		this.tapeSpeed = new TapeSpeed({
-			lineColor: '#fff',
-			lineWidth: 1
-		});
-		this.perpImbalance = new PerpImbalance({
-			barWidth: 1 / this.dpr,
-			gap: 0
-		});
-		this.premium = new Premium({
-			barWidth: 1 / this.dpr,
-			gap: config.candleOptions.gap || 0
-		});
+		this.tapeSpeed = new TapeSpeed();
+		this.perpImbalance = new PerpImbalance();
+		this.premium = new Premium();
 
-		// Pan offsets (updated by panning from overlay events).
+		// pan offsets
 		this.panTimeOffset = 0;
 		this.panPriceOffset = 0;
 
-		// Compute indicator dimensions initially.
-		if (this.data.length) {
-			this.updateAxes();
-			this.updateIndicatorDimensions();
-			this.render();
-		}
+		// initial sizing & render
+		this.resizeCanvas();
+		this.updateIndicatorDimensions();
+		this.render();
 
 		window.addEventListener('resize', () => this.handleResize());
 	}
 
-	// Resize the main canvas and update price panel dimensions.
+	// ——————————————————————————————————————————————————————————————————————————————
+	// Canvas sizing: fixed total height = price + 3×indicator
 	resizeCanvas() {
 		this.width = this.canvas.clientWidth;
-		this.height = this.canvas.clientHeight;
+		this.height =
+			this.pricePanelHeight +
+			this.indicatorPanelHeight +
+			this.imbalancePanelHeight +
+			this.premiumPanelHeight;
+
 		this.canvas.width = this.width * this.dpr;
 		this.canvas.height = this.height * this.dpr;
 		this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		this.ctx.imageSmoothingEnabled = false;
-		if (this.chart) {
-			// Price panel now takes 62.5% of the canvas height.
-			this.chart.updateDimensions(this.width, this.height * 0.625);
-		}
+
+		// resize price chart
+		this.chart.updateDimensions(this.width, this.pricePanelHeight);
 	}
 
-	updateAxes() {
+	handleResize() {
 		this.resizeCanvas();
+		this.updateIndicatorDimensions();
+		this.render();
 	}
 
-	/**
-	 * Calculate and update the dimensions for the tape speed, perp imbalance,
-	 * and premium indicators. Call this when the canvas or data dimensions change.
-	 */
+	// ——————————————————————————————————————————————————————————————————————————————
+	// Indicator sizing
 	updateIndicatorDimensions() {
-		// Compute totalChartWidth from the main chart's offscreen canvas.
 		const totalChartWidth = this.chart.offscreenCanvas.width / this.dpr;
-		// Define panel heights:
-		this.pricePanelHeight = this.height * 0.625; // 62.5% for price chart
-		this.indicatorPanelHeight = this.height * 0.125; // 12.5% for tape speed (or volume)
-		this.imbalancePanelHeight = this.height * 0.125; // 12.5% for perp imbalance
-		this.premiumPanelHeight = this.height * 0.125; // 12.5% for premium index
 
 		this.tapeSpeed.updateDimensions(
 			totalChartWidth,
@@ -96,17 +91,24 @@ export class ChartCanvas {
 			this.indicatorPanelHeight,
 			this.dpr
 		);
-		this.perpImbalance.updateDimensions(this.width, this.imbalancePanelHeight);
+		this.perpImbalance.updateDimensions(
+			totalChartWidth,
+			this.width,
+			this.imbalancePanelHeight,
+			this.dpr
+		);
 		this.premium.updateDimensions(totalChartWidth, this.width, this.premiumPanelHeight, this.dpr);
 	}
 
+	// ——————————————————————————————————————————————————————————————————————————————
+	// Full repaint
 	render() {
-		// Clear canvas and fill background.
+		// clear & background
 		this.ctx.clearRect(0, 0, this.width, this.height);
 		this.ctx.fillStyle = '#000';
 		this.ctx.fillRect(0, 0, this.width, this.height);
 
-		// Render the price chart.
+		// price panel
 		this.ctx.save();
 		this.ctx.beginPath();
 		this.ctx.rect(0, 0, this.width, this.pricePanelHeight);
@@ -116,15 +118,16 @@ export class ChartCanvas {
 		this.chart.render(this.ctx, 0, 0, this.width, this.pricePanelHeight);
 		this.ctx.restore();
 
-		// Separator between price and indicator panels.
-		this.ctx.beginPath();
-		this.ctx.moveTo(0, this.pricePanelHeight);
-		this.ctx.lineTo(this.width, this.pricePanelHeight);
+		// separator
 		this.ctx.strokeStyle = '#666';
 		this.ctx.lineWidth = 1;
+		const y1 = this.pricePanelHeight;
+		this.ctx.beginPath();
+		this.ctx.moveTo(0, y1);
+		this.ctx.lineTo(this.width, y1);
 		this.ctx.stroke();
 
-		// Render indicator panel (tape speed or volume).
+		// tape/volume panel
 		this.tapeSpeed.render(
 			this.ctx,
 			0,
@@ -135,181 +138,103 @@ export class ChartCanvas {
 			this.dpr
 		);
 
-		// Separator between indicator and imbalance panels.
+		// separator
+		const y2 = y1 + this.indicatorPanelHeight;
 		this.ctx.beginPath();
-		this.ctx.moveTo(0, this.pricePanelHeight + this.indicatorPanelHeight);
-		this.ctx.lineTo(this.width, this.pricePanelHeight + this.indicatorPanelHeight);
-		this.ctx.strokeStyle = '#666';
-		this.ctx.lineWidth = 1;
+		this.ctx.moveTo(0, y2);
+		this.ctx.lineTo(this.width, y2);
 		this.ctx.stroke();
 
-		// Render perp imbalance panel.
+		// perp imbalance panel
 		this.perpImbalance.render(
 			this.ctx,
 			0,
-			this.pricePanelHeight + this.indicatorPanelHeight,
+			y2,
 			this.width,
 			this.imbalancePanelHeight,
-			this.panTimeOffset
+			this.panTimeOffset,
+			this.dpr
 		);
 
-		// Separator between imbalance and premium panels.
+		// separator
+		const y3 = y2 + this.imbalancePanelHeight;
 		this.ctx.beginPath();
-		this.ctx.moveTo(
-			0,
-			this.pricePanelHeight + this.indicatorPanelHeight + this.imbalancePanelHeight
-		);
-		this.ctx.lineTo(
-			this.width,
-			this.pricePanelHeight + this.indicatorPanelHeight + this.imbalancePanelHeight
-		);
-		this.ctx.strokeStyle = '#666';
-		this.ctx.lineWidth = 1;
+		this.ctx.moveTo(0, y3);
+		this.ctx.lineTo(this.width, y3);
 		this.ctx.stroke();
 
-		// Render premium panel.
+		// premium panel
 		this.premium.render(
 			this.ctx,
 			0,
-			this.pricePanelHeight + this.indicatorPanelHeight + this.imbalancePanelHeight,
+			y3,
 			this.width,
 			this.premiumPanelHeight,
 			this.panTimeOffset,
 			this.dpr
 		);
-
-		// Draw axes for the price panel.
-		if (this.chart.scalingEngine) {
-			this.drawAxes();
-		}
 	}
 
-	drawAxes() {
-		const tickCountPrice = 5;
-		const priceRange = this.chart.scalingEngine.maxPrice - this.chart.scalingEngine.minPrice;
-		const priceInterval = priceRange / tickCountPrice;
-		this.ctx.textAlign = 'left';
-		this.ctx.fillStyle = '#888';
-		for (let i = 0; i <= tickCountPrice; i++) {
-			const price = this.chart.scalingEngine.minPrice + i * priceInterval;
-			const yPos = this.chart.scalingEngine.priceToY(price) + this.panPriceOffset;
-			const label = price.toFixed(2);
-			this.ctx.fillText(label, this.width - this.rightMargin + 5, yPos);
-		}
+	// ——————————————————————————————————————————————————————————————————————————————
+	// Bulk‑set methods (for your Svelte code’s setXxxData calls)
+	setData(data) {
+		this.data = data.slice().sort((a, b) => a.time - b.time);
+		this.chart.updateData(this.data);
+		this.render();
 	}
-
-	handleResize() {
-		this.resizeCanvas();
-		this.updateIndicatorDimensions();
+	setVolumeData(vol) {
+		this.volumeData = vol;
+		this.chart.updateVolume(this.volumeData);
+		this.render();
+	}
+	setTapeSpeedData(ts) {
+		this.tapeSpeedData = ts;
+		this.tapeSpeed.updateData(this.tapeSpeedData);
+		this.render();
+	}
+	setPerpImbalanceData(pi) {
+		this.perpImbalanceData = pi;
+		this.perpImbalance.updateData(this.perpImbalanceData);
+		this.render();
+	}
+	setPremiumData(p) {
+		this.premiumData = p;
+		this.premium.updateData(this.premiumData);
 		this.render();
 	}
 
-	// ======================================================
-	// New methods for incremental updates.
-
-	/**
-	 * Add a new candle.
-	 * This should be called when a new candle_open_time is detected.
-	 * @param {Object} candle - The new candle object.
-	 */
-	newCandle(candle) {
-		this.data.push(candle);
-		if (typeof this.chart.newCandle === 'function') {
-			this.chart.newCandle(candle);
-		} else {
-			this.chart.updateData(this.data);
-		}
-		// You can also add similar calls for volume if needed.
+	// ——————————————————————————————————————————————————————————————————————————————
+	// Optional incremental APIs if you need them…
+	newCandle(c) {
+		this.chart.newCandle(c);
 		this.render();
 	}
-
-	/**
-	 * Update the current (most recent) candle.
-	 * This should be called for live updates when the candle_open_time remains the same.
-	 * @param {Object} updatedCandle - The updated candle object.
-	 */
-	updateCandle(updatedCandle) {
-		if (this.data.length > 0) {
-			this.data[this.data.length - 1] = updatedCandle;
-			if (typeof this.chart.updateCandle === 'function') {
-				this.chart.updateCandle(updatedCandle);
-			} else {
-				this.chart.updateData(this.data);
-			}
-			this.render();
-		}
-	}
-
-	// ------------------------------------------------------
-	// New methods for incremental tape speed updates.
-	newTapeSpeed(newPoint) {
-		// Add a new tape speed data point.
-		this.tapeSpeedData.push(newPoint);
-		if (typeof this.tapeSpeed.newTapeSpeed === 'function') {
-			this.tapeSpeed.newTapeSpeed(newPoint);
-		} else {
-			this.tapeSpeed.updateData(this.tapeSpeedData);
-		}
+	updateCandle(c) {
+		this.chart.updateCandle(c);
 		this.render();
 	}
-
-	updateTapeSpeed(updatedPoint) {
-		if (this.tapeSpeedData.length > 0) {
-			this.tapeSpeedData[this.tapeSpeedData.length - 1] = updatedPoint;
-			if (typeof this.tapeSpeed.updateTapeSpeed === 'function') {
-				this.tapeSpeed.updateTapeSpeed(updatedPoint);
-			} else {
-				this.tapeSpeed.updateData(this.tapeSpeedData);
-			}
-			this.render();
-		}
-	}
-
-	// ------------------------------------------------------
-	// New methods for incremental perp imbalance updates.
-	newPerpImbalance(newPoint) {
-		this.perpImbalanceData.push(newPoint);
-		if (typeof this.perpImbalance.newPerpImbalance === 'function') {
-			this.perpImbalance.newPerpImbalance(newPoint);
-		} else {
-			this.perpImbalance.updateData(this.perpImbalanceData);
-		}
+	newTapeSpeed(p) {
+		this.tapeSpeed.newPoint(p);
 		this.render();
 	}
-
-	updatePerpImbalance(updatedPoint) {
-		if (this.perpImbalanceData.length > 0) {
-			this.perpImbalanceData[this.perpImbalanceData.length - 1] = updatedPoint;
-			if (typeof this.perpImbalance.updatePerpImbalance === 'function') {
-				this.perpImbalance.updatePerpImbalance(updatedPoint);
-			} else {
-				this.perpImbalance.updateData(this.perpImbalanceData);
-			}
-			this.render();
-		}
-	}
-
-	// ------------------------------------------------------
-	// New methods for incremental premium updates.
-	newPremium(newPoint) {
-		this.premiumData.push(newPoint);
-		if (typeof this.premium.newPremium === 'function') {
-			this.premium.newPremium(newPoint);
-		} else {
-			this.premium.updateData(this.premiumData);
-		}
+	updateTapeSpeed(p) {
+		this.tapeSpeed.updatePoint(p);
 		this.render();
 	}
-
-	updatePremium(updatedPoint) {
-		if (this.premiumData.length > 0) {
-			this.premiumData[this.premiumData.length - 1] = updatedPoint;
-			if (typeof this.premium.updatePremium === 'function') {
-				this.premium.updatePremium(updatedPoint);
-			} else {
-				this.premium.updateData(this.premiumData);
-			}
-			this.render();
-		}
+	newPerpImbalance(p) {
+		this.perpImbalance.newPoint(p);
+		this.render();
+	}
+	updatePerpImbalance(p) {
+		this.perpImbalance.updatePoint(p);
+		this.render();
+	}
+	newPremium(p) {
+		this.premium.newPoint(p);
+		this.render();
+	}
+	updatePremium(p) {
+		this.premium.updatePoint(p);
+		this.render();
 	}
 }

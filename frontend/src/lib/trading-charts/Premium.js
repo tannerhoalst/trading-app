@@ -13,16 +13,18 @@ export class Premium {
 			gap: options.gap !== undefined ? options.gap : 0
 		});
 
-		// Data storage (circular buffer)
-		this.data = []; // Each item: { time, relative_premium }
+		// Circular buffer for data
+		this.data = []; // Each item: { time, premium: { raw, relative, y } }
 		this.maxDataPoints = 10080;
 		this.head = 0;
 		this.size = 0;
 		this.lastMapping = null; // { x, candle } from last drawn data point
 
-		// Two offscreen canvases (dynamic and background)
+		// Offscreen canvases: dynamic (frequently redrawn) and background (static elements)
 		this.dynamicCanvas = document.createElement('canvas');
 		this.dynamicCtx = this.dynamicCanvas.getContext('2d');
+		this.backgroundCanvas = document.createElement('canvas');
+		this.backgroundCtx = this.backgroundCanvas.getContext('2d');
 
 		this.totalChartWidth = 0;
 		this.visibleWidth = 0;
@@ -30,8 +32,8 @@ export class Premium {
 		this.padding = options.padding !== undefined ? options.padding : 5;
 		this._dpr = window.devicePixelRatio || 1;
 
+		// Cached maximum (using raw values) if you still want to trigger full redraws.
 		this.cachedMaxPremium = null;
-		this.premiumScale = null; // pixels per premium unit (such that max premium reaches visibleHeight/2)
 	}
 
 	// Returns the array of data points in the proper order.
@@ -48,27 +50,14 @@ export class Premium {
 		return ordered;
 	}
 
-	// Computes the maximum absolute premium and the scaling factor.
-	// We reserve half the available height for the maximum premium.
-	computeYScaling() {
-		const ordered = this.getOrderedData();
-		let maxPremium = 0;
-		for (const d of ordered) {
-			const p = Math.abs(d.relative_premium) || 0;
-			if (p > maxPremium) maxPremium = p;
-		}
-		// avoid division by zero
-		if (maxPremium <= 0) maxPremium = 1;
-		// Scale: maximum premium fills half the visible height
-		const scale = this.visibleHeight / 2 / maxPremium;
-		this.cachedMaxPremium = maxPremium;
-		this.premiumScale = scale;
-		// The midline (where the candle originates) is defined as:
-		const midY = this.padding + this.visibleHeight / 2;
-		return { midY, scale, maxPremium };
+	// In this updated version we no longer compute a scaling factor on the fly.
+	// Instead, we assume that the backend has computed premium.y correctly.
+	// We only need the midline for drawing the candlestick.
+	getMidY() {
+		return this.padding + this.visibleHeight / 2;
 	}
 
-	// Update canvas dimensions and initialize the static background (midline)
+	// Update canvas dimensions and initialize static background elements.
 	updateDimensions(totalChartWidth, visibleWidth, visibleHeight, dpr) {
 		this.totalChartWidth = totalChartWidth;
 		this.visibleWidth = visibleWidth;
@@ -80,72 +69,75 @@ export class Premium {
 		this.dynamicCanvas.height = visibleHeight * dpr;
 		this.dynamicCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-		// Setup background canvas and draw static elements
+		// Setup background canvas and draw static elements (e.g., the midline)
 		this.backgroundCanvas.width = totalChartWidth * dpr;
 		this.backgroundCanvas.height = visibleHeight * dpr;
 		this.backgroundCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		this.initializeStaticBackground();
 
 		if (this.size > 0) {
 			this.updatePixelMapFull();
 		}
 	}
 
-	// Full re-draw of the premium “pixel map” by looping through each data point.
+	// Draws a static background (for example, a midline).
+	initializeStaticBackground() {
+		this.backgroundCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
+		this.backgroundCtx.save();
+		this.backgroundCtx.beginPath();
+		this.backgroundCtx.strokeStyle = 'rgba(255,255,255,0.7)';
+		this.backgroundCtx.lineWidth = 1;
+		this.backgroundCtx.setLineDash([1, 3]);
+		const midY = this.getMidY();
+		this.backgroundCtx.moveTo(0, midY);
+		this.backgroundCtx.lineTo(this.totalChartWidth, midY);
+		this.backgroundCtx.stroke();
+		this.backgroundCtx.restore();
+	}
+
+	// Performs a full redraw of the premium pixel map.
 	updatePixelMapFull() {
 		const ordered = this.getOrderedData();
 		const candleWidth = this.candlestick.options.width;
 		const columnWidth = this.totalChartWidth / this.maxDataPoints;
-		const { midY, scale } = this.computeYScaling();
+		const midY = this.getMidY();
 
-		// Clear the dynamic canvas before redrawing.
 		this.dynamicCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
-
-		// Build mappings for each data point
 		const mappings = [];
 		for (let i = 0; i < ordered.length; i++) {
 			const dataPoint = ordered[i];
 			const x = i * columnWidth;
-			const premium = dataPoint.relative_premium;
-			const height = Math.abs(premium) * scale;
+			// Use the precomputed y value.
+			const y = dataPoint.premium.y;
+			// Decide candle parameters based on the premium direction.
 			let candle;
-			if (premium > 0) {
-				// For positive premium (spot > perps) draw the candle below the midline.
-				// Open is at the midline; close is lower.
-				candle = {
-					open: midY,
-					close: midY + height,
-					high: midY,
-					low: midY + height
-				};
+			if (dataPoint.premium.raw > 0) {
+				// Positive premium: candle extends down from midline.
+				candle = { open: midY, close: y, high: midY, low: y };
 			} else {
-				// For negative premium draw the candle above the midline.
-				candle = {
-					open: midY,
-					close: midY - height,
-					high: midY - height,
-					low: midY
-				};
+				// Negative premium: candle extends up from midline.
+				candle = { open: midY, close: y, high: y, low: midY };
 			}
 			mappings.push({ x, candle });
 		}
 
-		// Render each candle on the dynamic canvas.
+		// Render every candle on the dynamic canvas.
 		for (let i = 0; i < mappings.length; i++) {
 			const { x, candle } = mappings[i];
 			// Center the candle within its column.
 			const xCenter = x + candleWidth / 2;
+			// The render function uses an identity mapping since y is already in pixel space.
 			this.candlestick.render(this.dynamicCtx, xCenter, candle, (y) => y, candleWidth);
 		}
 
 		this.lastMapping = mappings[mappings.length - 1] || null;
 	}
 
-	// Only update the dynamic canvas by shifting left and drawing the new candle.
+	// Shifts the existing drawing and draws the new candle.
 	updatePixelMapNewPoint(newMapping) {
 		const candleWidth = this.candlestick.options.width;
 		const columnWidth = this.totalChartWidth / this.maxDataPoints;
 
-		// Shift (scroll) the existing canvas left by one column width.
 		this.dynamicCtx.drawImage(
 			this.dynamicCanvas,
 			columnWidth * this._dpr,
@@ -158,7 +150,6 @@ export class Premium {
 			this.visibleHeight
 		);
 
-		// Clear the newly exposed rightmost column.
 		this.dynamicCtx.clearRect(
 			this.totalChartWidth - columnWidth,
 			0,
@@ -166,7 +157,6 @@ export class Premium {
 			this.visibleHeight
 		);
 
-		// Render the new candle in that column.
 		if (this.lastMapping) {
 			const x = this.totalChartWidth - columnWidth;
 			const xCenter = x + candleWidth / 2;
@@ -175,34 +165,33 @@ export class Premium {
 		this.lastMapping = newMapping;
 	}
 
-	// Handles a new premium data point.
+	// Inserts a new premium data point.
 	newPremium(newPoint) {
 		const columnWidth = this.totalChartWidth / this.maxDataPoints;
-		const premiumValue = newPoint.relative_premium;
+		const premiumValue = newPoint.premium.raw;
 		let performFullUpdate = false;
 
 		if (this.size === 0) {
 			this.data.push(newPoint);
 			this.size++;
 			this.cachedMaxPremium = Math.abs(premiumValue);
-			const { midY, scale } = this.computeYScaling();
-			const height = Math.abs(premiumValue) * scale;
+			const midY = this.getMidY();
+			// Determine candle based on the premium direction.
 			let candle;
 			if (premiumValue > 0) {
-				candle = { open: midY, close: midY + height, high: midY, low: midY + height };
+				candle = { open: midY, close: newPoint.premium.y, high: midY, low: newPoint.premium.y };
 			} else {
-				candle = { open: midY, close: midY - height, high: midY - height, low: midY };
+				candle = { open: midY, close: newPoint.premium.y, high: newPoint.premium.y, low: midY };
 			}
 			const mapping = { x: 0, candle };
 			this.lastMapping = mapping;
 
 			this.dynamicCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
 			const candleWidth = this.candlestick.options.width;
-			// Draw the first candle.
 			this.candlestick.render(this.dynamicCtx, candleWidth / 2, candle, (y) => y, candleWidth);
 			return;
 		} else if (Math.abs(premiumValue) > this.cachedMaxPremium) {
-			// If the new premium exceeds our current maximum, do a full update.
+			// If new premium exceeds cached maximum, perform a full update.
 			performFullUpdate = true;
 		}
 
@@ -211,21 +200,19 @@ export class Premium {
 			this.size++;
 			if (performFullUpdate) {
 				this.updatePixelMapFull();
+				return;
 			} else {
-				const { midY, scale } = this.computeYScaling();
-				const height = Math.abs(premiumValue) * scale;
+				const midY = this.getMidY();
 				let candle;
 				if (premiumValue > 0) {
-					candle = { open: midY, close: midY + height, high: midY, low: midY + height };
+					candle = { open: midY, close: newPoint.premium.y, high: midY, low: newPoint.premium.y };
 				} else {
-					candle = { open: midY, close: midY - height, high: midY - height, low: midY };
+					candle = { open: midY, close: newPoint.premium.y, high: newPoint.premium.y, low: midY };
 				}
 				const mapping = {
-					x: (this.size - 1) * (this.totalChartWidth / this.maxDataPoints),
+					x: (this.size - 1) * columnWidth,
 					candle
 				};
-
-				// Render new candle onto the dynamic canvas.
 				const candleWidth = this.candlestick.options.width;
 				this.candlestick.render(
 					this.dynamicCtx,
@@ -237,15 +224,14 @@ export class Premium {
 				this.lastMapping = mapping;
 			}
 		} else {
-			// If the buffer is full, use circular buffer logic.
+			// Circular buffer logic for a full buffer.
 			this.data[this.head] = newPoint;
-			const { midY, scale } = this.computeYScaling();
-			const height = Math.abs(premiumValue) * scale;
+			const midY = this.getMidY();
 			let candle;
 			if (premiumValue > 0) {
-				candle = { open: midY, close: midY + height, high: midY, low: midY + height };
+				candle = { open: midY, close: newPoint.premium.y, high: midY, low: newPoint.premium.y };
 			} else {
-				candle = { open: midY, close: midY - height, high: midY - height, low: midY };
+				candle = { open: midY, close: newPoint.premium.y, high: newPoint.premium.y, low: midY };
 			}
 			const mapping = {
 				x: this.totalChartWidth - this.totalChartWidth / this.maxDataPoints,
@@ -260,7 +246,7 @@ export class Premium {
 		}
 	}
 
-	// Updates the latest premium data point.
+	// Updates the most recent premium data point.
 	updatePremium(updatedPoint) {
 		if (this.size === 0) return;
 		let lastIndex =
@@ -268,47 +254,50 @@ export class Premium {
 				? this.size - 1
 				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
 		this.data[lastIndex] = updatedPoint;
-		const premiumValue = updatedPoint.relative_premium;
-
-		if (Math.abs(premiumValue) > this.cachedMaxPremium) {
-			this.updatePixelMapFull();
+		const premiumValue = updatedPoint.premium.raw;
+		const midY = this.getMidY();
+		let candle;
+		if (premiumValue > 0) {
+			candle = {
+				open: midY,
+				close: updatedPoint.premium.y,
+				high: midY,
+				low: updatedPoint.premium.y
+			};
 		} else {
-			const columnWidth = this.totalChartWidth / this.maxDataPoints;
-			const { midY, scale } = this.computeYScaling();
-			const height = Math.abs(premiumValue) * scale;
-			let candle;
-			if (premiumValue > 0) {
-				candle = { open: midY, close: midY + height, high: midY, low: midY + height };
-			} else {
-				candle = { open: midY, close: midY - height, high: midY - height, low: midY };
-			}
-			// Clear the area for the updated candle.
-			this.dynamicCtx.clearRect(
-				this.totalChartWidth - columnWidth,
-				0,
-				columnWidth,
-				this.visibleHeight
-			);
-			this.dynamicCtx.save();
-			const candleWidth = this.candlestick.options.width;
-			const xCenter =
-				(this.size < this.maxDataPoints
-					? (this.size - 1) * columnWidth
-					: this.totalChartWidth - columnWidth) +
-				candleWidth / 2;
-			this.candlestick.render(this.dynamicCtx, xCenter, candle, (y) => y, candleWidth);
-			this.dynamicCtx.restore();
-			this.lastMapping = {
-				x:
-					this.size < this.maxDataPoints
-						? (this.size - 1) * columnWidth
-						: this.totalChartWidth - columnWidth,
-				candle
+			candle = {
+				open: midY,
+				close: updatedPoint.premium.y,
+				high: updatedPoint.premium.y,
+				low: midY
 			};
 		}
+		const columnWidth = this.totalChartWidth / this.maxDataPoints;
+		const candleWidth = this.candlestick.options.width;
+		const xCenter =
+			(this.size < this.maxDataPoints
+				? (this.size - 1) * columnWidth
+				: this.totalChartWidth - columnWidth) +
+			candleWidth / 2;
+		this.dynamicCtx.clearRect(
+			this.totalChartWidth - columnWidth,
+			0,
+			columnWidth,
+			this.visibleHeight
+		);
+		this.dynamicCtx.save();
+		this.candlestick.render(this.dynamicCtx, xCenter, candle, (y) => y, candleWidth);
+		this.dynamicCtx.restore();
+		this.lastMapping = {
+			x:
+				this.size < this.maxDataPoints
+					? (this.size - 1) * columnWidth
+					: this.totalChartWidth - columnWidth,
+			candle
+		};
 	}
 
-	// Renders the indicator onto a target canvas context.
+	// Renders the dynamic canvas (which includes the premium candlesticks)
 	render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset, dpr) {
 		if (this.size === 0) return;
 		const sx = Math.max(panTimeOffset, 0);

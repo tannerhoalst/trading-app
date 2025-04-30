@@ -16,9 +16,9 @@
 				const data = JSON.parse(event.data);
 
 				// Only log if current_time has changed
-				if (data.current_time !== lastLoggedTime) {
-					lastLoggedTime = data.current_time;
-					console.log(data);
+				if (data.total_data.current_time !== lastLoggedTime) {
+					lastLoggedTime = data.total_data.current_time;
+					console.log(JSON.stringify(data, null, 2));
 				}
 			} catch (error) {
 				console.error('Error parsing WebSocket data:', error);

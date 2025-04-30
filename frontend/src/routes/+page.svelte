@@ -4,8 +4,8 @@
 </script>
 
 <main class="w-screen h-screen">
-	<WebSocketDebug />
-	<!-- <ChartComponent /> -->
+	<!-- <WebSocketDebug />  -->
+	<ChartComponent />
 </main>
 
 <style>

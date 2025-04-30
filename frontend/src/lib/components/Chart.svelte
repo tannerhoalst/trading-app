@@ -8,174 +8,142 @@
 	let overlayCanvas;
 	let chartInstance;
 	let overlayInstance;
+	let socket;
 
-	async function connectToWebSocket() {
-		const socket = new WebSocket('ws://127.0.0.1:3001/ws');
-
-		socket.onmessage = (event) => {
-			try {
-				const data = JSON.parse(event.data);
-
-				const candleData = data.map((item) => ({
-					time: item.candle.time,
-					open: item.candle.open,
-					high: item.candle.high,
-					low: item.candle.low,
-					close: item.candle.close,
-					volume: item.candle.volume
-				}));
-				chartInstance.setData(candleData);
-
-				const volumeData = data.map((item) => ({
-					time: item.candle.time,
-					value: item.candle.volume,
-					color: '#134965'
-				}));
-				chartInstance.setVolumeData(volumeData);
-
-				const tapeSpeedData = data.map((item) => ({
-					time: item.tape.time,
-					value: item.tape.relative_tape_speed
-				}));
-				chartInstance.setTapeSpeedData(tapeSpeedData);
-
-				const premiumData = data.map((item) => ({
-					time: item.premium.time,
-					value: item.premium.relative_premium
-				}));
-				chartInstance.setPremiumData(premiumData);
-
-				const perpImbalanceData = data.map((item) => ({
-					time: item.imbalance.time,
-					value: item.imbalance.relative_perp_imbalance
-				}));
-				chartInstance.setPerpImbalanceData(perpImbalanceData);
-
-				chartInstance.render();
-			} catch (error) {
-				console.error('Error parsing WebSocket data:', error);
-			}
-		};
-
-		socket.onerror = (e) => console.error('WebSocket error:', e);
-		socket.onclose = () => console.log('WebSocket connection closed');
-	}
-
-	// Helper: Check if the event occurred inside the overlay canvas.
-	function isInsideOverlay(e) {
-		if (!overlayCanvas) return false;
-		const rect = overlayCanvas.getBoundingClientRect();
-		return (
-			e.clientX >= rect.left &&
-			e.clientX <= rect.right &&
-			e.clientY >= rect.top &&
-			e.clientY <= rect.bottom
-		);
-	}
-
-	// Global event handlers attached to the window.
-	function handleWindowMouseMove(e) {
-		if (!overlayInstance) return;
-		if (isInsideOverlay(e)) {
-			overlayInstance.onMouseMove(e);
-		} else {
-			overlayInstance.onMouseLeave(e);
-		}
-	}
-
-	function handleWindowMouseDown(e) {
-		if (overlayInstance && isInsideOverlay(e)) {
-			overlayInstance.onMouseDown(e);
-		}
-	}
-
-	function handleWindowMouseUp(e) {
-		if (overlayInstance && isInsideOverlay(e)) {
-			overlayInstance.onMouseUp(e);
-		}
-	}
+	// Remember the last times so we know whether to "new" or "update"
+	let lastCandleTime = null;
+	let lastTapeTime = null;
+	let lastPerpTime = null;
+	let lastPremiumTime = null;
 
 	onMount(() => {
-		// Only run this code on the client.
-		if (typeof window !== 'undefined') {
-			// Create the chart instance.
-			chartInstance = new ChartCanvas(chartCanvas, {
-				candleOptions: {
-					width: 1 / (window.devicePixelRatio || 1),
-					gap: 0,
-					upColor: '#00C531',
-					downColor: '#FF5F5F',
-					wickUpColor: '#848484',
-					wickDownColor: '#848484'
-				},
-				rightMargin: 40,
-				tapeSpeed: true,
-				data: []
-			});
+		// only in the browser:
+		console.log('Viewport CSS Width:', window.innerWidth);
+		console.log('Viewport CSS Height:', window.innerHeight);
+		console.log('Device Pixel Ratio:', window.devicePixelRatio);
 
-			// Create the overlay instance, which uses window.devicePixelRatio internally.
-			overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
+		// 1) create your chart & overlay
+		chartInstance = new ChartCanvas(chartCanvas, {
+			candleOptions: {
+				width: 1 / (window.devicePixelRatio || 1),
+				gap: 0,
+				upColor: '#00C531',
+				downColor: '#FF5F5F',
+				wickUpColor: '#848484',
+				wickDownColor: '#848484'
+			},
+			rightMargin: 40,
+			tapeSpeed: true,
+			data: []
+		});
+		overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
 
-			connectToWebSocket();
+		// 2) open websocket
+		socket = new WebSocket('ws://127.0.0.1:3001/ws');
+		socket.onmessage = (evt) => {
+			try {
+				const payload = JSON.parse(evt.data);
+				const t = payload.total_data;
 
-			// Attach global event listeners.
-			window.addEventListener('mousemove', handleWindowMouseMove);
-			window.addEventListener('mousedown', handleWindowMouseDown);
-			window.addEventListener('mouseup', handleWindowMouseUp);
-		}
-	});
+				// 2a) candle series
+				const candlePoint = {
+					time: t.candle_open_time,
+					open: t.candle.open,
+					high: t.candle.high,
+					low: t.candle.low,
+					close: t.candle.close,
+					volume: t.candle.volume
+				};
+				if (t.candle_open_time !== lastCandleTime) {
+					lastCandleTime = t.candle_open_time;
+					chartInstance.newCandle(candlePoint);
+				} else {
+					chartInstance.updateCandle(candlePoint);
+				}
 
-	onDestroy(() => {
-		if (typeof window !== 'undefined') {
-			window.removeEventListener('mousemove', handleWindowMouseMove);
-			window.removeEventListener('mousedown', handleWindowMouseDown);
-			window.removeEventListener('mouseup', handleWindowMouseUp);
-		}
-		chartInstance = null;
-		overlayInstance = null;
+				// 2b) volume vs tape‐speed panel
+				//  if you’re in tapeSpeed mode, use these next two;
+				//  if you’re in volume mode you can do similar for volume
+				const tapePoint = {
+					time: t.current_time,
+					tape: {
+						raw: t.tape.relative_tape_speed,
+						y: payload.tape_speed_y
+					}
+				};
+				if (t.current_time !== lastTapeTime) {
+					lastTapeTime = t.current_time;
+					chartInstance.newTapeSpeed(tapePoint);
+				} else {
+					chartInstance.updateTapeSpeed(tapePoint);
+				}
+
+				// 2c) perp imbalance panel
+				const perpPoint = {
+					time: t.current_time,
+					imbalance: {
+						raw: t.imbalance.relative_perp_imbalance,
+						y: payload.perp_imbalance_y
+					}
+				};
+				if (t.current_time !== lastPerpTime) {
+					lastPerpTime = t.current_time;
+					chartInstance.newPerpImbalance(perpPoint);
+				} else {
+					chartInstance.updatePerpImbalance(perpPoint);
+				}
+
+				// 2d) premium panel
+				const premPoint = {
+					time: t.current_time,
+					premium: {
+						raw: t.premium.relative_premium,
+						y: payload.premium_y
+					}
+				};
+				if (t.current_time !== lastPremiumTime) {
+					lastPremiumTime = t.current_time;
+					chartInstance.newPremium(premPoint);
+				} else {
+					chartInstance.updatePremium(premPoint);
+				}
+
+				// 3) finally re‐draw all panels
+				chartInstance.render();
+			} catch (err) {
+				console.error('Error parsing WS payload', err);
+			}
+		};
+		socket.onerror = (e) => console.error('WebSocket error:', e);
+		socket.onclose = () => console.log('WebSocket closed');
+
+		// optional overlay mouse handling
+		const onMouseMove = (e) => overlayInstance?.onMouseMove(e);
+		window.addEventListener('mousemove', onMouseMove);
+
+		onDestroy(() => {
+			socket?.close();
+			window.removeEventListener('mousemove', onMouseMove);
+		});
 	});
 </script>
 
-<!--
-  Since we’re not attaching event listeners to the container element,
-  we can use plain markup here without tabindex or ARIA role adjustments.
--->
-<div class="chart-container">
+<main class="w-screen h-screen flex flex-col">
 	<ChartHeader pair="BTC/USD" />
-	<div class="canvas-container">
-		<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
-		<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
+	<div class="flex-1 relative">
+		<canvas bind:this={chartCanvas} class="absolute inset-0"></canvas>
+		<canvas bind:this={overlayCanvas} class="absolute inset-0"></canvas>
 	</div>
-</div>
+</main>
 
 <style>
-	.chart-container {
-		display: flex;
-		flex-direction: column;
-		height: 100%;
-		position: relative;
-	}
-
-	.canvas-container {
-		position: relative;
-		flex: 1;
-		width: 100%;
-	}
-
-	.chart-canvas {
+	:global(html),
+	:global(body),
+	:global(main) {
+		margin: 0;
+		padding: 0;
 		width: 100%;
 		height: 100%;
-		display: block;
-		background-color: #ffffff;
-	}
-
-	.overlay-canvas {
-		position: absolute;
-		top: 0;
-		left: 0;
-		width: 100%;
-		height: 100%;
-		pointer-events: auto;
-		background-color: transparent;
+		background: #f4f4f4;
 	}
 </style>

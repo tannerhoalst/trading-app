@@ -1,5 +1,7 @@
 // src/math/rolling_week.rs
+
 use crate::math::math_utils::SegmentTree;
+use crate::math::pixel_mapper::PixelMappers;
 use crate::math::types::TotalData;
 use serde::Serialize;
 
@@ -116,6 +118,7 @@ impl RollingWeeklyData {
         } else {
             0.0
         };
+
         let (oi_min, _) = self.open_interest_tree.query_min();
         let (oi_max, _) = self.open_interest_tree.query_max();
         if oi_max > oi_min {
@@ -124,6 +127,7 @@ impl RollingWeeklyData {
         } else {
             item.imbalance.relative_open_interest = 0.0;
         }
+
         let (ts_min, _) = self.tape_speed_tree.query_min();
         let (ts_max, _) = self.tape_speed_tree.query_max();
         if ts_max > ts_min {
@@ -135,6 +139,7 @@ impl RollingWeeklyData {
         } else {
             item.tape.relative_tape_speed = 0.0;
         }
+
         let (pmin, _) = self.premium_tree.query_min();
         let (pmax, _) = self.premium_tree.query_max();
         if pmax > pmin {
@@ -187,6 +192,72 @@ impl RollingWeeklyData {
             let idx = (self.start_index + self.len - 1) % self.data.len();
             // Clone the item (assuming TotalData: Clone)
             self.data[idx].clone()
+        }
+    }
+
+    /// Constructs pixel mappers for each panel (price, open interest, tape speed, premium)
+    /// using the min/max values stored/calculated from the data and segment trees.
+    /// Constructs pixel mappers for each panel (price, open interest, tape speed, premium)
+    /// using the min/max values stored/calculated from the data and segment trees.
+    pub fn get_pixel_mappers(&self) -> PixelMappers {
+        use crate::math::pixel_mapper::{
+            INDICATOR_PANEL_HEIGHT, PRICE_PANEL_HEIGHT, PixelMapper, PixelMappers,
+        };
+
+        // === PRICE RANGE === (unchanged) …
+        let (mut price_min, mut price_max) = self
+            .data
+            .iter()
+            .filter_map(|d| d.as_ref())
+            .map(|d| (d.candle.low, d.candle.high))
+            .fold(
+                (f64::INFINITY, -f64::INFINITY),
+                |(min_acc, max_acc), (low, high)| (min_acc.min(low), max_acc.max(high)),
+            );
+        if price_min == f64::INFINITY
+            || price_max == -f64::INFINITY
+            || (price_max - price_min).abs() < std::f64::EPSILON
+        {
+            if let Some(first) = self.data.iter().filter_map(|d| d.as_ref()).next() {
+                let base_price = first.candle.close;
+                price_min = base_price * 0.985;
+                price_max = base_price * 1.015;
+            } else {
+                price_min = 0.0;
+                price_max = 1.0;
+            }
+        }
+
+        // === TAPE SPEED ===
+        // Always map the backend‐computed relative_tape_speed (0…100) to the panel
+        let ts_min = 0.0;
+        let ts_max = 100.0;
+
+        // === OPEN INTEREST === (unchanged) …
+        let (mut oi_min, _) = self.open_interest_tree.query_min();
+        let (mut oi_max, _) = self.open_interest_tree.query_max();
+        if oi_max - oi_min < std::f64::EPSILON {
+            oi_min = 0.0;
+            oi_max = 100_000.0;
+        }
+
+        // === PREMIUM === (unchanged) …
+        let (mut premium_min, _) = self.premium_tree.query_min();
+        let (mut premium_max, _) = self.premium_tree.query_max();
+        if premium_max - premium_min < std::f64::EPSILON {
+            premium_min = 0.99;
+            premium_max = 1.01;
+        }
+
+        PixelMappers {
+            price: Some(PixelMapper::new(price_min, price_max, PRICE_PANEL_HEIGHT)),
+            tape_speed: Some(PixelMapper::new(ts_min, ts_max, INDICATOR_PANEL_HEIGHT)),
+            open_interest: Some(PixelMapper::new(oi_min, oi_max, INDICATOR_PANEL_HEIGHT)),
+            premium: Some(PixelMapper::new(
+                premium_min,
+                premium_max,
+                INDICATOR_PANEL_HEIGHT,
+            )),
         }
     }
 }
