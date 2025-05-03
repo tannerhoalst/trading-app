@@ -2,23 +2,24 @@ import { Line } from './line.js';
 
 export class PerpImbalance {
 	constructor(options = {}) {
-		// line renderer for imbalance
+		// line renderer for open-interest-based line
 		this.line = new Line({
 			lineColor: options.lineColor || '#fff',
 			lineWidth: options.lineWidth || 1
 		});
 
-		// the field on your point object holding the raw imbalance value
-		this.valueKey = options.valueKey || 'raw';
+		// keys for background (perp imbalance) and line (open interest)
+		this.imbKey = options.imbKey || 'imb';
+		this.oiKey = options.oiKey || 'oi';
 
-		// Circular buffer
+		// circular buffer
 		this.data = [];
 		this.maxDataPoints = options.maxDataPoints || 10080;
 		this.head = 0;
 		this.size = 0;
 		this.lastMapping = null;
 
-		// Offscreen canvases: static midline + dynamic line
+		// offscreen canvases
 		this.backgroundCanvas = document.createElement('canvas');
 		this.backgroundCtx = this.backgroundCanvas.getContext('2d');
 		this.dynamicCanvas = document.createElement('canvas');
@@ -32,7 +33,9 @@ export class PerpImbalance {
 	}
 
 	getOrderedData() {
-		if (this.size < this.maxDataPoints) return [...this.data];
+		if (this.size < this.maxDataPoints) {
+			return [...this.data];
+		}
 		const ordered = [];
 		for (let i = 0; i < this.size; i++) {
 			ordered.push(this.data[(this.head + i) % this.maxDataPoints]);
@@ -40,7 +43,7 @@ export class PerpImbalance {
 		return ordered;
 	}
 
-	// Map raw value to Y around center
+	// map a value to pixel Y around center
 	calculatePixelY(value, maxAbs) {
 		const midY = this.visibleHeight / 2;
 		return midY - (value / maxAbs) * midY;
@@ -52,17 +55,16 @@ export class PerpImbalance {
 		this.visibleHeight = visibleHeight;
 		this.dpr = dpr;
 
-		// background canvas (just midline)
+		// background canvas (static midline)
 		this.backgroundCanvas.width = totalChartWidth * dpr;
 		this.backgroundCanvas.height = visibleHeight * dpr;
 		this.backgroundCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-		// dynamic canvas (line)
+		// dynamic canvas (background color + line)
 		this.dynamicCanvas.width = totalChartWidth * dpr;
 		this.dynamicCanvas.height = visibleHeight * dpr;
 		this.dynamicCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-		// draw static midline
 		this.initializeStaticBackground();
 		if (this.size > 0) this.drawFull();
 	}
@@ -82,23 +84,34 @@ export class PerpImbalance {
 		ctx.restore();
 	}
 
+	// redraw entire dynamic canvas
 	drawFull() {
 		const ordered = this.getOrderedData();
 		const columnWidth = this.totalChartWidth / this.maxDataPoints;
-		const values = ordered.map((pt) => pt[this.valueKey]);
-		const maxAbs = Math.max(...values.map((v) => Math.abs(v)), 1);
 
-		// build mapping
-		const mappings = ordered.map((pt, i) => ({
-			x: i * columnWidth,
-			y: this.calculatePixelY(pt[this.valueKey], maxAbs)
-		}));
-		this.lastMapping = mappings[mappings.length - 1] || null;
-
-		// clear and draw line
 		const ctx = this.dynamicCtx;
 		ctx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
+
+		// fill background based on perp imbalance (imb)
+		ordered.forEach((pt, i) => {
+			const imb = pt[this.imbKey];
+			const color = this.getRelativeColor(imb);
+			const x = i * columnWidth;
+			ctx.fillStyle = color;
+			ctx.fillRect(x, 0, columnWidth, this.visibleHeight);
+		});
+
+		// build line mappings based on open interest (oi)
+		const valuesOi = ordered.map((pt) => pt[this.oiKey]);
+		const maxAbsOi = Math.max(...valuesOi.map((v) => Math.abs(v)), 1);
+		const mappings = ordered.map((pt, i) => ({
+			x: i * columnWidth,
+			y: this.calculatePixelY(pt[this.oiKey], maxAbsOi)
+		}));
+
+		this.lastMapping = mappings[mappings.length - 1] || null;
 		if (!mappings.length) return;
+
 		ctx.save();
 		ctx.beginPath();
 		ctx.moveTo(mappings[0].x, mappings[0].y);
@@ -112,12 +125,13 @@ export class PerpImbalance {
 	}
 
 	addNewPoint(point) {
-		const raw = point[this.valueKey] ?? point.imbalance?.raw;
-		if (raw == null) {
-			console.warn('PerpImbalance got no raw:', point);
+		const imb = point[this.imbKey] ?? point.imb;
+		const oi = point[this.oiKey] ?? point.oi;
+		if (imb == null || oi == null) {
+			console.warn('PerpImbalance missing imb or oi:', point);
 			return;
 		}
-		const entry = { time: point.time, raw };
+		const entry = { time: point.time, imb, oi };
 
 		// ring buffer insert
 		if (this.size < this.maxDataPoints) {
@@ -128,26 +142,9 @@ export class PerpImbalance {
 			this.head = (this.head + 1) % this.maxDataPoints;
 		}
 
-		// full redraw if buffer just wrapped
-		if (this.size === this.maxDataPoints && this.head === 0) {
-			this.drawFull();
-			return;
-		}
-
-		// incremental draw
 		const columnWidth = this.totalChartWidth / this.maxDataPoints;
-		const ordered = this.getOrderedData();
-		const values = ordered.map((pt) => pt.raw);
-		const maxAbs = Math.max(...values.map((v) => Math.abs(v)), 1);
 
-		const x =
-			this.size < this.maxDataPoints
-				? (this.size - 1) * columnWidth
-				: (this.maxDataPoints - 1) * columnWidth;
-		const y = this.calculatePixelY(raw, maxAbs);
-		const mapPt = { x, y };
-
-		// shift dynamic canvas left by one column
+		// shift canvas left
 		this.dynamicCtx.drawImage(
 			this.dynamicCanvas,
 			columnWidth * this.dpr,
@@ -159,14 +156,34 @@ export class PerpImbalance {
 			this.totalChartWidth - columnWidth,
 			this.visibleHeight
 		);
+
+		// clear and fill new column background
 		this.dynamicCtx.clearRect(
 			this.totalChartWidth - columnWidth,
 			0,
 			columnWidth,
 			this.visibleHeight
 		);
+		const color = this.getRelativeColor(imb);
+		this.dynamicCtx.fillStyle = color;
+		this.dynamicCtx.fillRect(
+			this.totalChartWidth - columnWidth,
+			0,
+			columnWidth,
+			this.visibleHeight
+		);
 
-		// draw new segment or dot
+		// draw new line segment based on oi
+		const ordered = this.getOrderedData();
+		const valuesOi = ordered.map((pt) => pt.oi);
+		const maxAbsOi = Math.max(...valuesOi.map((v) => Math.abs(v)), 1);
+		const x =
+			this.size < this.maxDataPoints
+				? (this.size - 1) * columnWidth
+				: (this.maxDataPoints - 1) * columnWidth;
+		const y = this.calculatePixelY(oi, maxAbsOi);
+		const mapPt = { x, y };
+
 		const ctx = this.dynamicCtx;
 		ctx.save();
 		if (this.lastMapping) {
@@ -187,6 +204,32 @@ export class PerpImbalance {
 		this.lastMapping = mapPt;
 	}
 
+	updatePoint(point) {
+		if (this.size === 0) return;
+		const imb = point[this.imbKey] ?? point.imb;
+		const oi = point[this.oiKey] ?? point.oi;
+		if (imb == null || oi == null) return;
+
+		const lastIndex =
+			this.size < this.maxDataPoints
+				? this.size - 1
+				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+		this.data[lastIndex] = { time: point.time, imb, oi };
+		this.drawFull();
+	}
+
+	updateData(dataArray = []) {
+		const slice = dataArray.slice(-this.maxDataPoints);
+		this.data = slice.map((pt) => ({
+			time: pt.time,
+			imb: pt[this.imbKey] ?? pt.imb ?? 0,
+			oi: pt[this.oiKey] ?? pt.oi ?? 0
+		}));
+		this.size = this.data.length;
+		this.head = 0;
+		this.drawFull();
+	}
+
 	parabolicTransform(x) {
 		return x * x;
 	}
@@ -197,9 +240,9 @@ export class PerpImbalance {
 		if (clamped > 0) {
 			return `rgba(255, 0, 0, ${opacity})`;
 		} else if (clamped < 0) {
-			return `rgba(0, 0, 255, ${opacity})`;
+			return `rgba(0, 255, 255, ${opacity})`;
 		}
-		return 'rgba(0, 0, 0, 1)';
+		return 'rgba(0, 0, 0, 0)';
 	}
 
 	render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0, dpr) {
@@ -211,34 +254,9 @@ export class PerpImbalance {
 		const sw = visibleWidth * this.dpr;
 		const sh = visibleHeight * this.dpr;
 
-		// draw static midline slice
+		// draw background midline
 		ctx.drawImage(this.backgroundCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
-
-		// draw dynamic line slice
+		// draw dynamic canvas (background + line)
 		ctx.drawImage(this.dynamicCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
-	}
-
-	updateData(dataArray = []) {
-		const slice = dataArray.slice(-this.maxDataPoints);
-		this.data = slice.map((pt) => {
-			const raw = pt[this.valueKey] ?? pt.imbalance?.raw ?? 0;
-			return { time: pt.time, raw };
-		});
-		this.size = this.data.length;
-		this.head = 0;
-		this.drawFull();
-	}
-
-	/** Alias so ChartCanvas.updatePerpImbalance(...) works */
-	updatePoint(point) {
-		if (this.size === 0) return;
-		const raw = point[this.valueKey] ?? point.imbalance?.raw;
-		if (raw == null) return;
-		const lastIndex =
-			this.size < this.maxDataPoints
-				? this.size - 1
-				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
-		this.data[lastIndex] = { time: point.time, raw };
-		this.drawFull();
 	}
 }

@@ -201,6 +201,14 @@ export class Premium {
 		this.data[lastIndex] = entry;
 	}
 
+	updateData(dataArray = []) {
+		const slice = dataArray.slice(-this.maxDataPoints);
+		this.data = slice.map((pt) => ({ time: pt.time, raw: pt.raw ?? pt.premium?.raw ?? 0 }));
+		this.size = this.data.length;
+		this.head = 0;
+		this.updatePixelMapFull();
+	}
+
 	render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0, dpr = this.dpr) {
 		this.dpr = dpr;
 		if (this.size === 0) return;
@@ -215,13 +223,5 @@ export class Premium {
 
 		// dynamic candles slice
 		ctx.drawImage(this.dynamicCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
-	}
-
-	updateData(dataArray = []) {
-		const slice = dataArray.slice(-this.maxDataPoints);
-		this.data = slice.map((pt) => ({ time: pt.time, raw: pt.raw ?? pt.premium?.raw ?? 0 }));
-		this.size = this.data.length;
-		this.head = 0;
-		this.updatePixelMapFull();
 	}
 }

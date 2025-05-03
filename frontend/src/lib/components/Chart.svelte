@@ -45,7 +45,6 @@
 
 				if (t.current_time !== lastLoggedTime) {
 					lastLoggedTime = t.current_time;
-					//console.log(JSON.stringify(payload, null, 2));
 
 					// 2a) candle series
 					const candlePoint = {
@@ -66,7 +65,8 @@
 					// 2c) perp imbalance panel
 					const perpPoint = {
 						time: t.current_time,
-						raw: t.imbalance.relative_perp_imbalance
+						imb: t.imbalance.relative_perp_imbalance,
+						oi: t.imbalance.relative_open_interest
 					};
 
 					// 2d) premium panel
@@ -81,6 +81,7 @@
 						chartInstance.newTapeSpeed(tapePoint);
 						chartInstance.newPerpImbalance(perpPoint);
 						chartInstance.newPremium(premPoint);
+						console.log(JSON.stringify(payload, null, 2));
 					} else {
 						chartInstance.updateCandle(candlePoint);
 						chartInstance.updateTapeSpeed(tapePoint);

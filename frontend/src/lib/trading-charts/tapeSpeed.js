@@ -184,6 +184,13 @@ export class TapeSpeed {
 		this.drawFull();
 	}
 
+	updateData(dataArray = []) {
+		this.data = dataArray.slice(-this.maxDataPoints);
+		this.size = this.data.length;
+		this.head = 0;
+		this.drawFull();
+	}
+
 	render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0, dpr = this.dpr) {
 		// update dpr if passed explicitly
 		this.dpr = dpr;
@@ -208,12 +215,5 @@ export class TapeSpeed {
 		);
 		// draw dynamic line slice
 		ctx.drawImage(this.dynamicCanvas, sx * this.dpr, 0, sw, sh, x, y, visibleWidth, visibleHeight);
-	}
-
-	updateData(dataArray = []) {
-		this.data = dataArray.slice(-this.maxDataPoints);
-		this.size = this.data.length;
-		this.head = 0;
-		this.drawFull();
 	}
 }
