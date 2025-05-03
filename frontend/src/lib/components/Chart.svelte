@@ -11,10 +11,8 @@
 	let socket;
 
 	// Remember the last times so we know whether to "new" or "update"
-	let lastCandleTime = null;
-	let lastTapeTime = null;
-	let lastPerpTime = null;
-	let lastPremiumTime = null;
+	let lastLoggedTime = null;
+	let lastCandleOpenTime = null;
 
 	onMount(() => {
 		// only in the browser:
@@ -40,85 +38,72 @@
 
 		// 2) open websocket
 		socket = new WebSocket('ws://127.0.0.1:3001/ws');
-		socket.onmessage = (evt) => {
+		socket.onmessage = (event) => {
 			try {
-				const payload = JSON.parse(evt.data);
+				const payload = JSON.parse(event.data);
 				const t = payload.total_data;
 
-				// 2a) candle series
-				const candlePoint = {
-					time: t.candle_open_time,
-					open: t.candle.open,
-					high: t.candle.high,
-					low: t.candle.low,
-					close: t.candle.close,
-					volume: t.candle.volume
-				};
-				if (t.candle_open_time !== lastCandleTime) {
-					lastCandleTime = t.candle_open_time;
-					chartInstance.newCandle(candlePoint);
-				} else {
-					chartInstance.updateCandle(candlePoint);
-				}
+				if (t.current_time !== lastLoggedTime) {
+					lastLoggedTime = t.current_time;
+					//console.log(JSON.stringify(payload, null, 2));
 
-				// 2b) volume vs tape‐speed panel
-				//  if you’re in tapeSpeed mode, use these next two;
-				//  if you’re in volume mode you can do similar for volume
-				const tapePoint = {
-					time: t.current_time,
-					tape: {
-						raw: t.tape.relative_tape_speed,
-						y: payload.tape_speed_y
+					// 2a) candle series
+					const candlePoint = {
+						time: t.candle_open_time,
+						open: t.candle.open,
+						high: t.candle.high,
+						low: t.candle.low,
+						close: t.candle.close,
+						volume: t.candle.volume
+					};
+
+					// 2b) tape‐speed panel
+					const tapePoint = {
+						time: t.current_time,
+						raw: t.tape.number_of_trades
+					};
+
+					// 2c) perp imbalance panel
+					const perpPoint = {
+						time: t.current_time,
+						raw: t.imbalance.relative_perp_imbalance
+					};
+
+					// 2d) premium panel
+					const premPoint = {
+						time: t.current_time,
+						raw: t.premium.relative_premium
+					};
+
+					if (lastCandleOpenTime == null || t.candle_open_time != lastCandleOpenTime) {
+						lastCandleOpenTime = t.candle_open_time;
+						chartInstance.newCandle(candlePoint);
+						chartInstance.newTapeSpeed(tapePoint);
+						chartInstance.newPerpImbalance(perpPoint);
+						chartInstance.newPremium(premPoint);
+					} else {
+						chartInstance.updateCandle(candlePoint);
+						chartInstance.updateTapeSpeed(tapePoint);
+						chartInstance.updatePerpImbalance(perpPoint);
+						chartInstance.updatePremium(premPoint);
 					}
-				};
-				if (t.current_time !== lastTapeTime) {
-					lastTapeTime = t.current_time;
-					chartInstance.newTapeSpeed(tapePoint);
-				} else {
-					chartInstance.updateTapeSpeed(tapePoint);
-				}
 
-				// 2c) perp imbalance panel
-				const perpPoint = {
-					time: t.current_time,
-					imbalance: {
-						raw: t.imbalance.relative_perp_imbalance,
-						y: payload.perp_imbalance_y
-					}
-				};
-				if (t.current_time !== lastPerpTime) {
-					lastPerpTime = t.current_time;
-					chartInstance.newPerpImbalance(perpPoint);
-				} else {
-					chartInstance.updatePerpImbalance(perpPoint);
+					// 3) finally re‐draw all panels
+					chartInstance.render();
+					overlayInstance.renderCrosshair();
 				}
-
-				// 2d) premium panel
-				const premPoint = {
-					time: t.current_time,
-					premium: {
-						raw: t.premium.relative_premium,
-						y: payload.premium_y
-					}
-				};
-				if (t.current_time !== lastPremiumTime) {
-					lastPremiumTime = t.current_time;
-					chartInstance.newPremium(premPoint);
-				} else {
-					chartInstance.updatePremium(premPoint);
-				}
-
-				// 3) finally re‐draw all panels
-				chartInstance.render();
-			} catch (err) {
-				console.error('Error parsing WS payload', err);
+			} catch (error) {
+				console.error('Error parsing WebSocket data:', error);
 			}
 		};
+
 		socket.onerror = (e) => console.error('WebSocket error:', e);
 		socket.onclose = () => console.log('WebSocket closed');
 
-		// optional overlay mouse handling
-		const onMouseMove = (e) => overlayInstance?.onMouseMove(e);
+		const onMouseMove = (e) => {
+			overlayInstance?.onMouseMove(e);
+			overlayInstance?.renderCrosshair();
+		};
 		window.addEventListener('mousemove', onMouseMove);
 
 		onDestroy(() => {

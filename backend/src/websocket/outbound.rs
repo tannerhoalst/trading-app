@@ -89,15 +89,6 @@ pub async fn run_ws_server(state: AppState) {
                     .max(tape_speed_mapper.min_value)
                     .min(tape_speed_mapper.max_value);
                 let tape_speed_y = tape_speed_mapper.map_value_to_y(clamped_speed);
-
-                println!(
-                    "TapeSpeed: relative_speed={}, y={}, min={}, max={}",
-                    raw_speed,
-                    tape_speed_y,
-                    tape_speed_mapper.min_value,
-                    tape_speed_mapper.max_value
-                );
-
                 let premium_y = premium_mapper.map_value_to_y(latest_data.premium.premium);
 
                 // BUILD & BROADCAST
