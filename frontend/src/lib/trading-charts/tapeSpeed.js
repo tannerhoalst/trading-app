@@ -1,3 +1,4 @@
+// TapeSpeed.js
 import { Line } from './line.js';
 
 export class TapeSpeed {
@@ -47,7 +48,7 @@ export class TapeSpeed {
 		this.visibleHeight = visibleHeight;
 		this.dpr = dpr;
 
-		// resize offscreen canvases
+		// Resize canvases to device pixels
 		this.dynamicCanvas.width = totalChartWidth * dpr;
 		this.dynamicCanvas.height = visibleHeight * dpr;
 		this.dynamicCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -56,12 +57,12 @@ export class TapeSpeed {
 		this.backgroundCanvas.height = visibleHeight * dpr;
 		this.backgroundCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-		// draw midline and full history if present
-		this.initializeStaticBackground();
+		// Draw dashed mid-line and full history
+		this._drawStaticBackground();
 		if (this.size > 0) this.drawFull();
 	}
 
-	initializeStaticBackground() {
+	_drawStaticBackground() {
 		const ctx = this.backgroundCtx;
 		ctx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
 		ctx.save();
@@ -76,9 +77,14 @@ export class TapeSpeed {
 		ctx.restore();
 	}
 
+	/**
+	 * Simple one-end mapping:
+	 *   0      → bottom (y = visibleHeight)
+	 *   maxAbs → top    (y = 0)
+	 */
 	calculatePixelY(value, maxAbs) {
-		const midY = this.visibleHeight / 2;
-		return midY - (value / maxAbs) * midY;
+		const clamped = Math.max(0, Math.min(value, maxAbs));
+		return this.visibleHeight * (1 - clamped / maxAbs);
 	}
 
 	drawFull() {
@@ -86,21 +92,18 @@ export class TapeSpeed {
 		const columnWidth = this.totalChartWidth / this.maxDataPoints;
 
 		const speeds = ordered.map((pt) => pt[this.valueKey]);
-		const maxAbs = Math.max(...speeds.map(Math.abs), 1);
+		const maxAbs = Math.max(...speeds, 1);
 
-		const mappings = ordered.map((pt, i) => {
-			const raw = pt[this.valueKey];
-			return {
-				x: i * columnWidth,
-				y: this.calculatePixelY(raw, maxAbs)
-			};
-		});
+		const mappings = ordered.map((pt, i) => ({
+			x: i * columnWidth,
+			y: this.calculatePixelY(pt[this.valueKey], maxAbs)
+		}));
 		this.lastMapping = mappings[mappings.length - 1] || null;
 
 		const ctx = this.dynamicCtx;
 		ctx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
-
 		if (!mappings.length) return;
+
 		ctx.save();
 		ctx.beginPath();
 		ctx.moveTo(mappings[0].x, mappings[0].y);
@@ -124,9 +127,8 @@ export class TapeSpeed {
 		}
 
 		const columnWidth = this.totalChartWidth / this.maxDataPoints;
-		const ordered = this.getOrderedData();
-		const speeds = ordered.map((pt) => pt[this.valueKey]);
-		const maxAbs = Math.max(...speeds.map(Math.abs), 1);
+		const speeds = this.getOrderedData().map((pt) => pt[this.valueKey]);
+		const maxAbs = Math.max(...speeds, 1);
 
 		const raw = newPoint[this.valueKey];
 		const x =
@@ -134,7 +136,7 @@ export class TapeSpeed {
 		const y = this.calculatePixelY(raw, maxAbs);
 		const mapPt = { x, y };
 
-		// shift canvas left by one column
+		// shift left by one column
 		this.dynamicCtx.drawImage(
 			this.dynamicCanvas,
 			columnWidth * this.dpr,
@@ -153,7 +155,7 @@ export class TapeSpeed {
 			this.visibleHeight
 		);
 
-		// draw segment or dot
+		// draw new segment or dot
 		const ctx = this.dynamicCtx;
 		ctx.save();
 		if (this.lastMapping) {
@@ -180,6 +182,7 @@ export class TapeSpeed {
 			this.size < this.maxDataPoints
 				? this.size - 1
 				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+
 		this.data[lastIndex] = updatedPoint;
 		this.drawFull();
 	}
@@ -192,28 +195,16 @@ export class TapeSpeed {
 	}
 
 	render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0, dpr = this.dpr) {
-		// update dpr if passed explicitly
 		this.dpr = dpr;
-
 		if (this.size === 0) return;
 
-		const sx = Math.max(panTimeOffset, 0);
+		const sx = Math.max(panTimeOffset, 0) * this.dpr;
 		const sw = visibleWidth * this.dpr;
 		const sh = visibleHeight * this.dpr;
 
-		// draw static background slice
-		ctx.drawImage(
-			this.backgroundCanvas,
-			sx * this.dpr,
-			0,
-			sw,
-			sh,
-			x,
-			y,
-			visibleWidth,
-			visibleHeight
-		);
-		// draw dynamic line slice
-		ctx.drawImage(this.dynamicCanvas, sx * this.dpr, 0, sw, sh, x, y, visibleWidth, visibleHeight);
+		// draw static background (dashed mid-line)
+		ctx.drawImage(this.backgroundCanvas, sx, 0, sw, sh, x, y, visibleWidth, visibleHeight);
+		// draw dynamic tape-speed line
+		ctx.drawImage(this.dynamicCanvas, sx, 0, sw, sh, x, y, visibleWidth, visibleHeight);
 	}
 }

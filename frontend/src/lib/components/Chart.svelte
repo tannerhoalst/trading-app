@@ -45,6 +45,7 @@
 
 				if (t.current_time !== lastLoggedTime) {
 					lastLoggedTime = t.current_time;
+					console.log(JSON.stringify(payload, null, 2));
 
 					// 2a) candle series
 					const candlePoint = {
@@ -81,7 +82,6 @@
 						chartInstance.newTapeSpeed(tapePoint);
 						chartInstance.newPerpImbalance(perpPoint);
 						chartInstance.newPremium(premPoint);
-						console.log(JSON.stringify(payload, null, 2));
 					} else {
 						chartInstance.updateCandle(candlePoint);
 						chartInstance.updateTapeSpeed(tapePoint);
