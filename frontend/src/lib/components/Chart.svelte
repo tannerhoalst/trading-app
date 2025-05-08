@@ -25,10 +25,10 @@
 			candleOptions: {
 				width: 1 / (window.devicePixelRatio || 1),
 				gap: 0,
-				upColor: '#00C531',
-				downColor: '#FF5F5F',
-				wickUpColor: '#848484',
-				wickDownColor: '#848484'
+				upColor: '#FFFFFF',
+				downColor: '#FFFFFF',
+				wickUpColor: '#FFFFFF',
+				wickDownColor: '#FFFFFF'
 			},
 			rightMargin: 40,
 			tapeSpeed: true,
@@ -43,13 +43,17 @@
 				const payload = JSON.parse(event.data);
 				const t = payload.total_data;
 
+				// only process each update once
 				if (t.current_time !== lastLoggedTime) {
 					lastLoggedTime = t.current_time;
 					console.log(JSON.stringify(payload, null, 2));
 
+					// convert candle_open_time (seconds) → ms
+					const openMs = t.candle_open_time * 1000;
+
 					// 2a) candle series
 					const candlePoint = {
-						time: t.candle_open_time,
+						time: openMs,
 						open: t.candle.open,
 						high: t.candle.high,
 						low: t.candle.low,
@@ -59,29 +63,40 @@
 
 					// 2b) tape‐speed panel
 					const tapePoint = {
-						time: t.current_time,
+						time: openMs,
 						raw: t.tape.number_of_trades
 					};
 
 					// 2c) perp imbalance panel
 					const perpPoint = {
-						time: t.current_time,
+						time: openMs,
 						imb: t.imbalance.relative_perp_imbalance,
 						oi: t.imbalance.relative_open_interest
 					};
 
 					// 2d) premium panel
 					const premPoint = {
-						time: t.current_time,
+						time: openMs,
 						raw: t.premium.relative_premium
 					};
 
-					if (lastCandleOpenTime == null || t.candle_open_time != lastCandleOpenTime) {
+					// 2e) deviation bands
+					const deviationPoint = {
+						time: openMs,
+						vwap: t.bands.vwap,
+						outer_upper: t.bands.outer_upper,
+						outer_lower: t.bands.outer_lower,
+						inner_upper: t.bands.inner_upper,
+						inner_lower: t.bands.inner_lower
+					};
+
+					if (lastCandleOpenTime === null || t.candle_open_time !== lastCandleOpenTime) {
 						lastCandleOpenTime = t.candle_open_time;
 						chartInstance.newCandle(candlePoint);
 						chartInstance.newTapeSpeed(tapePoint);
 						chartInstance.newPerpImbalance(perpPoint);
 						chartInstance.newPremium(premPoint);
+						chartInstance.newBands(deviationPoint);
 					} else {
 						chartInstance.updateCandle(candlePoint);
 						chartInstance.updateTapeSpeed(tapePoint);

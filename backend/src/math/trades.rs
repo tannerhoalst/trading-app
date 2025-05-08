@@ -1,10 +1,9 @@
-// src/math/trades.rs
 use crate::math::types::{
     Candle, DeviationBand, PerpImbalance, PremiumIndex, TapeSpeed, TotalData,
 };
 use std::time::Duration;
 
-// Helper function to get the current Unix timestamp (in milli-seconds)
+/// Helper function to get the current Unix timestamp (in milli-seconds)
 fn current_unix_time() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -15,9 +14,7 @@ fn current_unix_time() -> u64 {
 
 #[derive(Debug)]
 pub struct CandlestickBuilder {
-    // The current in-progress candle
     current_candle: Option<Candle>,
-    // current_interval_time represents the fixed open time for the current candle
     current_interval_time: Option<u64>,
     previous_candles: Vec<Candle>,
     current_trade_count: u64,
@@ -61,14 +58,18 @@ impl CandlestickBuilder {
         trade_time_ms: u64,
         trade_type: TradeType,
     ) -> Option<TotalData> {
+        // Guard against invalid prices
+        if price <= 0.0 {
+            return None;
+        }
+
         let timestamp = trade_time_ms / 1000;
         let interval_start = timestamp - (timestamp % self.interval.as_secs());
 
         match self.current_interval_time {
-            // Trade is in the same candle interval
+            // Same interval: update existing candle
             Some(current_time) if current_time == interval_start => {
                 if let Some(candle) = &mut self.current_candle {
-                    // Update high, low, close; open remains unchanged.
                     candle.high = candle.high.max(price);
                     candle.low = candle.low.min(price);
                     candle.close = price;
@@ -100,14 +101,18 @@ impl CandlestickBuilder {
                 }
                 None
             }
-            // Trade falls into a new candle interval: finalize the previous candle.
+            // New interval: finalize old candle, start new
             Some(_) => {
                 let candle_open_time = self.current_interval_time.unwrap();
-                let finalized = self.current_candle.take().unwrap();
+                let mut finalized = self.current_candle.take().unwrap();
+                // Clamp any zero or negative lows
+                if finalized.low <= 0.0 {
+                    finalized.low = finalized.open;
+                }
                 self.previous_candles.push(finalized.clone());
                 let now = current_unix_time();
 
-                // Compute deviation bands from previous candles.
+                // Compute deviation bands
                 let bands: DeviationBand =
                     super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
                 let tape = TapeSpeed {
@@ -133,7 +138,7 @@ impl CandlestickBuilder {
                     relative_premium: 0.0,
                 };
 
-                // Start a new candle for the new interval.
+                // Start new candle
                 self.current_interval_time = Some(interval_start);
                 self.current_trade_count = if let TradeType::Perp = trade_type {
                     1
@@ -186,7 +191,7 @@ impl CandlestickBuilder {
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
                 })
             }
-            // First trade: initialize the candle.
+            // First trade ever: initialize candle
             None => {
                 self.current_interval_time = Some(interval_start);
                 self.current_trade_count = if let TradeType::Perp = trade_type {
@@ -239,7 +244,10 @@ impl CandlestickBuilder {
     /// flush finalizes the current candle and returns a TotalData snapshot.
     pub fn flush(&mut self) -> Option<TotalData> {
         self.current_interval_time.take().and_then(|open_time| {
-            self.current_candle.take().map(|candle| {
+            self.current_candle.take().map(|mut candle| {
+                if candle.low <= 0.0 {
+                    candle.low = candle.open;
+                }
                 self.previous_candles.push(candle.clone());
                 let now = current_unix_time();
                 let bands = super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
@@ -281,15 +289,26 @@ impl CandlestickBuilder {
     }
 
     /// live_total_data returns a live snapshot of the current candle.
-    /// It uses the current system time as 'current_time' while preserving the candle_open_time.
     pub fn live_total_data(&self) -> Option<TotalData> {
         self.current_candle.as_ref().map(|candle| {
+            // Clone and sanitize the candle low bound
+            let mut sanitized_candle = candle.clone();
+            if sanitized_candle.low <= 0.0 {
+                sanitized_candle.low = sanitized_candle.open;
+            }
             let now = current_unix_time();
+            // Compute deviation bands based on history
+            let bands = super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
+            // Compute premium from sanitized close
+            let premium_val = if self.latest_spot_price != 0.0 {
+                sanitized_candle.close / self.latest_spot_price
+            } else {
+                0.0
+            };
             TotalData {
                 candle_open_time: self.current_interval_time.unwrap_or(now),
                 current_time: now,
-                candle: candle.clone(),
-                bands: super::deviation::calculate_deviation_band(&self.previous_candles, 2.5),
+                bands,
                 tape: TapeSpeed {
                     number_of_trades: self.current_trade_count,
                     relative_tape_speed: 0.0,
@@ -304,15 +323,13 @@ impl CandlestickBuilder {
                     spot_volume_delta: self.current_spot_volume_delta,
                 },
                 premium: PremiumIndex {
-                    premium: if self.latest_spot_price != 0.0 {
-                        candle.close / self.latest_spot_price
-                    } else {
-                        0.0
-                    },
+                    premium: premium_val,
                     relative_premium: 0.0,
                 },
                 cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                 cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
+                // Move sanitized_candle here
+                candle: sanitized_candle,
             }
         })
     }

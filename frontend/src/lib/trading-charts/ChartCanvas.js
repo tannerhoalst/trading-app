@@ -166,6 +166,9 @@ export class ChartCanvas {
 	updateCandle(c) {
 		this.chart.updateCandle(c);
 	}
+	newBands(p) {
+		this.chart.newBands(p);
+	}
 	newTapeSpeed(p) {
 		this.tapeSpeed.addNewPoint(p);
 	}

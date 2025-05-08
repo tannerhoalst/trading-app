@@ -1,11 +1,11 @@
-// Chart.js
+// src/web/ui/Chart.js
 import { Candlestick } from './candlestick.js';
 import { ScalingEngine } from './scaling_engine.js';
 import { DeviationBands } from './DeviationBands.js';
 
 export class Chart {
 	constructor(config = {}) {
-		// -- force 1px-wide candles with no overlap --
+		// 1px‐wide candles, no gap
 		config.candleOptions = config.candleOptions || {};
 		config.candleOptions.width = 1;
 		config.candleOptions.gap = 0;
@@ -18,7 +18,7 @@ export class Chart {
 		this.candleOptions = config.candleOptions;
 		this.rightMargin = config.rightMargin || 40;
 		this.dpr = window.devicePixelRatio || 1;
-		this.padding = 5;
+		this.padding = 5; // top+bottom
 
 		this.candleRenderer = new Candlestick(this.candleOptions);
 		this.deviationBands = new DeviationBands({
@@ -40,6 +40,7 @@ export class Chart {
 		this.initializedRange = false;
 	}
 
+	// push one more candle+bands into the circular buffer
 	pushData(candle, bands) {
 		this.data[this.head] = { candle, bands };
 		this.head = (this.head + 1) % this.maxDataPoints;
@@ -64,16 +65,15 @@ export class Chart {
 
 		const w = this.candleOptions.width;
 		const gap = this.candleOptions.gap;
-		const totalChartW = this.maxDataPoints * (w + gap);
+		const totalW = this.maxDataPoints * (w + gap);
 
-		this.offscreenCanvas.width = totalChartW * this.dpr;
+		this.offscreenCanvas.width = totalW * this.dpr;
 		this.offscreenCanvas.height = (this.height + 2 * this.padding) * this.dpr;
 		this.offscreenCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
 		if (this.scalingEngine) {
 			this.scalingEngine.updateDimensions(visibleWidth, visibleHeight);
 		}
-
 		if (this.size > 0 && this.initializedRange) {
 			this.updatePixelMapFull();
 		}
@@ -85,39 +85,47 @@ export class Chart {
 		const ordered = this.getOrderedData();
 		const w = this.candleOptions.width;
 		const gap = this.candleOptions.gap;
-		// how many device pixels each column occupies
 		const deviceCol = (w + gap) * this.dpr;
 
+		// clear
 		this.offscreenCtx.clearRect(0, 0, this.offscreenCanvas.width, this.offscreenCanvas.height);
 
-		// snap Y to device pixels
+		// y‐mapper uses the shared scalingEngine
 		const yMapper = (price) => {
 			const raw = this.scalingEngine.priceToY(price) + this.padding;
 			return Math.round(raw * this.dpr) / this.dpr;
 		};
 
+		// draw candles
 		ordered.forEach((entry, i) => {
 			const bar = entry.candle;
-
-			// 1) compute left-edge in device px and snap to integer
 			const xLeftDevice = Math.round(i * deviceCol);
-			const xLeft = xLeftDevice / this.dpr;
-
-			// 2) center for the wick: left + w/2 (for w=1, this is half-px)
-			const xCenter = xLeft + w / 2;
-
+			const xCenter = xLeftDevice / this.dpr + w / 2;
 			this.candleRenderer.render(this.offscreenCtx, xCenter, bar, yMapper, w);
 		});
 
-		// draw deviation bands (snapping X similarly)
-		const bandData = ordered.map((e) => e.bands).filter(Boolean);
+		// gather all band‐points for render
+		const bandPoints = [];
+		ordered.forEach((entry) => {
+			const b = entry.bands;
+			if (b) {
+				// if user passed a single point
+				if (!Array.isArray(b)) bandPoints.push(b);
+				else bandPoints.push(...b);
+			}
+		});
+		if (bandPoints.length === 0) return;
+
+		// x‐mapper: map each band‐point’s time back to its candle index
 		const xMapper = (time) => {
 			const idx = ordered.findIndex((e) => e.candle.time === time);
 			if (idx < 0) return 0;
 			const xLeftDevice = Math.round(idx * deviceCol);
 			return xLeftDevice / this.dpr + w / 2;
 		};
-		this.deviationBands.render(this.offscreenCtx, bandData, xMapper, yMapper);
+
+		// draw VWAP & inner/outer bands
+		this.deviationBands.render(this.offscreenCtx, bandPoints, xMapper, yMapper);
 	}
 
 	updatePixelMapNewCandle(candle, bands) {
@@ -128,7 +136,7 @@ export class Chart {
 		const fullW = this.offscreenCanvas.width;
 		const fullH = this.offscreenCanvas.height;
 
-		// shift left
+		// shift
 		this.offscreenCtx.drawImage(
 			this.offscreenCanvas,
 			slotW,
@@ -140,21 +148,19 @@ export class Chart {
 			fullW - slotW,
 			fullH
 		);
-		// clear trailing column
+		// clear new column
 		this.offscreenCtx.clearRect(fullW - slotW, 0, slotW, fullH);
 
-		// draw new candle at the far right
+		// draw latest candle
 		const xLeftDevice = (this.maxDataPoints - 1) * deviceCol;
-		const xLeft = xLeftDevice / this.dpr;
-		const xCenter = xLeft + w / 2;
+		const xCenter = xLeftDevice / this.dpr + w / 2;
 		const yMapper = (price) => {
 			const raw = this.scalingEngine.priceToY(price) + this.padding;
 			return Math.round(raw * this.dpr) / this.dpr;
 		};
-
 		this.candleRenderer.render(this.offscreenCtx, xCenter, candle, yMapper, w);
 
-		// redraw bands
+		// full redraw bands & candles
 		this.updatePixelMapFull();
 	}
 
@@ -162,6 +168,7 @@ export class Chart {
 		this.pushData(candle, bands);
 
 		if (!this.initializedRange) {
+			// init scale around first candle
 			const open = candle.open;
 			const buffer = open * 0.01;
 			this.scalingEngine = new ScalingEngine({
@@ -179,15 +186,11 @@ export class Chart {
 			if (this.scalingEngine.updateTimeRange) {
 				this.scalingEngine.updateTimeRange(ord[0].candle.time, ord[ord.length - 1].candle.time);
 			}
-			let { minPrice, maxPrice } = this.scalingEngine;
-			if (candle.low < minPrice) minPrice = candle.low;
-			if (candle.high > maxPrice) maxPrice = candle.high;
-			if (
-				this.scalingEngine.updatePriceRange &&
-				(minPrice !== this.scalingEngine.minPrice || maxPrice !== this.scalingEngine.maxPrice)
-			) {
-				this.scalingEngine.updatePriceRange(minPrice, maxPrice);
-			}
+			// recompute full Y-range (candles + bands) + 5% padding
+			let { min, max } = this._getCombinedPriceRange();
+			const span = max - min;
+			const pad = span * 0.05;
+			this.scalingEngine.updatePriceRange(min - pad, max + pad);
 		}
 
 		if (this.size < this.maxDataPoints) {
@@ -203,8 +206,58 @@ export class Chart {
 			this.size < this.maxDataPoints
 				? this.size - 1
 				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+
 		this.data[lastIdx] = { candle, bands };
 		this.updatePixelMapFull();
+	}
+
+	/**
+	 * Wraps single‐point or array into an array,
+	 * re-computes the scale & redraws.
+	 */
+	newBands(bands) {
+		if (!this.initializedRange) return;
+		const lastIdx =
+			this.size < this.maxDataPoints
+				? this.size - 1
+				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+
+		// normalize to array
+		const arr = Array.isArray(bands) ? bands : [bands];
+		this.data[lastIdx].bands = arr;
+
+		// update scale + redraw
+		let { min, max } = this._getCombinedPriceRange();
+		const span = max - min;
+		const pad = span * 0.05;
+		this.scalingEngine.updatePriceRange(min - pad, max + pad);
+		this.updatePixelMapFull();
+	}
+
+	/**
+	 * Walks all candles & bands to find the global min/max
+	 */
+	_getCombinedPriceRange() {
+		const ordered = this.getOrderedData();
+		let min = Infinity,
+			max = -Infinity;
+
+		ordered.forEach(({ candle, bands }) => {
+			min = Math.min(min, candle.low);
+			max = Math.max(max, candle.high);
+
+			if (bands && bands.length) {
+				bands.forEach((b) => {
+					min = Math.min(min, b.vwap, b.inner_lower, b.outer_lower);
+					max = Math.max(max, b.vwap, b.inner_upper, b.outer_upper);
+				});
+			}
+		});
+
+		if (min === Infinity || max === -Infinity) {
+			return { min: 0, max: 1 };
+		}
+		return { min, max };
 	}
 
 	render(ctx, x, y, panelWidth, panelHeight) {

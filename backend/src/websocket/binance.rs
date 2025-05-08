@@ -80,7 +80,7 @@ impl From<PerpTrade> for Trade {
 
 // === Shared State ===
 pub static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
-    Lazy::new(|| Mutex::new(CandlestickBuilder::new(15))); //15 candle time (candle_time)
+    Lazy::new(|| Mutex::new(CandlestickBuilder::new(60))); //60 sec candle time (candle_time)
 pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
     Lazy::new(|| Arc::new(Mutex::new(RollingWeeklyData::new())));
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
