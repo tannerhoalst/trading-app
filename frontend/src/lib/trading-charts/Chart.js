@@ -305,10 +305,6 @@ export class Chart {
 		// Display price axis
 		this.renderPriceAxis(ctx, x + panelWidth - this.rightMargin, y, this.rightMargin, panelHeight);
 		
-		// Draw a border around the chart for debugging
-		ctx.strokeStyle = '#FF0000';
-		ctx.lineWidth = 2;
-		ctx.strokeRect(x, y, panelWidth, panelHeight);
 	}
 
 	renderPriceAxis(ctx, x, y, width, height) {

@@ -218,8 +218,6 @@ export class BaseIndicator {
   render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0, dpr = this.dpr) {
     if (this.size === 0) return;
     
-    console.log(`DEBUG - BaseIndicator render - drawing at ${x},${y} with size ${visibleWidth}x${visibleHeight}`);
-    
     // Ensure we're filling the entire allocated space
     ctx.save();
     ctx.fillStyle = '#000';
@@ -239,11 +237,6 @@ export class BaseIndicator {
     
     // Draw dynamic content
     ctx.drawImage(this.dynamicCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
-    
-    // Draw a border around the indicator for debugging
-    ctx.strokeStyle = '#0000FF';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x, y, visibleWidth, visibleHeight);
     
     ctx.restore();
   }

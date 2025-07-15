@@ -208,10 +208,9 @@
 		gap: 10px;
 		padding-left: 6px;
 		font-family: sans-serif;
-		color: inherit;
+		color: #fff;
 		height: 30px;
 		background-color: #000;
-		border-bottom: 1px solid #333;
 	}
 
 	.chart-header * {

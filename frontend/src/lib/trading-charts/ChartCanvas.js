@@ -123,14 +123,6 @@ export class ChartCanvas {
 		this.ctx.fillStyle = '#000';
 		this.ctx.fillRect(0, 0, this.width, this.height);
 		
-		console.log(`DEBUG - ChartCanvas _renderAll - canvas dimensions: ${this.width}x${this.height}`);
-		console.log(`DEBUG - ChartCanvas _renderAll - panel heights - Price: ${this.pricePanelHeight}, Indicators: ${this.indicatorPanelHeight}`);
-		
-		// Draw a red border around the entire canvas for debugging
-		this.ctx.strokeStyle = '#FF0000';
-		this.ctx.lineWidth = 2;
-		this.ctx.strokeRect(0, 0, this.width, this.height);
-
 		// render price panel
 		this.ctx.save();
 		this.ctx.beginPath();
@@ -141,61 +133,39 @@ export class ChartCanvas {
 		this.chart.render(this.ctx, 0, 0, this.width, this.pricePanelHeight);
 		this.ctx.restore();
 
-		// draw separators
-		this.ctx.strokeStyle = '#666';
+		// Draw separators and render indicator panels
+		this.ctx.strokeStyle = '#333';
 		this.ctx.lineWidth = 1;
-		const y1 = this.pricePanelHeight;
-		const y2 = y1 + this.indicatorPanelHeight;
-		const y3 = y2 + this.imbalancePanelHeight;
-		[y1, y2, y3].forEach((y) => {
-			this.ctx.beginPath();
-			this.ctx.moveTo(0, y);
-			this.ctx.lineTo(this.width, y);
-			this.ctx.stroke();
-		});
-		
-		console.log(`DEBUG - ChartCanvas _renderAll - separator positions: ${y1}, ${y2}, ${y3}`);
-		
-		// Draw borders around each panel for debugging
-		this.ctx.strokeStyle = '#00FF00';
-		this.ctx.lineWidth = 2;
-		this.ctx.strokeRect(0, 0, this.width, y1); // Price panel
-		this.ctx.strokeRect(0, y1, this.width, this.indicatorPanelHeight); // Tape speed panel
-		this.ctx.strokeRect(0, y2, this.width, this.imbalancePanelHeight); // Perp imbalance panel
-		this.ctx.strokeRect(0, y3, this.width, this.premiumPanelHeight); // Premium panel
 
-		// render tape speed panel
-		this.tapeSpeed.render(
-			this.ctx,
-			0,
-			y1,
-			this.width,
-			this.indicatorPanelHeight,
-			this.panTimeOffset,
-			this.dpr
-		);
+		let y = this.pricePanelHeight;
 
-		// render perp imbalance panel
-		this.perpImbalance.render(
-			this.ctx,
-			0,
-			y2,
-			this.width,
-			this.imbalancePanelHeight,
-			this.panTimeOffset,
-			this.dpr
-		);
+		// Separator after main chart
+		this.ctx.beginPath();
+		this.ctx.moveTo(0, y + 0.5);
+		this.ctx.lineTo(this.width, y + 0.5);
+		this.ctx.stroke();
+		y += 1; // for the separator line
 
-		// render premium panel
-		this.premium.render(
-			this.ctx,
-			0,
-			y3,
-			this.width,
-			this.premiumPanelHeight,
-			this.panTimeOffset,
-			this.dpr
-		);
+		// Tape Speed
+		this.tapeSpeed.render(this.ctx, 0, y, this.width, this.indicatorPanelHeight, this.panTimeOffset, this.dpr);
+		y += this.indicatorPanelHeight;
+		this.ctx.beginPath();
+		this.ctx.moveTo(0, y + 0.5);
+		this.ctx.lineTo(this.width, y + 0.5);
+		this.ctx.stroke();
+
+		// Perp Imbalance
+		y += 1; // 1px for the separator line
+		this.perpImbalance.render(this.ctx, 0, y, this.width, this.imbalancePanelHeight, this.panTimeOffset, this.dpr);
+		y += this.imbalancePanelHeight;
+		this.ctx.beginPath();
+		this.ctx.moveTo(0, y + 0.5);
+		this.ctx.lineTo(this.width, y + 0.5);
+		this.ctx.stroke();
+
+		// Premium
+		y += 1; // 1px for the separator line
+		this.premium.render(this.ctx, 0, y, this.width, this.premiumPanelHeight, this.panTimeOffset, this.dpr);
 	}
 
 	// bulk updates

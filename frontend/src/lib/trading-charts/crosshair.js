@@ -102,17 +102,11 @@ export class Crosshair {
 		}
 		
 		// Draw background with border
-		ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+		ctx.fillStyle = '#1e222d';
 		ctx.fillRect(labelX, labelY, labelWidth, labelHeight);
-		ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-		ctx.lineWidth = 1;
-		ctx.strokeRect(labelX, labelY, labelWidth, labelHeight);
-		
-		// Draw text
-		ctx.fillStyle = '#FFFFFF';
-		ctx.font = 'bold 10px sans-serif';
-		ctx.textAlign = 'center';
-		ctx.textBaseline = 'middle';
-		ctx.fillText(text, labelX + labelWidth / 2, labelY + labelHeight / 2);
+
+		// Draw label text
+		ctx.fillStyle = this.color;
+		ctx.fillText(text, labelX + 4, labelY + labelHeight / 2);
 	}
 }
