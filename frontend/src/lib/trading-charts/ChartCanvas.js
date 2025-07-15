@@ -1,4 +1,5 @@
 import { Chart } from './Chart.js';
+import { TapeSpeed } from './TapeSpeed.js';
 import { PerpImbalance } from './PerpImbalance.js';
 import { Premium } from './Premium.js';
 import { PRICE_PANEL_RATIO, INDICATOR_PANEL_RATIO, calculatePanelHeights } from './PixelMapper.js';
