@@ -1,6 +1,6 @@
 // src/web/ui/Chart.js
-import { Candlestick } from './candlestick.js';
-import { ScalingEngine } from './scaling_engine.js';
+import { Candlestick } from './Candlestick.js';
+import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from './DeviationBands.js';
 
 export class Chart {
@@ -275,18 +275,14 @@ export class Chart {
 		// Skip if no data or no scaling engine
 		if (this.size === 0 || !this.scalingEngine) return;
 
-		console.log(`DEBUG - Chart render - drawing at ${x},${y} with size ${panelWidth}x${panelHeight}`);
-		console.log(`DEBUG - Chart render - offscreen canvas size: ${this.offscreenCanvas.width}x${this.offscreenCanvas.height}`);
-
 		// Apply any offsets
 		const offsetX = this.panTimeOffset;
-		const offsetY = this.panPriceOffset;
 
 		// Draw the offscreen canvas to the main canvas
 		// Calculate the source rectangle in the offscreen buffer
-		const srcWidth = Math.min(panelWidth * this.dpr, this.offscreenCanvas.width);
-		const srcHeight = Math.min(panelHeight * this.dpr, this.offscreenCanvas.height);
-		const srcX = Math.min(offsetX * this.dpr, this.offscreenCanvas.width - srcWidth);
+		const srcWidth = panelWidth * this.dpr;
+		const srcHeight = (panelHeight - this.padding * 2) * this.dpr;
+		const srcX = offsetX * this.dpr;
 		const srcY = this.padding * this.dpr;
 
 		// Draw at the specified position with the requested width and height
@@ -297,14 +293,13 @@ export class Chart {
 			srcWidth,
 			srcHeight,
 			x,
-			y,
+			y + this.padding,
 			panelWidth,
-			panelHeight
+			panelHeight - this.padding * 2
 		);
 
 		// Display price axis
 		this.renderPriceAxis(ctx, x + panelWidth - this.rightMargin, y, this.rightMargin, panelHeight);
-		
 	}
 
 	renderPriceAxis(ctx, x, y, width, height) {

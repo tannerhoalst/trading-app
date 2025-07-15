@@ -223,8 +223,9 @@ export class BaseIndicator {
     ctx.fillStyle = '#000';
     ctx.fillRect(x, y, visibleWidth, visibleHeight);
     
-    // Ensure panTimeOffset doesn't go beyond the available data
-    const maxPan = Math.max(0, (this.totalChartWidth - visibleWidth));
+    // Calculate the maximum panning amount based on the offscreen buffer size.
+    const offscreenBufferWidth = this.dynamicCanvas.width / this.dpr;
+    const maxPan = Math.max(0, offscreenBufferWidth - visibleWidth);
     const clampedPan = Math.min(maxPan, Math.max(0, panTimeOffset));
     
     const sx = clampedPan * this.dpr;

@@ -1,10 +1,8 @@
 <script>
-	import WebSocketDebug from '$lib/components/WebSocketDebug.svelte';
 	import ChartComponent from '$lib/components/Chart.svelte';
 </script>
 
 <main class="w-screen h-screen">
-	<!-- <WebSocketDebug />  -->
 	<ChartComponent />
 </main>
 

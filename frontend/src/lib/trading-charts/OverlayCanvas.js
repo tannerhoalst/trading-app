@@ -1,5 +1,5 @@
 // OverlayCanvas.js
-import { Crosshair } from './crosshair.js';
+import { Crosshair } from './Crosshair.js';
 
 export class OverlayCanvas {
 	/**

@@ -1,5 +1,5 @@
 // DeviationBands.js
-import { Line } from './line.js';
+import { Line } from './Line.js';
 
 export class DeviationBands {
 	/**

@@ -1,8 +1,7 @@
 import { Chart } from './Chart.js';
-import { TapeSpeedNew } from './TapeSpeedNew.js';
-import { PerpImbalanceNew } from './PerpImbalanceNew.js';
-import { PremiumNew } from './PremiumNew.js';
-import { PRICE_PANEL_RATIO, INDICATOR_PANEL_RATIO, calculatePanelHeights } from './pixel_mapper.js';
+import { PerpImbalance } from './PerpImbalance.js';
+import { Premium } from './Premium.js';
+import { PRICE_PANEL_RATIO, INDICATOR_PANEL_RATIO, calculatePanelHeights } from './PixelMapper.js';
 
 export class ChartCanvas {
 	/**
@@ -37,20 +36,20 @@ export class ChartCanvas {
 		});
 		
 		// Use optimized indicators
-		this.tapeSpeed = new TapeSpeedNew({
+		this.tapeSpeed = new TapeSpeed({
 			valueKey: 'raw',
 			lineColor: config.tapeSpeedColor || '#fff',
 			lineWidth: config.tapeSpeedWidth || 1
 		});
 		
-		this.perpImbalance = new PerpImbalanceNew({
+		this.perpImbalance = new PerpImbalance({
 			imbKey: 'imb',
 			oiKey: 'oi',
 			lineColor: config.imbalanceLineColor || '#fff',
 			lineWidth: config.imbalanceLineWidth || 1
 		});
 		
-		this.premium = new PremiumNew({
+		this.premium = new Premium({
 			valueKey: 'raw',
 			upColor: config.premiumUpColor || '#651319',
 			downColor: config.premiumDownColor || '#196513',
