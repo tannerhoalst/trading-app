@@ -1,11 +1,11 @@
-// TapeSpeedNew.js
+// TapeSpeed.js
 import { BaseIndicator } from './BaseIndicator.js';
 import { Line } from './Line.js';
 
-export class TapeSpeedNew extends BaseIndicator {
+export class TapeSpeed extends BaseIndicator {
   /**
    * @param {Object} options
-   * @param {string} [options.valueKey='raw'] - The field name for the raw tape speed value
+   * @param {string} options.valueKey - The key for the tape speed value
    * @param {string} [options.lineColor='#fff'] - Line color
    * @param {number} [options.lineWidth=1] - Line width
    * @param {number} [options.maxDataPoints=10080] - Maximum data points in buffer

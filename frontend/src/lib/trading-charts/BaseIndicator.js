@@ -22,9 +22,23 @@ export class BaseIndicator {
     this.visibleWidth = 0;
     this.visibleHeight = 0;
     this.padding = options.padding !== undefined ? options.padding : 5;
-    this.dpr = window.devicePixelRatio || 1;
+    this.dpr = 1; // Initial value, will be updated
 
-    // Offscreen canvases
+    // Offscreen canvases - initialized later
+    this.dynamicCanvas = null;
+    this.dynamicCtx = null;
+    this.backgroundCanvas = null;
+    this.backgroundCtx = null;
+    this.canvasesInitialized = false;
+  }
+
+  /**
+   * Creates the offscreen canvases. Must be called on the client side.
+   */
+  initializeCanvases() {
+    if (this.canvasesInitialized) return;
+    
+    this.dpr = window.devicePixelRatio || 1;
     this.dynamicCanvas = document.createElement('canvas');
     this.dynamicCtx = this.dynamicCanvas.getContext('2d');
     this.backgroundCanvas = document.createElement('canvas');
@@ -33,6 +47,8 @@ export class BaseIndicator {
     // Disable image smoothing for crisp rendering
     this.dynamicCtx.imageSmoothingEnabled = false;
     this.backgroundCtx.imageSmoothingEnabled = false;
+    
+    this.canvasesInitialized = true;
   }
 
   /**
@@ -58,6 +74,7 @@ export class BaseIndicator {
    * @param {number} dpr - Device pixel ratio
    */
   updateDimensions(totalChartWidth, visibleWidth, visibleHeight, dpr) {
+    this.initializeCanvases(); // Ensure canvases are created
     this.totalChartWidth = totalChartWidth;
     this.visibleWidth = visibleWidth;
     this.visibleHeight = visibleHeight;
