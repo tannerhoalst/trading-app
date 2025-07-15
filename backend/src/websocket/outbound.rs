@@ -6,7 +6,6 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use futures::StreamExt;
 use serde::Serialize;
 use std::net::SocketAddr;
 use std::sync::Arc;

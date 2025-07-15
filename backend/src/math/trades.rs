@@ -241,54 +241,7 @@ impl CandlestickBuilder {
         }
     }
 
-    /// flush finalizes the current candle and returns a TotalData snapshot.
-    pub fn flush(&mut self) -> Option<TotalData> {
-        self.current_interval_time.take().and_then(|open_time| {
-            self.current_candle.take().map(|mut candle| {
-                if candle.low <= 0.0 {
-                    candle.low = candle.open;
-                }
-                self.previous_candles.push(candle.clone());
-                let now = current_unix_time();
-                let bands = super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
-                let tape = TapeSpeed {
-                    number_of_trades: self.current_trade_count,
-                    relative_tape_speed: 0.0,
-                };
-                let perp_imbalance_value =
-                    self.cumulative_perp_volume_delta - self.cumulative_spot_volume_delta;
-                let imbalance = PerpImbalance {
-                    perp_imbalance: perp_imbalance_value,
-                    relative_perp_imbalance: 0.0,
-                    open_interest: 0.0,
-                    relative_open_interest: 0.0,
-                    perp_volume_delta: self.current_perp_volume_delta,
-                    spot_volume_delta: self.current_spot_volume_delta,
-                };
-                let premium = PremiumIndex {
-                    premium: if self.latest_spot_price != 0.0 {
-                        candle.close / self.latest_spot_price
-                    } else {
-                        0.0
-                    },
-                    relative_premium: 0.0,
-                };
-                TotalData {
-                    candle_open_time: open_time,
-                    current_time: now,
-                    candle,
-                    bands,
-                    tape,
-                    imbalance,
-                    premium,
-                    cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
-                    cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
-                }
-            })
-        })
-    }
-
-    /// live_total_data returns a live snapshot of the current candle.
+    /// live_total_data provides a real-time snapshot without finalizing the current candle.
     pub fn live_total_data(&self) -> Option<TotalData> {
         self.current_candle.as_ref().map(|candle| {
             // Clone and sanitize the candle low bound

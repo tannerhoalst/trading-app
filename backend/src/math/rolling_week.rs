@@ -175,13 +175,6 @@ impl RollingWeeklyData {
         }
     }
 
-    pub fn get_all(&self) -> Vec<&TotalData> {
-        (0..self.len)
-            .map(|i| &self.data[(self.start_index + i) % self.data.len()])
-            .filter_map(|d| d.as_ref())
-            .collect()
-    }
-
     pub fn get_latest(&self) -> Option<TotalData> {
         if self.len == 0 {
             None

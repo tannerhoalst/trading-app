@@ -14,40 +14,36 @@ use crate::math::trades::{CandlestickBuilder, TradeType};
 // === Types ===
 #[derive(Debug, Deserialize)]
 struct SpotTrade {
-    e: String,
-    E: u64,
-    s: String,
-    t: u64,
-    p: String,
-    q: String,
-    m: bool,
-    M: bool,
-    T: u64,
+    #[serde(rename = "p")]
+    price: String,
+    #[serde(rename = "q")]
+    quantity: String,
+    #[serde(rename = "m")]
+    is_buyer_maker: bool,
+    #[serde(rename = "T")]
+    trade_time: u64,
 }
 
 #[derive(Debug, Deserialize)]
 struct PerpTrade {
-    e: String,
-    E: u64,
-    s: String,
-    t: u64,
-    p: String,
-    q: String,
-    m: bool,
-    T: u64,
+    #[serde(rename = "p")]
+    price: String,
+    #[serde(rename = "q")]
+    quantity: String,
+    #[serde(rename = "m")]
+    is_buyer_maker: bool,
+    #[serde(rename = "T")]
+    trade_time: u64,
 }
 
 #[derive(Debug, Deserialize)]
 struct OpenInterestUpdate {
-    e: String,
-    E: u64,
-    s: String,
-    oi: String,
+    #[serde(rename = "oi")]
+    open_interest: String,
 }
 
 #[derive(Debug)]
 struct Trade {
-    symbol: String,
     price: f64,
     quantity: f64,
     is_buyer_maker: bool,
@@ -57,11 +53,10 @@ struct Trade {
 impl From<SpotTrade> for Trade {
     fn from(st: SpotTrade) -> Self {
         Self {
-            symbol: st.s,
-            price: st.p.parse().unwrap_or(0.0),
-            quantity: st.q.parse().unwrap_or(0.0),
-            is_buyer_maker: st.m,
-            timestamp: st.T,
+            price: st.price.parse().unwrap_or(0.0),
+            quantity: st.quantity.parse().unwrap_or(0.0),
+            is_buyer_maker: st.is_buyer_maker,
+            timestamp: st.trade_time,
         }
     }
 }
@@ -69,11 +64,10 @@ impl From<SpotTrade> for Trade {
 impl From<PerpTrade> for Trade {
     fn from(pt: PerpTrade) -> Self {
         Self {
-            symbol: pt.s,
-            price: pt.p.parse().unwrap_or(0.0),
-            quantity: pt.q.parse().unwrap_or(0.0),
-            is_buyer_maker: pt.m,
-            timestamp: pt.T,
+            price: pt.price.parse().unwrap_or(0.0),
+            quantity: pt.quantity.parse().unwrap_or(0.0),
+            is_buyer_maker: pt.is_buyer_maker,
+            timestamp: pt.trade_time,
         }
     }
 }
@@ -93,9 +87,38 @@ pub async fn start_binance_stream() {
 
 async fn start_spot_trade_stream() {
     let url = "wss://stream.binance.com:9443/ws/btcusdt@trade";
-    let (ws_stream, _) = connect_async(url)
-        .await
-        .expect("Failed to connect to Binance SPOT stream");
+
+    {
+        // Debug block
+        use tokio::net::lookup_host;
+        use url::Url;
+        let parsed_url = Url::parse(url).expect("Failed to parse URL for debugging");
+        if let Some(host) = parsed_url.host_str() {
+            let port = parsed_url.port_or_known_default().unwrap_or(443);
+            println!("[DEBUG] Attempting to resolve host: {}:{}", host, port);
+            match lookup_host((host, port)).await {
+                Ok(mut addresses) => {
+                    if let Some(address) = addresses.next() {
+                        println!("[DEBUG] Resolved IP address: {}", address.ip());
+                    } else {
+                        println!("[DEBUG] No IP address found for host.");
+                    }
+                }
+                Err(e) => {
+                    println!("[DEBUG] DNS lookup failed: {}", e);
+                }
+            }
+        }
+    }
+
+    let (ws_stream, _) = match connect_async(url).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            eprintln!("Failed to connect to Binance SPOT stream: {}", e);
+            eprintln!("If you're using a proxy, please ensure it's configured correctly and that DNS resolution is also proxied.");
+            return;
+        }
+    };
     println!("Connected to Binance SPOT trade stream");
 
     let (mut write, mut read) = ws_stream.split();
@@ -163,9 +186,38 @@ async fn start_spot_trade_stream() {
 async fn start_futures_trade_and_oi_stream() {
     use serde_json::Value;
     let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@openInterest";
-    let (ws_stream, _) = connect_async(url)
-        .await
-        .expect("Failed to connect to Binance FUTURES stream");
+
+    {
+        // Debug block
+        use tokio::net::lookup_host;
+        use url::Url;
+        let parsed_url = Url::parse(url).expect("Failed to parse URL for debugging");
+        if let Some(host) = parsed_url.host_str() {
+            let port = parsed_url.port_or_known_default().unwrap_or(443);
+            println!("[DEBUG] Attempting to resolve host: {}:{}", host, port);
+            match lookup_host((host, port)).await {
+                Ok(mut addresses) => {
+                    if let Some(address) = addresses.next() {
+                        println!("[DEBUG] Resolved IP address: {}", address.ip());
+                    } else {
+                        println!("[DEBUG] No IP address found for host.");
+                    }
+                }
+                Err(e) => {
+                    println!("[DEBUG] DNS lookup failed: {}", e);
+                }
+            }
+        }
+    }
+
+    let (ws_stream, _) = match connect_async(url).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            eprintln!("Failed to connect to Binance FUTURES stream: {}", e);
+            eprintln!("If you're using a proxy, please ensure it's configured correctly and that DNS resolution is also proxied.");
+            return;
+        }
+    };
 
     println!("Connected to Binance FUTURES stream (trades + open interest)");
 
@@ -180,7 +232,7 @@ async fn start_futures_trade_and_oi_stream() {
                     let ls = LATEST_SPOT_PRICE.lock().await;
                     *ls
                 };
-                let mut builder_lock = BUILDER.lock().await;
+                let builder_lock = BUILDER.lock().await;
                 if let Some(mut live_data) = builder_lock.live_total_data() {
                     live_data.candle.spot_close = spot_price;
                     let mut buffer = data.lock().await;
@@ -227,7 +279,7 @@ async fn start_futures_trade_and_oi_stream() {
                         s if s.ends_with("@openInterest") => {
                             match serde_json::from_value::<OpenInterestUpdate>(data_field.clone()) {
                                 Ok(oi) => {
-                                    let open_interest: f64 = oi.oi.parse().unwrap_or(0.0);
+                                    let open_interest: f64 = oi.open_interest.parse().unwrap_or(0.0);
                                     let mut buffer = DATA.lock().await;
                                     if let Some(Some(last)) = buffer.data.iter_mut().rev().next() {
                                         last.imbalance.open_interest = open_interest;

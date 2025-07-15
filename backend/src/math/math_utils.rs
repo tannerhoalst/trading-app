@@ -25,8 +25,6 @@ where
 pub struct SegmentTree<T> {
     size: usize,
     tree: Vec<Node<T>>,
-    min_default: T,
-    max_default: T,
 }
 
 impl<T> SegmentTree<T>
@@ -47,8 +45,6 @@ where
         Self {
             size,
             tree,
-            min_default,
-            max_default,
         }
     }
 
