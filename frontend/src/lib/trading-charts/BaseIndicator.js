@@ -1,0 +1,250 @@
+// BaseIndicator.js
+// A base class for chart indicators that use circular buffers and offscreen canvases
+
+export class BaseIndicator {
+  /**
+   * @param {Object} options 
+   * @param {number} [options.maxDataPoints=10080] - Maximum number of data points (1 week of minute data)
+   * @param {number} [options.padding=5] - Padding in pixels
+   * @param {string} [options.lineColor='#FFFFFF'] - Default line color
+   * @param {number} [options.lineWidth=1] - Default line width
+   */
+  constructor(options = {}) {
+    // Data storage - circular buffer
+    this.data = [];
+    this.maxDataPoints = options.maxDataPoints || 10080;
+    this.head = 0;
+    this.size = 0;
+    this.lastMapping = null;
+    
+    // Canvas dimensions
+    this.totalChartWidth = 0;
+    this.visibleWidth = 0;
+    this.visibleHeight = 0;
+    this.padding = options.padding !== undefined ? options.padding : 5;
+    this.dpr = window.devicePixelRatio || 1;
+
+    // Offscreen canvases
+    this.dynamicCanvas = document.createElement('canvas');
+    this.dynamicCtx = this.dynamicCanvas.getContext('2d');
+    this.backgroundCanvas = document.createElement('canvas');
+    this.backgroundCtx = this.backgroundCanvas.getContext('2d');
+    
+    // Disable image smoothing for crisp rendering
+    this.dynamicCtx.imageSmoothingEnabled = false;
+    this.backgroundCtx.imageSmoothingEnabled = false;
+  }
+
+  /**
+   * Get the data ordered from oldest to newest
+   */
+  getOrderedData() {
+    if (this.size < this.maxDataPoints) {
+      return [...this.data];
+    }
+    const ordered = [];
+    for (let i = 0; i < this.size; i++) {
+      ordered.push(this.data[(this.head + i) % this.maxDataPoints]);
+    }
+    return ordered;
+  }
+
+  /**
+   * Update the canvas dimensions
+   * 
+   * @param {number} totalChartWidth - Width of the entire chart in pixels
+   * @param {number} visibleWidth - Width of the visible area in pixels
+   * @param {number} visibleHeight - Height of the visible area in pixels
+   * @param {number} dpr - Device pixel ratio
+   */
+  updateDimensions(totalChartWidth, visibleWidth, visibleHeight, dpr) {
+    this.totalChartWidth = totalChartWidth;
+    this.visibleWidth = visibleWidth;
+    this.visibleHeight = visibleHeight;
+    this.dpr = dpr;
+
+    // Make sure total width is at least twice the visible width for proper panning
+    const minTotalWidth = Math.max(totalChartWidth, visibleWidth * 2);
+
+    // Resize canvases to device pixels
+    this.dynamicCanvas.width = minTotalWidth * dpr;
+    this.dynamicCanvas.height = visibleHeight * dpr;
+    this.dynamicCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    this.backgroundCanvas.width = minTotalWidth * dpr;
+    this.backgroundCanvas.height = visibleHeight * dpr;
+    this.backgroundCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Draw static background (like midlines)
+    this.initializeStaticBackground();
+    
+    // Re-render if we have data
+    if (this.size > 0) {
+      this.updatePixelMapFull();
+    }
+  }
+
+  /**
+   * Draw static background elements (like midlines)
+   * Meant to be overridden by subclasses
+   */
+  initializeStaticBackground() {
+    const ctx = this.backgroundCtx;
+    // Use full width of canvas
+    const fullWidth = this.backgroundCanvas.width / this.dpr;
+    
+    ctx.clearRect(0, 0, fullWidth, this.visibleHeight);
+    ctx.save();
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1, 3]);
+    const midY = this.visibleHeight / 2;
+    ctx.moveTo(0, midY);
+    ctx.lineTo(fullWidth, midY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /**
+   * Shift the canvas left and draw a new point at the right edge
+   * 
+   * @param {Object} mapping - {x, y} coordinates of the new point
+   */
+  updatePixelMapNewPoint(mapping) {
+    const columnWidth = this.totalChartWidth / this.maxDataPoints;
+    
+    // Shift existing content left
+    this.dynamicCtx.drawImage(
+      this.dynamicCanvas,
+      columnWidth * this.dpr,
+      0,
+      (this.totalChartWidth - columnWidth) * this.dpr,
+      this.visibleHeight * this.dpr,
+      0,
+      0,
+      this.totalChartWidth - columnWidth,
+      this.visibleHeight
+    );
+    
+    // Clear the rightmost column
+    this.dynamicCtx.clearRect(
+      this.totalChartWidth - columnWidth,
+      0,
+      columnWidth,
+      this.visibleHeight
+    );
+    
+    // This method should be implemented by subclasses to draw their specific content
+    this.drawNewPoint(mapping);
+    this.lastMapping = mapping;
+  }
+  
+  /**
+   * Draw a new data point - to be implemented by subclasses
+   */
+  drawNewPoint(mapping) {
+    // Implement in subclass
+  }
+  
+  /**
+   * Redraw the entire indicator
+   * Should be implemented by subclasses
+   */
+  updatePixelMapFull() {
+    // Implement in subclass
+  }
+
+  /**
+   * Add a new data point to the circular buffer and update the visualization
+   */
+  addNewPoint(point) {
+    // Add to circular buffer
+    if (this.size < this.maxDataPoints) {
+      this.data.push(point);
+      this.size++;
+    } else {
+      this.data[this.head] = point;
+      this.head = (this.head + 1) % this.maxDataPoints;
+    }
+
+    // Process and draw the point - implemented by subclasses
+    this.processAndDrawNewPoint(point);
+  }
+  
+  /**
+   * Process a new point and draw it - to be implemented by subclasses
+   */
+  processAndDrawNewPoint(point) {
+    // Implement in subclass
+  }
+
+  /**
+   * Update the last data point (for live updates)
+   */
+  updatePoint(point) {
+    if (this.size === 0) return;
+    const lastIndex = this.size < this.maxDataPoints
+      ? this.size - 1
+      : (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+    
+    this.data[lastIndex] = point;
+    
+    // Subclasses can decide whether to do a partial update or full redraw
+    this.updatePixelMapFull();
+  }
+
+  /**
+   * Replace all data with a new dataset
+   */
+  updateData(dataArray = []) {
+    const slice = dataArray.slice(-this.maxDataPoints);
+    this.data = this.processDataArray(slice);
+    this.size = this.data.length;
+    this.head = 0;
+    this.updatePixelMapFull();
+  }
+  
+  /**
+   * Process an array of data - to be implemented by subclasses if needed
+   */
+  processDataArray(dataArray) {
+    return dataArray;
+  }
+
+  /**
+   * Render the indicator to a destination canvas
+   */
+  render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0, dpr = this.dpr) {
+    if (this.size === 0) return;
+    
+    console.log(`DEBUG - BaseIndicator render - drawing at ${x},${y} with size ${visibleWidth}x${visibleHeight}`);
+    
+    // Ensure we're filling the entire allocated space
+    ctx.save();
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x, y, visibleWidth, visibleHeight);
+    
+    // Ensure panTimeOffset doesn't go beyond the available data
+    const maxPan = Math.max(0, (this.totalChartWidth - visibleWidth));
+    const clampedPan = Math.min(maxPan, Math.max(0, panTimeOffset));
+    
+    const sx = clampedPan * this.dpr;
+    const sy = 0;
+    const sw = visibleWidth * this.dpr;
+    const sh = visibleHeight * this.dpr;
+
+    // Draw background (static elements)
+    ctx.drawImage(this.backgroundCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
+    
+    // Draw dynamic content
+    ctx.drawImage(this.dynamicCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
+    
+    // Draw a border around the indicator for debugging
+    ctx.strokeStyle = '#0000FF';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, visibleWidth, visibleHeight);
+    
+    ctx.restore();
+  }
+} 

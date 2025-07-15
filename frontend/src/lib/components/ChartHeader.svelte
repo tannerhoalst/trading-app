@@ -1,12 +1,18 @@
 <script>
 	import { onMount } from 'svelte';
 
+	export let pair = "BTC/USD";
+	export let connectionStatus = 'disconnected';
+
 	const binanceLogoPath = '/binance-logo.png';
 
 	let selectedTimeframe = '1m';
 	const timeframes = ['15s', '1m', '5m', '15m', '30m', '1h'];
 
-	let selectedPair = 'BTC';
+	// Extract the base currency from the pair (e.g., "BTC" from "BTC/USD")
+	$: baseCurrency = pair.split('/')[0];
+	$: selectedPair = baseCurrency || 'BTC';
+	
 	const availablePairs = [
 		'BTC',
 		'ETH',
@@ -133,6 +139,13 @@
 	function handlePairChange(e) {
 		selectedPair = e.target.value;
 	}
+	
+	// Get connection status color
+	$: statusColor = 
+	  connectionStatus === 'connected' ? '#00c853' :
+	  connectionStatus === 'connecting' ? '#ff9800' :
+	  connectionStatus === 'disconnected' ? '#9e9e9e' : 
+	  '#f44336'; // error state
 </script>
 
 <!-- Unified horizontal header row -->
@@ -141,6 +154,11 @@
 	<div class="binance-brand">
 		<img src={binanceLogoPath} alt="Binance" class="binance-logo" />
 		<span class="binance-text">Binance</span>
+	</div>
+
+	<!-- Current pair display -->
+	<div class="current-pair">
+		{pair}
 	</div>
 
 	<!-- Pair selector -->
@@ -170,14 +188,17 @@
 	<!-- Time-of-day canvas bar -->
 	<canvas bind:this={timeBarCanvas} class="time-bar-canvas"></canvas>
 
-	<!-- Live indicator -->
-	<div class="live-indicator"></div>
+	<!-- Connection status -->
+	<div class="connection-status">
+		<div class="status-indicator" style="background-color: {statusColor}"></div>
+		<span class="status-text">{connectionStatus}</span>
+	</div>
 </div>
 
 <style>
 	.chart-header {
 		position: absolute;
-		top: 2px;
+		top: 0;
 		left: 0;
 		right: 0;
 		z-index: 10;
@@ -188,13 +209,15 @@
 		padding-left: 6px;
 		font-family: sans-serif;
 		color: inherit;
-		height: 12px;
+		height: 30px;
+		background-color: #000;
+		border-bottom: 1px solid #333;
 	}
 
 	.chart-header * {
-		max-height: 12px;
-		font-size: 10px;
-		line-height: 12px;
+		max-height: 20px;
+		font-size: 12px;
+		line-height: 20px;
 	}
 
 	.time-bar-canvas {
@@ -209,13 +232,19 @@
 	}
 
 	.binance-logo {
-		width: 12px;
-		height: 12px;
+		width: 16px;
+		height: 16px;
 		margin-right: 4px;
 	}
 
 	.binance-text {
 		margin-right: 8px;
+	}
+	
+	.current-pair {
+		font-weight: bold;
+		margin-right: 8px;
+		color: #fff;
 	}
 
 	.custom-select {
@@ -228,13 +257,13 @@
 		border: none;
 		color: inherit;
 		cursor: pointer;
-		font-size: 10px;
+		font-size: 12px;
 		padding: 0 5px 0 22px;
 		border-radius: 4px;
 		outline: none;
 		appearance: none;
-		height: 12px;
-		line-height: 12px;
+		height: 20px;
+		line-height: 20px;
 	}
 
 	.custom-select i.mdi {
@@ -243,7 +272,7 @@
 		top: 50%;
 		transform: translateY(-50%);
 		pointer-events: none;
-		font-size: 10px;
+		font-size: 12px;
 	}
 
 	.pair-select .pair-logo {
@@ -251,8 +280,8 @@
 		left: 6px;
 		top: 50%;
 		transform: translateY(-50%);
-		width: 10px;
-		height: 10px;
+		width: 16px;
+		height: 16px;
 		pointer-events: none;
 	}
 
@@ -260,10 +289,22 @@
 		padding-left: 22px;
 	}
 
-	.live-indicator {
-		width: 10px;
-		height: 10px;
+	.connection-status {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		margin-left: auto;
+		margin-right: 10px;
+	}
+	
+	.status-indicator {
+		width: 8px;
+		height: 8px;
 		border-radius: 50%;
-		background-color: green;
+	}
+	
+	.status-text {
+		font-size: 11px;
+		text-transform: capitalize;
 	}
 </style>

@@ -65,7 +65,10 @@ export class Chart {
 
 		const w = this.candleOptions.width;
 		const gap = this.candleOptions.gap;
-		const totalW = this.maxDataPoints * (w + gap);
+		
+		// Ensure we have enough width to cover the full canvas plus margin
+		// We multiply by at least 2 to ensure we have enough for panning
+		const totalW = Math.max(visibleWidth * 2, this.maxDataPoints * (w + gap));
 
 		this.offscreenCanvas.width = totalW * this.dpr;
 		this.offscreenCanvas.height = (this.height + 2 * this.padding) * this.dpr;
@@ -116,7 +119,7 @@ export class Chart {
 		});
 		if (bandPoints.length === 0) return;
 
-		// x‐mapper: map each band‐point’s time back to its candle index
+		// x‐mapper: map each band‐point's time back to its candle index
 		const xMapper = (time) => {
 			const idx = ordered.findIndex((e) => e.candle.time === time);
 			if (idx < 0) return 0;
@@ -170,10 +173,10 @@ export class Chart {
 		if (!this.initializedRange) {
 			// init scale around first candle
 			const open = candle.open;
-			const buffer = open * 0.01;
+			const buffer = open * 0.02; // 2% padding
 			this.scalingEngine = new ScalingEngine({
-				startTime: candle.time,
-				endTime: candle.time,
+				startTimeMs: candle.time,
+				endTimeMs: candle.time + 3600000, // Add 1 hour forward
 				minPrice: open - buffer,
 				maxPrice: open + buffer,
 				width: this.width,
@@ -246,39 +249,116 @@ export class Chart {
 			min = Math.min(min, candle.low);
 			max = Math.max(max, candle.high);
 
-			if (bands && bands.length) {
-				bands.forEach((b) => {
-					min = Math.min(min, b.vwap, b.inner_lower, b.outer_lower);
-					max = Math.max(max, b.vwap, b.inner_upper, b.outer_upper);
-				});
+			if (bands) {
+				const allBands = !Array.isArray(bands) ? [bands] : bands;
+				for (const b of allBands) {
+					if (!b) continue;
+					if (b.outer_lower) min = Math.min(min, b.outer_lower);
+					if (b.outer_upper) max = Math.max(max, b.outer_upper);
+				}
 			}
 		});
 
-		if (min === Infinity || max === -Infinity) {
-			return { min: 0, max: 1 };
-		}
 		return { min, max };
 	}
 
+	updateData(data) {
+		// reset state
+		this.size = 0;
+		this.head = 0;
+
+		// add all candles one‐by‐one
+		for (const candle of data) this.newCandle(candle);
+	}
+
 	render(ctx, x, y, panelWidth, panelHeight) {
-		if (!this.initializedRange) return;
+		// Skip if no data or no scaling engine
+		if (this.size === 0 || !this.scalingEngine) return;
 
-		ctx.imageSmoothingEnabled = false;
-		ctx.canvas.style.imageRendering = 'pixelated';
+		console.log(`DEBUG - Chart render - drawing at ${x},${y} with size ${panelWidth}x${panelHeight}`);
+		console.log(`DEBUG - Chart render - offscreen canvas size: ${this.offscreenCanvas.width}x${this.offscreenCanvas.height}`);
 
-		const sx = -this.panTimeOffset;
-		const sy = this.padding - this.panPriceOffset;
+		// Apply any offsets
+		const offsetX = this.panTimeOffset;
+		const offsetY = this.panPriceOffset;
 
+		// Draw the offscreen canvas to the main canvas
+		// Calculate the source rectangle in the offscreen buffer
+		const srcWidth = Math.min(panelWidth * this.dpr, this.offscreenCanvas.width);
+		const srcHeight = Math.min(panelHeight * this.dpr, this.offscreenCanvas.height);
+		const srcX = Math.min(offsetX * this.dpr, this.offscreenCanvas.width - srcWidth);
+		const srcY = this.padding * this.dpr;
+
+		// Draw at the specified position with the requested width and height
 		ctx.drawImage(
 			this.offscreenCanvas,
-			sx * this.dpr,
-			sy * this.dpr,
-			panelWidth * this.dpr,
-			panelHeight * this.dpr,
+			srcX,
+			srcY,
+			srcWidth,
+			srcHeight,
 			x,
 			y,
 			panelWidth,
 			panelHeight
 		);
+
+		// Display price axis
+		this.renderPriceAxis(ctx, x + panelWidth - this.rightMargin, y, this.rightMargin, panelHeight);
+		
+		// Draw a border around the chart for debugging
+		ctx.strokeStyle = '#FF0000';
+		ctx.lineWidth = 2;
+		ctx.strokeRect(x, y, panelWidth, panelHeight);
+	}
+
+	renderPriceAxis(ctx, x, y, width, height) {
+		if (!this.scalingEngine) return;
+
+		ctx.save();
+		ctx.fillStyle = '#000';
+		ctx.fillRect(x, y, width, height);
+
+		ctx.textAlign = 'right';
+		ctx.textBaseline = 'middle';
+		ctx.font = '12px monospace';
+		ctx.fillStyle = '#fff';
+
+		// Calculate appropriate price tick spacing based on the price range
+		const priceRange = this.scalingEngine.maxPrice - this.scalingEngine.minPrice;
+		const pixelsPerTick = 50; // Aim for ticks roughly every 50 pixels
+		const numTicks = Math.max(3, Math.floor(height / pixelsPerTick));
+		
+		// Draw price ticks at regular intervals
+		for (let i = 0; i <= numTicks; i++) {
+			const tickY = y + (i * (height / numTicks));
+			if (tickY >= y && tickY <= y + height) {
+				// Convert pixel Y position to price
+				const price = this.scalingEngine.yToPrice(tickY - y);
+				
+				// Format price based on its magnitude
+				let priceText;
+				if (price >= 10000) {
+					priceText = price.toFixed(0);
+				} else if (price >= 1000) {
+					priceText = price.toFixed(1);
+				} else if (price >= 100) {
+					priceText = price.toFixed(2);
+				} else {
+					priceText = price.toFixed(3);
+				}
+				
+				ctx.fillText(priceText, x + width - 5, tickY);
+
+				// Horizontal tick line
+				ctx.strokeStyle = '#333';
+				ctx.lineWidth = 1;
+				ctx.beginPath();
+				ctx.moveTo(x, tickY);
+				ctx.lineTo(x + 5, tickY);
+				ctx.stroke();
+			}
+		}
+
+		ctx.restore();
 	}
 }
