@@ -168,10 +168,10 @@
 		overlayCanvas.style.height = `${height}px`;
 
 		if (chartInstance) {
-			chartInstance.handleResize();
+			chartInstance.handleResize(width, height);
 		}
 		if (overlayInstance) {
-			overlayInstance.renderCrosshair();
+			overlayInstance.handleResize(width, height);
 		}
 	}
 

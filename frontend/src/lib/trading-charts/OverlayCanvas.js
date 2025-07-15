@@ -11,7 +11,6 @@ export class OverlayCanvas {
 		this.ctx = canvas.getContext('2d');
 		this.chartCanvasInstance = chartCanvasInstance;
 		this.dpr = window.devicePixelRatio || 1;
-		this.resizeCanvas();
 
 		// Instantiate the crosshair with an adjusted line width.
 		this.crosshair = new Crosshair({
@@ -26,6 +25,7 @@ export class OverlayCanvas {
 		// Initial mouse position (center)
 		const rect = canvas.getBoundingClientRect();
 		this.crosshair.updatePosition(rect.width / 2, rect.height / 2);
+		this.handleResize(rect.width, rect.height);
 
 		// State for panning.
 		this.isDragging = false;
@@ -98,43 +98,22 @@ export class OverlayCanvas {
 		}
 	}
 
-	resizeCanvas() {
-		// Get actual dimensions from the canvas element's style or client properties
-		this.width = this.canvas.clientWidth || this.canvas.offsetWidth;
-		this.height = this.canvas.clientHeight || this.canvas.offsetHeight;
-		
-		console.log(`DEBUG - OverlayCanvas resizeCanvas - clientWidth/Height: ${this.canvas.clientWidth}x${this.canvas.clientHeight}`);
-		console.log(`DEBUG - OverlayCanvas resizeCanvas - offsetWidth/Height: ${this.canvas.offsetWidth}x${this.canvas.offsetHeight}`);
-		console.log(`DEBUG - OverlayCanvas resizeCanvas - style width/height: ${this.canvas.style.width}x${this.canvas.style.height}`);
-		
-		// Set canvas dimensions to match physical pixels for proper rendering
-		if (this.canvas.width !== this.width * this.dpr || 
-			this.canvas.height !== this.height * this.dpr) {
-			this.canvas.width = this.width * this.dpr;
-			this.canvas.height = this.height * this.dpr;
-			this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-			this.ctx.imageSmoothingEnabled = false;
-			
-			console.log(`DEBUG - OverlayCanvas resizeCanvas - set canvas dimensions: ${this.canvas.width}x${this.canvas.height}`);
-		}
-	}
-
 	renderCrosshair() {
-		// Always check if resize needed before rendering
-		this.resizeCanvas();
-		
 		// Clear the canvas
 		this.ctx.clearRect(0, 0, this.width, this.height);
-		
+
 		// Make sure we can see the crosshair
 		this.crosshair.setVisible(true);
-		
+
 		// Render the crosshair
 		this.crosshair.render(this.ctx, this.width, this.height);
 	}
 
-	handleResize() {
-		this.resizeCanvas();
+	handleResize(width, height) {
+		this.width = width;
+		this.height = height;
+		this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+		this.ctx.imageSmoothingEnabled = false;
 		this.renderCrosshair();
 	}
 

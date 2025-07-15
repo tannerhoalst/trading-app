@@ -29,9 +29,6 @@ export class ChartCanvas {
 		this.panTimeOffset = 0;
 		this.panPriceOffset = 0;
 
-		// Set initial canvas dimensions
-		this._resizeCanvas();
-
 		// core chart objects
 		this.chart = new Chart({
 			data: (config.data || []).slice().sort((a, b) => a.time - b.time),
@@ -60,9 +57,7 @@ export class ChartCanvas {
 			candleWidth: config.premiumWidth || 1
 		});
 
-		// Initialize component dimensions
-		this.chart.updateDimensions(this.width, this.pricePanelHeight);
-		this._updateIndicatorDimensions();
+		this.handleResize(this.canvas.clientWidth, this.canvas.clientHeight);
 	}
 
 	// allow external code to trigger redraw
@@ -70,15 +65,21 @@ export class ChartCanvas {
 		this._renderAll();
 	}
 
-	handleResize() {
+	handleResize(width, height) {
+		this.width = width;
+		this.height = height;
+
+		// Apply scaling for high-DPR displays
+		this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+		this.ctx.imageSmoothingEnabled = false;
+
 		// Recalculate panel heights based on new canvas size
 		this._updatePanelHeights();
-		
-		this._resizeCanvas();
+
 		this.chart.updateDimensions(this.width, this.pricePanelHeight);
 		this._updateIndicatorDimensions();
 		this._renderAll();
-		
+
 		console.log(`ChartCanvas resized to ${this.width}x${this.height}`);
 	}
 
@@ -97,26 +98,6 @@ export class ChartCanvas {
 		this.premiumPanelHeight = Math.floor(containerHeight * this.indicatorPanelRatio);
 		
 		console.log(`Panel heights - Price: ${this.pricePanelHeight}, Indicators: ${this.indicatorPanelHeight}`);
-	}
-
-	_resizeCanvas() {
-		this.width = this.canvas.clientWidth;
-		this.height = this.canvas.clientHeight;
-		
-		console.log(`DEBUG - ChartCanvas _resizeCanvas - clientWidth/Height: ${this.width}x${this.height}`);
-		console.log(`DEBUG - ChartCanvas _resizeCanvas - offsetWidth/Height: ${this.canvas.offsetWidth}x${this.canvas.offsetHeight}`);
-		console.log(`DEBUG - ChartCanvas _resizeCanvas - style width/height: ${this.canvas.style.width}x${this.canvas.style.height}`);
-		
-		// Ensure canvas buffer size matches display size * device pixel ratio
-		if (this.canvas.width !== this.width * this.dpr || 
-			this.canvas.height !== this.height * this.dpr) {
-			this.canvas.width = this.width * this.dpr;
-			this.canvas.height = this.height * this.dpr;
-			this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-			this.ctx.imageSmoothingEnabled = false;
-			
-			console.log(`DEBUG - ChartCanvas _resizeCanvas - set canvas dimensions: ${this.canvas.width}x${this.canvas.height}`);
-		}
 	}
 
 	_updateIndicatorDimensions() {
