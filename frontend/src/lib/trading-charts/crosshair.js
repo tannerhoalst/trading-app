@@ -69,7 +69,7 @@ export class Crosshair {
 		ctx.stroke();
 		
 		// Draw position label
-		this._drawPositionLabel(ctx, crispX, crispY, canvasWidth, canvasHeight);
+		// this._drawPositionLabel(ctx, crispX, crispY, canvasWidth, canvasHeight);
 		
 		ctx.restore();
 	}
