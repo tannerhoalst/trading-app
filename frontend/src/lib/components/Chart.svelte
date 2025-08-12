@@ -3,6 +3,8 @@
 	import { ChartCanvas } from '$lib/trading-charts/ChartCanvas.js';
 	import { OverlayCanvas } from '$lib/trading-charts/OverlayCanvas.js';
 	import ChartHeader from './ChartHeader.svelte';
+	import ConnectionStatus from './ConnectionStatus.svelte';
+	import { getWebSocketUrl } from '$lib/config.js';
 
 	let chartCanvas;
 	let overlayCanvas;
@@ -31,10 +33,11 @@
 		}
 		
 		connectionStatus = 'connecting';
-		socket = new WebSocket('ws://127.0.0.1:3001/ws');
+		const wsUrl = getWebSocketUrl();
+		console.log('Connecting to:', wsUrl);
+		socket = new WebSocket(wsUrl);
 		
 		socket.onopen = () => {
-			console.log('WebSocket connected');
 			connectionStatus = 'connected';
 			reconnectAttempts = 0;
 		};
@@ -44,9 +47,6 @@
 				const payload = JSON.parse(event.data);
 				const t = payload.total_data;
 
-				if (debug) {
-					console.log('Received data:', payload);
-				}
 
 				// only process each update once
 				if (t.current_time !== lastLoggedTime) {
@@ -73,13 +73,11 @@
 		};
 		
 		socket.onclose = (e) => {
-			console.log(`WebSocket closed: ${e.code} ${e.reason}`);
 			connectionStatus = 'disconnected';
 			
 			// Try to reconnect if not a clean close
 			if (reconnectAttempts < maxReconnectAttempts) {
 				reconnectAttempts++;
-				console.log(`Attempting to reconnect (${reconnectAttempts}/${maxReconnectAttempts})...`);
 				setTimeout(initializeWebSocket, reconnectDelay);
 			}
 		};
@@ -177,9 +175,6 @@
 
 	onMount(() => {
 		// only in the browser:
-		console.log('Viewport CSS Width:', window.innerWidth);
-		console.log('Viewport CSS Height:', window.innerHeight);
-		console.log('Device Pixel Ratio:', window.devicePixelRatio);
 
 		// Force immediate resize to set initial size
 		handleResize();
@@ -217,10 +212,6 @@
 				chartInstance.render();
 				overlayInstance.renderCrosshair();
 				
-				// Debug output
-				console.log("Canvas initialized:", 
-					chartCanvas.width, "x", chartCanvas.height, 
-					"style:", chartCanvas.style.width, "x", chartCanvas.style.height);
 	
 				// 2) open websocket
 				initializeWebSocket();
@@ -241,7 +232,6 @@
 		
 		// Add window resize listener
 		window.addEventListener('resize', () => {
-			console.log("Window resized");
 			document.documentElement.style.setProperty('--app-height', `${window.innerHeight}px`);
 			handleResize();
 		});
@@ -253,7 +243,6 @@
 		const onKeyPress = (e) => {
 			if (e.key === 'd' && e.ctrlKey) {
 				debug = !debug;
-				console.log(`Debug mode: ${debug ? 'enabled' : 'disabled'}`);
 			}
 		};
 		window.addEventListener('keydown', onKeyPress);
@@ -274,13 +263,21 @@
 			chartContainer?.removeEventListener('mousemove', onMouseMove);
 			window.removeEventListener('keydown', onKeyPress);
 			
-			console.log('Chart component destroyed and cleaned up');
 		};
 	});
 </script>
 
 <div class="chart-container">
-	<ChartHeader pair="BTC/USD" connectionStatus={connectionStatus} />
+	<div class="chart-header">
+		<ChartHeader pair="BTC/USD" connectionStatus={connectionStatus} />
+		<div class="absolute top-4 right-4">
+			<ConnectionStatus 
+				status={connectionStatus} 
+				{reconnectAttempts}
+				{maxReconnectAttempts}
+			/>
+		</div>
+	</div>
 	<div class="chart-area" bind:this={chartContainer}>
 		<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
 		<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
@@ -303,6 +300,11 @@
 		width: 100%;
 		height: 100%;
 		background-color: black;
+	}
+	
+	.chart-header {
+		position: relative;
+		z-index: 10;
 	}
 
 	.chart-area {

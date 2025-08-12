@@ -1,5 +1,6 @@
 <script>
 	import { onMount, onDestroy } from 'svelte';
+	import { getWebSocketUrl } from '$lib/config.js';
 
 	let socket;
 	let lastLoggedTime = null;
@@ -8,8 +9,9 @@
 		console.log('Viewport CSS Width:', window.innerWidth);
 		console.log('Viewport CSS Height:', window.innerHeight);
 		console.log('Device Pixel Ratio:', window.devicePixelRatio);
-
-		socket = new WebSocket('ws://127.0.0.1:3001/ws');
+		const wsUrl = getWebSocketUrl();
+		console.log('Connecting to:', wsUrl);
+		socket = new WebSocket(wsUrl);
 
 		socket.onmessage = (event) => {
 			try {
@@ -32,7 +34,7 @@
 	onDestroy(() => {
 		if (socket) {
 			socket.close();
-			console.log('WebSocket manually closed on destroy');
+			console.log('WebSocket manually closed on destroy');		
 		}
 	});
 </script>

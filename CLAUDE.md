@@ -4,27 +4,66 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a high-frequency trading application with a multi-language architecture:
+A real-time cryptocurrency trading data platform that collects, stores, and visualizes Bitcoin trading data from Binance. Built for 24/7 operation on a Raspberry Pi with a web-based frontend for monitoring.
 
-- **Frontend**: SvelteKit application with custom trading chart components and real-time data visualization
-- **Backend**: Rust-based WebSocket server handling Binance data streams and client connections
-- **Python Backend**: Auxiliary Python services for candlestick calculations and trade filtering
+### Key Components
+
+- **Frontend**: SvelteKit application with custom Canvas-based charting for real-time visualization
+- **Backend**: High-performance Rust server with WebSocket streams and REST API
+- **Storage**: Persistent JSONL file storage with automatic data recovery
+- **Deployment**: Optimized for Raspberry Pi with nginx reverse proxy and Tailscale remote access
 
 ## Architecture
 
 ### Data Flow
-The system follows a real-time data pipeline:
-1. Rust backend connects to Binance WebSocket streams
-2. Data is processed and stored in shared memory buffers
-3. Frontend clients connect via WebSocket to receive live updates
-4. Custom chart components render trading data with technical indicators
+```
+Binance WebSocket → Rust Backend → Storage (JSONL)
+                            ↓
+                    WebSocket Server
+                            ↓
+                    Frontend (Chart.svelte)
+```
 
-### Core Components
-- `backend/src/websocket/binance.rs`: Binance API integration and data streaming
-- `backend/src/websocket/outbound.rs`: Client WebSocket server and data broadcasting
-- `backend/src/math/`: Mathematical calculations for trading indicators
-- `frontend/src/lib/trading-charts/`: Custom chart rendering engine with Canvas-based components
-- `frontend/src/lib/components/Chart.svelte`: Main chart component orchestrating data display
+1. Backend connects to Binance spot & futures WebSocket streams
+2. Processes trades with technical indicators (volume delta, deviation bands, tape speed)
+3. Stores all trades to disk (JSONL format, organized by date/hour)
+4. Broadcasts processed data to connected frontend clients
+5. On restart, automatically loads and replays today's stored data
+
+### Project Structure
+```
+trading-app/
+├── backend/
+│   ├── src/
+│   │   ├── main.rs                 # Entry point, service initialization
+│   │   ├── websocket/
+│   │   │   ├── binance.rs         # Binance WebSocket client, data collection
+│   │   │   └── outbound.rs        # WebSocket server for frontend
+│   │   ├── math/
+│   │   │   ├── rolling_week.rs    # 7-day rolling window calculations
+│   │   │   ├── trades.rs          # Candlestick builder, trade processing
+│   │   │   └── types.rs           # Data structures (TotalData, Candle, etc.)
+│   │   ├── storage/
+│   │   │   └── mod.rs             # Disk persistence, data recovery
+│   │   └── router.rs              # REST API endpoints
+│   └── README.md                   # Backend documentation
+├── frontend/
+│   ├── src/
+│   │   ├── lib/
+│   │   │   ├── trading-charts/    # Custom Canvas-based charting engine
+│   │   │   ├── components/
+│   │   │   │   ├── Chart.svelte   # Main chart component
+│   │   │   │   └── ConnectionStatus.svelte # Connection indicator
+│   │   │   └── config.js          # WebSocket configuration
+│   │   └── routes/                # SvelteKit pages
+│   └── package.json
+├── scripts/
+│   ├── pi_complete_setup.sh       # One-command Pi setup
+│   ├── sync_from_pi.py           # Sync data from Pi to local
+│   └── fetch_historical.py        # Backfill historical data
+├── PI_SETUP.md                    # Raspberry Pi setup guide
+└── CLAUDE.md                      # This file
+```
 
 ## Development Commands
 
@@ -46,37 +85,70 @@ cargo build         # Build project
 cargo build --release  # Production build
 ```
 
-### Python Backend
+### Data Management
 ```bash
-cd python_backend
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
-python calculate_candlestick.py
-python filter_trades.py
+# Sync data from Pi to local machine
+python scripts/sync_from_pi.py --pi raspberrypi.local --today
+
+# Continuous sync every 60 seconds
+python scripts/sync_from_pi.py --pi raspberrypi.local --continuous 60
+
+# Backfill historical data from Binance
+python scripts/fetch_historical.py --hours 48
+```
+
+### Raspberry Pi Deployment
+```bash
+# One-command setup on Pi
+./scripts/pi_complete_setup.sh
+
+# Check collector status
+ssh pi@raspberrypi.local ~/check_collector.sh
+
+# Update deployment
+ssh pi@raspberrypi.local ~/update_trading_app.sh
 ```
 
 ## Key Technical Details
 
 ### WebSocket Communication
-- Backend runs on WebSocket server pushing real-time data to frontend
-- Shared memory buffer (`DATA`) stores trading data across threads
-- Broadcast channels distribute updates to multiple connected clients
+- **Binance → Backend**: Two persistent WebSocket connections (spot & futures)
+- **Backend → Frontend**: WebSocket server on port 3001 (`/ws` endpoint)
+- **Data Format**: JSON messages with `TotalData` structure containing all indicators
+- **Reconnection**: Automatic with exponential backoff
+
+### Data Storage
+- **Format**: JSONL (newline-delimited JSON)
+- **Organization**: `trade_data/YYYY-MM-DD/trades_HH.jsonl`
+- **Size**: ~170MB/day for BTC/USDT
+- **Recovery**: On startup, loads and replays today's data
+- **Persistence**: Flushes every 100 trades or 30 seconds
 
 ### Chart Rendering
-- Custom Canvas-based rendering engine in `frontend/src/lib/trading-charts/`
-- Modular indicator system (DeviationBands, Premium, TapeSpeed, etc.)
-- Real-time crosshair and overlay functionality
-- Scaling engine handles zoom and pan operations
+- **Engine**: Custom Canvas-based implementation (no external charting libraries)
+- **Components**: ChartCanvas (main), OverlayCanvas (crosshair), ScalingEngine (zoom/pan)
+- **Indicators**: Volume delta, deviation bands, premium index, tape speed
+- **Performance**: 60 FPS rendering with requestAnimationFrame
 
-### Data Processing
-- Mathematical utilities in `backend/src/math/` handle rolling calculations
-- Python scripts provide additional data processing capabilities
-- Trade filtering and candlestick generation handled separately
+### REST API Endpoints
+- `GET /api/status` - Service health and statistics
+- `GET /api/trades/today` - Today's collected trades
+- `GET /api/trades/date/:date` - Specific date (YYYY-MM-DD)
+- `GET /api/trades/range?start=X&end=Y` - Date range query
 
 ## Technology Stack
 
-- **Frontend**: Svelte 5, SvelteKit, TailwindCSS, Vite
-- **Backend**: Rust with Tokio, Axum, WebSocket (tokio-tungstenite)
-- **Python**: NumPy, Pandas, Matplotlib, OpenCV
-- **Styling**: TailwindCSS with custom UI components using bits-ui
+- **Frontend**: Svelte 5, SvelteKit, Vite, TailwindCSS
+- **Backend**: Rust 1.70+, Tokio (async runtime), Axum (web framework), tokio-tungstenite (WebSocket)
+- **Storage**: File-based JSONL with automatic rotation
+- **Deployment**: nginx (reverse proxy), systemd (service management), Tailscale (secure remote access)
+- **Hardware**: Optimized for Raspberry Pi 4/5 (2GB+ RAM)
+
+## Performance Characteristics
+
+- **Memory Usage**: ~100-200MB on Raspberry Pi
+- **CPU Usage**: <5% on Pi 4 during normal operation
+- **Network**: ~1-2MB/s bandwidth for BTC/USDT streams
+- **Storage**: ~170MB/day, ~5GB/month of trade data
+- **Latency**: <10ms from Binance to storage
+- **Reliability**: Auto-restart on failure, data recovery on startup

@@ -53,10 +53,15 @@ pub async fn run_ws_server(state: AppState) {
         }
     });
 
-    let app = Router::new().route("/ws", get(handle_ws)).with_state(state);
+    let app = Router::new()
+        .route("/ws", get(handle_ws))
+        .merge(crate::router::create_api_router())
+        .with_state(state);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], 3001));
+    // Listen on all interfaces for network access
+    let addr = SocketAddr::from(([0, 0, 0, 0], 3001));
     info!("WebSocket server running at ws://{addr}/ws");
+    info!("REST API available at http://{addr}/api/");
 
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app.into_make_service())

@@ -54,9 +54,6 @@ export class OverlayCanvas {
 		const mouseX = e.clientX - rect.left;
 		const mouseY = e.clientY - rect.top;
 		
-		console.log(`DEBUG - OverlayCanvas _handleMouseMove - mouse position: ${mouseX}, ${mouseY}`);
-		console.log(`DEBUG - OverlayCanvas _handleMouseMove - canvas rect: ${rect.left}, ${rect.top}, ${rect.width}, ${rect.height}`);
-		console.log(`DEBUG - OverlayCanvas _handleMouseMove - client position: ${e.clientX}, ${e.clientY}`);
 		
 		if (this.isDragging) {
 			// Drag/pan logic

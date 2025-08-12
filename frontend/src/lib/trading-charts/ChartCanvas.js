@@ -2,7 +2,7 @@ import { Chart } from './Chart.js';
 import { TapeSpeed } from './TapeSpeed.js';
 import { PerpImbalance } from './PerpImbalance.js';
 import { Premium } from './Premium.js';
-import { PRICE_PANEL_RATIO, INDICATOR_PANEL_RATIO, calculatePanelHeights } from './PixelMapper.js';
+import { PRICE_PANEL_RATIO, INDICATOR_PANEL_RATIO } from './PixelMapper.js';
 
 export class ChartCanvas {
 	/**
@@ -80,13 +80,11 @@ export class ChartCanvas {
 		this._updateIndicatorDimensions();
 		this._renderAll();
 
-		console.log(`ChartCanvas resized to ${this.width}x${this.height}`);
 	}
 
 	_updatePanelHeights() {
 		// Get the current height of the canvas element
 		const containerHeight = this.canvas.clientHeight || this.canvas.height;
-		console.log(`ChartCanvas container height: ${containerHeight}`);
 		
 		// Calculate panel heights based on container size
 		// No need to subtract header height here since the container already accounts for it
@@ -97,7 +95,6 @@ export class ChartCanvas {
 		this.imbalancePanelHeight = Math.floor(containerHeight * this.indicatorPanelRatio);
 		this.premiumPanelHeight = Math.floor(containerHeight * this.indicatorPanelRatio);
 		
-		console.log(`Panel heights - Price: ${this.pricePanelHeight}, Indicators: ${this.indicatorPanelHeight}`);
 	}
 
 	_updateIndicatorDimensions() {

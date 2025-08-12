@@ -14,7 +14,6 @@ export class Line {
       lineWidth: options.lineWidth || 1,
       dashPattern: options.dashPattern || [],
     };
-    console.log("Line options:", this.options);
   }
 
   /**

@@ -10,6 +10,7 @@ use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 // === MATH MODULES ===
 use crate::math::rolling_week::RollingWeeklyData;
 use crate::math::trades::{CandlestickBuilder, TradeType};
+use crate::storage::{DataStorage, StoredTrade};
 
 // === Types ===
 #[derive(Debug, Deserialize)]
@@ -78,8 +79,33 @@ pub static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
 pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
     Lazy::new(|| Arc::new(Mutex::new(RollingWeeklyData::new())));
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
+pub static STORAGE: Lazy<Mutex<DataStorage>> = 
+    Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
 
 pub async fn start_binance_stream() {
+    // Load today's data on startup
+    {
+        let storage = STORAGE.lock().await;
+        if let Ok(trades) = storage.load_today_data() {
+            if !trades.is_empty() {
+                println!("🔄 Replaying {} trades from today's stored data", trades.len());
+                drop(storage); // Release lock before processing
+                
+                for trade in trades {
+                    // Feed historical trades into the builder
+                    let mut builder = BUILDER.lock().await;
+                    builder.process_trade(
+                        trade.price,
+                        trade.quantity,
+                        !trade.is_buyer_maker,  // is_buy is opposite of is_buyer_maker
+                        trade.timestamp,
+                        TradeType::Spot
+                    );
+                }
+            }
+        }
+    }
+    
     let spot = start_spot_trade_stream();
     let futures = start_futures_trade_and_oi_stream();
     join!(spot, futures);
@@ -129,6 +155,20 @@ async fn start_spot_trade_stream() {
                 match serde_json::from_str::<SpotTrade>(&text) {
                     Ok(raw_trade) => {
                         let trade: Trade = raw_trade.into();
+
+                        // Store trade to disk
+                        {
+                            let mut storage = STORAGE.lock().await;
+                            let stored_trade = StoredTrade::new(
+                                trade.price,
+                                trade.quantity,
+                                trade.is_buyer_maker,
+                                trade.timestamp,
+                            );
+                            if let Err(e) = storage.add_trade(stored_trade) {
+                                eprintln!("Failed to store trade: {}", e);
+                            }
+                        }
 
                         {
                             // Update latest spot price.
