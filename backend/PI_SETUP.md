@@ -61,6 +61,7 @@ SWAP: 2GB - Emergency swap
 ```bash
 # From your Mac/PC, SSH into the Pi
 ssh pi@crypto-pi.local
+sudo shutdown -h now
 
 # Update system
 sudo apt update && sudo apt upgrade -y
@@ -102,6 +103,9 @@ sudo chown -R pi:pi /mnt/ssd
 
 # Optimize for SSD
 sudo tune2fs -o journal_data_writeback /dev/sda1
+
+# Reload systemd
+sudo systemctl daemon-reload
 ```
 
 ### 5. Performance Optimizations
@@ -123,30 +127,78 @@ sudo apt install -y cpufrequtils
 echo 'GOVERNOR="performance"' | sudo tee /etc/default/cpufrequtils
 ```
 
-### 6. Run Automated Setup Script
+### 6. Install Rust and Clone Repository
 
-The easiest way to complete the setup is to use our automated script:
+**Manual installation (recommended):**
 
 ```bash
-# Download and run the setup script
-cd /home/pi
-wget https://raw.githubusercontent.com/YOUR_USERNAME/trading-app/main/scripts/pi_setup.sh
-chmod +x pi_setup.sh
-./pi_setup.sh
+# Install Rust
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Press 1 for default installation
+
+# Load Rust environment
+source $HOME/.cargo/env
+
+# Verify installation
+rustc --version
+cargo --version
+
+# Clone repository to SSD
+cd /mnt/ssd
+git clone https://github.com/YOUR_USERNAME/trading-app.git
+
+# Create data directory on SSD
+mkdir -p /mnt/ssd/trading-app/backend/trade_data
+
+# Build the backend (this will take 10-15 minutes)
+cd /mnt/ssd/trading-app/backend
+cargo build --release
+
+# Test that it runs
+./target/release/backend
+# Press Ctrl+C to stop after confirming it connects to Binance
 ```
 
-This script will:
-- Install all dependencies (Rust, Node.js, nginx)
-- Configure the SSD and optimize performance
-- Clone and build your trading app
-- Setup systemd service for auto-restart
-- Install monitoring scripts
+The application will store all trade data in `/mnt/ssd/trading-app/backend/trade_data/` automatically.
 
-**Manual Setup Alternative:**
+### 7. Setup Auto-Start Service
 
-If you prefer to set up manually or the script fails, follow the steps in `scripts/pi_setup.sh`.
+Create a systemd service to run the collector automatically:
 
-### 7. Monitoring Scripts
+```bash
+# Create service file
+sudo tee /etc/systemd/system/trading-collector.service << EOF
+[Unit]
+Description=Trading Data Collector
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/mnt/ssd/trading-app/backend
+ExecStart=/mnt/ssd/trading-app/backend/target/release/backend
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Enable and start the service
+sudo systemctl daemon-reload
+sudo systemctl enable trading-collector
+sudo systemctl start trading-collector
+
+# Check status
+sudo systemctl status trading-collector
+
+# View logs
+sudo journalctl -u trading-collector -f
+```
+
+### 8. Monitoring Scripts
 
 After setup, you'll have these scripts available:
 
