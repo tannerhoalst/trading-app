@@ -145,7 +145,9 @@ cargo --version
 
 # Clone repository to SSD
 cd /mnt/ssd
-git clone https://github.com/YOUR_USERNAME/trading-app.git
+ssh-keygen -t ed25519 -C "tanner.hoalst@gmail.com"
+cat ~/.ssh/id_ed25519.pub
+git clone git@github.com:tannerhoalst/trading-app.git
 
 # Create data directory on SSD
 mkdir -p /mnt/ssd/trading-app/backend/trade_data
@@ -153,77 +155,38 @@ mkdir -p /mnt/ssd/trading-app/backend/trade_data
 # Build the backend (this will take 10-15 minutes)
 cd /mnt/ssd/trading-app/backend
 cargo build --release
-
-# Test that it runs
-./target/release/backend
-# Press Ctrl+C to stop after confirming it connects to Binance
 ```
 
 The application will store all trade data in `/mnt/ssd/trading-app/backend/trade_data/` automatically.
 
-### 7. Setup Auto-Start Service
+### 7. Setup NordVPN (Required for Binance Access)
 
-Create a systemd service to run the collector automatically:
-
-```bash
-# Create service file
-sudo tee /etc/systemd/system/trading-collector.service << EOF
-[Unit]
-Description=Trading Data Collector
-After=network.target
-
-[Service]
-Type=simple
-User=pi
-WorkingDirectory=/mnt/ssd/trading-app/backend
-ExecStart=/mnt/ssd/trading-app/backend/target/release/backend
-Restart=always
-RestartSec=10
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Enable and start the service
-sudo systemctl daemon-reload
-sudo systemctl enable trading-collector
-sudo systemctl start trading-collector
-
-# Check status
-sudo systemctl status trading-collector
-
-# View logs
-sudo journalctl -u trading-collector -f
-```
-
-### 8. Monitoring Scripts
-
-After setup, you'll have these scripts available:
-
-```bash
-# Check collector status and stats
-~/check_collector.sh
-
-# Update code from git and rebuild
-~/update_collector.sh
-```
-
-These scripts are copied from:
-- `scripts/pi_monitor.sh` → `~/check_collector.sh`
-- `scripts/pi_update.sh` → `~/update_collector.sh`
-
-### 8. Optional: NordVPN Split Tunnel Setup
-
-This setup routes ONLY Binance traffic through VPN, keeping SSH and local access direct:
+Binance requires VPN access from certain regions. This setup routes ONLY Binance traffic through VPN, keeping SSH and local access direct:
 
 ```bash
 # Install NordVPN
 sh <(curl -sSf https://downloads.nordcdn.com/apps/linux/install.sh)
 
-# Login to NordVPN (follow the URL to authenticate)
-nordvpn login
+# Set up NordVPN permissions
+sudo groupadd nordvpn
+sudo usermod -aG nordvpn $USER
+
+# Apply group changes without rebooting
+newgrp nordvpn
+
+# Login to NordVPN using token authentication (more reliable for SSH sessions)
+# Option 1: Token-based login (RECOMMENDED for SSH)
+# 1. On your computer, go to: https://my.nordaccount.com/dashboard/nordvpn/
+# 2. Log in with your NordVPN credentials
+# 3. Find "Services" → "NordVPN" → "Manual Setup" section
+# 4. Under "Service credentials (manual setup)", click "Generate new token"
+# 5. Copy the access token that appears
+# 6. Back on the Pi, login with the token:
+nordvpn login --token "e9f2ab9766b7bb9b85a48ae3a73526f583fad692de96a9ed7d9bff6ee071f04d"
+
+# Verify login was successful
+nordvpn account
+# Should show your email and account details
 
 # Configure NordVPN for split tunneling
 nordvpn set technology nordlynx  # WireGuard - faster than OpenVPN
@@ -238,7 +201,7 @@ nordvpn whitelist add subnet 172.16.0.0/12   # Docker/local services
 nordvpn whitelist add port 22                # SSH access
 
 # Connect to optimal server
-nordvpn connect United_States  # Or specific city: nordvpn connect us5741
+nordvpn connect Mexico  # Or specific city: nordvpn connect mx51
 
 # Create routing rules for Binance domains only
 cat << 'EOF' > ~/setup_binance_vpn.sh
@@ -275,7 +238,7 @@ sudo netfilter-persistent save
 (crontab -l 2>/dev/null; echo "@reboot sleep 30 && /home/pi/setup_binance_vpn.sh") | crontab -
 ```
 
-#### Verify Split Tunnel is Working
+#### Verify VPN is Working
 
 ```bash
 # Your public IP (should show your regular ISP, NOT VPN)
@@ -288,12 +251,10 @@ curl -s https://api.binance.com/api/v3/ping && echo " ✅ Binance connected"
 # Check VPN status
 nordvpn status
 
-# Verify SSH still works (disconnect and reconnect)
-exit
-ssh pi@crypto-pi.local  # Should work even if VPN drops
-
-# Monitor trade collector
-sudo systemctl status trade-collector
+# Test that the backend can connect to Binance
+cd /mnt/ssd/trading-app/backend
+./target/release/backend
+# Press Ctrl+C to stop after confirming it connects to Binance
 ```
 
 #### Important Notes
@@ -304,7 +265,60 @@ sudo systemctl status trade-collector
 - **Only Binance traffic** - Everything else uses your regular internet
 - **Performance** - NordLynx (WireGuard) is faster than OpenVPN
 
-### 9. Optional: Setup Tailscale for Remote Access
+### 8. Setup Auto-Start Service
+
+Create a systemd service to run the collector automatically:
+
+```bash
+# Create service file
+sudo tee /etc/systemd/system/trading-collector.service << EOF
+[Unit]
+Description=Trading Data Collector
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/mnt/ssd/trading-app/backend
+ExecStart=/mnt/ssd/trading-app/backend/target/release/backend
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Enable and start the service
+sudo systemctl daemon-reload
+sudo systemctl enable trading-collector
+sudo systemctl start trading-collector
+
+# Check status
+sudo systemctl status trading-collector
+
+# View logs
+sudo journalctl -u trading-collector -f
+```
+
+### 9. Monitoring Scripts
+
+After setup, you'll have these scripts available:
+
+```bash
+# Check collector status and stats
+~/check_collector.sh
+
+# Update code from git and rebuild
+~/update_collector.sh
+```
+
+These scripts are copied from:
+- `scripts/pi_monitor.sh` → `~/check_collector.sh`
+- `scripts/pi_update.sh` → `~/update_collector.sh`
+
+### 10. Optional: Setup Tailscale for Remote Access
 
 ```bash
 # Install Tailscale (for secure remote SSH, not for trading)
