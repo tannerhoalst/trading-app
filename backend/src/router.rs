@@ -36,7 +36,7 @@ where
     Router::new()
         .route("/api/status", get(get_status))
         .route("/api/trades/today", get(get_today_trades))
-        .route("/api/trades/date/:date", get(get_trades_by_date))
+        .route("/api/trades/date/{date}", get(get_trades_by_date))
         .route("/api/trades/range", get(get_trades_range))
         .route("/api/trades/export", get(export_trades))
 }
