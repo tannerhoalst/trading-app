@@ -3,7 +3,6 @@
 	import { ChartCanvas } from '$lib/trading-charts/ChartCanvas.js';
 	import { OverlayCanvas } from '$lib/trading-charts/OverlayCanvas.js';
 	import ChartHeader from './ChartHeader.svelte';
-	import ConnectionStatus from './ConnectionStatus.svelte';
 	import { getWebSocketUrl } from '$lib/config.js';
 
 	let chartCanvas;
@@ -191,8 +190,8 @@
 						gap: 0,
 						upColor: '#4bffb5', // Green
 						downColor: '#ff4976', // Red
-						wickUpColor: '#4bffb5',
-						wickDownColor: '#ff4976',
+						wickUpColor: '#808080',
+						wickDownColor: '#808080',
 						borderUpColor: '#4bffb5',
 						borderDownColor: '#ff4976'
 					},
@@ -269,14 +268,11 @@
 
 <div class="chart-container">
 	<div class="chart-header">
-		<ChartHeader pair="BTC/USD" connectionStatus={connectionStatus} />
-		<div class="absolute top-4 right-4">
-			<ConnectionStatus 
-				status={connectionStatus} 
-				{reconnectAttempts}
-				{maxReconnectAttempts}
-			/>
-		</div>
+		<ChartHeader 
+			connectionStatus={connectionStatus} 
+			{reconnectAttempts}
+			{maxReconnectAttempts}
+		/>
 	</div>
 	<div class="chart-area" bind:this={chartContainer}>
 		<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
@@ -303,7 +299,10 @@
 	}
 	
 	.chart-header {
-		position: relative;
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
 		z-index: 10;
 	}
 

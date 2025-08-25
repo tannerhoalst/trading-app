@@ -2,10 +2,13 @@
 // Can be overridden via environment variables or localStorage
 
 export function getWebSocketUrl() {
-    // Check localStorage first (for runtime switching)
-    const savedUrl = localStorage.getItem('ws_url');
-    if (savedUrl) {
-        return savedUrl;
+    // Check if we're in a browser environment
+    if (typeof window !== 'undefined') {
+        // Check localStorage first (for runtime switching)
+        const savedUrl = localStorage.getItem('ws_url');
+        if (savedUrl) {
+            return savedUrl;
+        }
     }
     
     // Check if we're in development or production
@@ -27,8 +30,8 @@ export function getWebSocketUrl() {
         return `${protocol}//${host}:3001/ws`;
     }
     
-    // Default fallback
-    return 'ws://127.0.0.1:3001/ws';
+    // Default fallback (for SSR)
+    return 'ws://crypto-pi.local:3001/ws';
 }
 
 export function getApiUrl() {

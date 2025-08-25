@@ -8,13 +8,6 @@ Based on your specific hardware setup:
 - **GeeekPi X862 V2.0 M.2 Adapter** - Connects SSD via USB 3.1
 - **15W USB-C Power Supply**
 
-## Storage Architecture
-
-### Why This Setup?
-- **MicroSD**: Boot OS only (minimal writes, maximum longevity)
-- **M.2 SSD**: All data and applications (530MB/s speed vs 120MB/s on SD)
-- **No BerryBoot**: Unnecessary complexity for a dedicated crypto server
-
 ### Storage Layout
 
 **MicroSD (32GB) - OS Only:**

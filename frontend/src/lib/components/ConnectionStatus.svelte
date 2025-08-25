@@ -1,5 +1,5 @@
 <script>
-	import { getWebSocketUrl, setDataSource } from '$lib/config.js';
+	import { getWebSocketUrl } from '$lib/config.js';
 	
 	export let status = 'disconnected';
 	export let reconnectAttempts = 0;
@@ -21,16 +21,11 @@
 	
 	let showMenu = false;
 	$: currentSource = getWebSocketUrl();
-	
-	function handleSourceChange(source) {
-		setDataSource(source);
-		showMenu = false;
-	}
 </script>
 
 <div class="relative">
 	<button
-		class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 transition-colors"
+		class="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-gray-800 hover:bg-gray-700 transition-colors text-xs"
 		on:click={() => showMenu = !showMenu}
 	>
 		<div class="relative">
@@ -39,43 +34,21 @@
 				<div class="absolute inset-0 w-2 h-2 rounded-full {statusColor} animate-ping"></div>
 			{/if}
 		</div>
-		<span class="text-sm text-gray-300">{statusText}</span>
-		<svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+		<span class="text-xs text-gray-300">{statusText}</span>
+		<svg class="w-3 h-3 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
 		</svg>
 	</button>
 	
 	{#if showMenu}
-		<div class="absolute top-full left-0 mt-2 w-64 bg-gray-800 rounded-lg shadow-lg z-50 border border-gray-700">
-			<div class="p-3 border-b border-gray-700">
+		<div class="absolute top-full right-0 mt-2 w-64 bg-gray-800 rounded-lg shadow-lg z-50 border border-gray-700">
+			<div class="p-3">
+				<div class="flex items-center gap-2 mb-3">
+					<img src="/binance-logo.png" alt="Binance" class="w-5 h-5" />
+					<span class="text-sm text-gray-200 font-medium">Binance</span>
+				</div>
 				<p class="text-xs text-gray-400 mb-1">Current Source:</p>
 				<p class="text-sm text-gray-200 font-mono truncate">{currentSource}</p>
-			</div>
-			
-			<div class="p-2">
-				<button
-					class="w-full text-left px-3 py-2 rounded hover:bg-gray-700 text-sm text-gray-300"
-					on:click={() => handleSourceChange('local')}
-				>
-					<span class="block font-medium">Local Backend</span>
-					<span class="text-xs text-gray-500">ws://127.0.0.1:3001/ws</span>
-				</button>
-				
-				<button
-					class="w-full text-left px-3 py-2 rounded hover:bg-gray-700 text-sm text-gray-300"
-					on:click={() => handleSourceChange('pi')}
-				>
-					<span class="block font-medium">Raspberry Pi</span>
-					<span class="text-xs text-gray-500">Connect to Pi on network</span>
-				</button>
-				
-				<button
-					class="w-full text-left px-3 py-2 rounded hover:bg-gray-700 text-sm text-gray-300"
-					on:click={() => handleSourceChange('custom')}
-				>
-					<span class="block font-medium">Custom URL</span>
-					<span class="text-xs text-gray-500">Enter custom WebSocket URL</span>
-				</button>
 			</div>
 		</div>
 	{/if}

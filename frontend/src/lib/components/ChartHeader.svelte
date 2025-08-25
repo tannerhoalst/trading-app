@@ -1,17 +1,18 @@
 <script>
 	import { onMount } from 'svelte';
+	import HeaderButton from './HeaderButton.svelte';
+	import ConnectionStatus from './ConnectionStatus.svelte';
 
-	export let pair = "BTC/USD";
 	export let connectionStatus = 'disconnected';
-
-	const binanceLogoPath = '/binance-logo.png';
+	export let reconnectAttempts = 0;
+	export let maxReconnectAttempts = 5;
 
 	let selectedTimeframe = '1m';
 	const timeframes = ['15s', '1m', '5m', '15m', '30m', '1h'];
 
-	// Extract the base currency from the pair (e.g., "BTC" from "BTC/USD")
-	$: baseCurrency = pair.split('/')[0];
-	$: selectedPair = baseCurrency || 'BTC';
+	let selectedPair = 'BTC';
+	let showPairMenu = false;
+	let showTimeframeMenu = false;
 	
 	const availablePairs = [
 		'BTC',
@@ -132,66 +133,60 @@
 		return () => clearInterval(interval);
 	});
 
-	function handleTimeframeChange(e) {
-		selectedTimeframe = e.target.value;
+	function handleTimeframeChange(tf) {
+		selectedTimeframe = tf;
+		showTimeframeMenu = false;
 	}
 
-	function handlePairChange(e) {
-		selectedPair = e.target.value;
+	function handlePairChange(pair) {
+		selectedPair = pair;
+		showPairMenu = false;
 	}
-	
-	// Get connection status color
-	$: statusColor = 
-	  connectionStatus === 'connected' ? '#00c853' :
-	  connectionStatus === 'connecting' ? '#ff9800' :
-	  connectionStatus === 'disconnected' ? '#9e9e9e' : 
-	  '#f44336'; // error state
 </script>
 
 <!-- Unified horizontal header row -->
 <div class="chart-header">
-	<!-- Binance logo + name -->
-	<div class="binance-brand">
-		<img src={binanceLogoPath} alt="Binance" class="binance-logo" />
-		<span class="binance-text">Binance</span>
-	</div>
-
-	<!-- Current pair display -->
-	<div class="current-pair">
-		{pair}
-	</div>
-
 	<!-- Pair selector -->
-	<div class="pair-dropdown">
-		<div class="custom-select pair-select">
-			<img src={pairLogos[selectedPair]} alt="{selectedPair} logo" class="pair-logo" />
-			<select bind:value={selectedPair} on:change={handlePairChange}>
-				{#each availablePairs as p}
-					<option value={p}>{p}USDT</option>
-				{/each}
-			</select>
+	<HeaderButton bind:showMenu={showPairMenu} alignMenu="left">
+		<div slot="content" class="button-content">
+			<img src={pairLogos[selectedPair]} alt="{selectedPair}" class="coin-logo" />
+			<span>{selectedPair}USDT</span>
 		</div>
-	</div>
+		<div slot="menu" class="menu-content">
+			{#each availablePairs as pair}
+				<button class="menu-item" on:click={() => handlePairChange(pair)}>
+					<img src={pairLogos[pair]} alt="{pair}" class="coin-logo" />
+					<span>{pair}USDT</span>
+				</button>
+			{/each}
+		</div>
+	</HeaderButton>
 
 	<!-- Timeframe selector -->
-	<div class="timeframe-dropdown">
-		<div class="custom-select">
-			<i class="mdi mdi-finance"></i>
-			<select bind:value={selectedTimeframe} on:change={handleTimeframeChange}>
-				{#each timeframes as tf}
-					<option value={tf}>{tf}</option>
-				{/each}
-			</select>
+	<HeaderButton bind:showMenu={showTimeframeMenu} alignMenu="left">
+		<div slot="content" class="button-content">
+			<i class="mdi mdi-finance timeframe-icon"></i>
+			<span>{selectedTimeframe}</span>
 		</div>
-	</div>
+		<div slot="menu" class="menu-content">
+			{#each timeframes as tf}
+				<button class="menu-item" on:click={() => handleTimeframeChange(tf)}>
+					{tf}
+				</button>
+			{/each}
+		</div>
+	</HeaderButton>
 
 	<!-- Time-of-day canvas bar -->
 	<canvas bind:this={timeBarCanvas} class="time-bar-canvas"></canvas>
-
-	<!-- Connection status -->
-	<div class="connection-status">
-		<div class="status-indicator" style="background-color: {statusColor}"></div>
-		<span class="status-text">{connectionStatus}</span>
+	
+	<!-- Connection status button -->
+	<div class="connection-button">
+		<ConnectionStatus 
+			status={connectionStatus} 
+			{reconnectAttempts}
+			{maxReconnectAttempts}
+		/>
 	</div>
 </div>
 
@@ -207,10 +202,13 @@
 		align-items: center;
 		gap: 10px;
 		padding-left: 6px;
+		padding-top: 1px;
+		padding-bottom: 1px;
 		font-family: sans-serif;
 		color: #fff;
 		height: 30px;
 		background-color: #000;
+		transform: translateY(-20px);
 	}
 
 	.chart-header * {
@@ -224,86 +222,53 @@
 		width: 960px;
 		height: 12px;
 	}
-
-	.binance-brand {
+	
+	.button-content {
 		display: flex;
 		align-items: center;
-	}
-
-	.binance-logo {
-		width: 16px;
-		height: 16px;
-		margin-right: 4px;
-	}
-
-	.binance-text {
-		margin-right: 8px;
+		gap: 0.25rem;
 	}
 	
-	.current-pair {
-		font-weight: bold;
-		margin-right: 8px;
-		color: #fff;
+	.coin-logo {
+		width: 14px;
+		height: 14px;
 	}
-
-	.custom-select {
-		position: relative;
-		display: inline-block;
+	
+	.timeframe-icon {
+		font-size: 14px;
+		color: rgb(209, 213, 219);
 	}
-
-	.custom-select select {
-		background: none;
-		border: none;
-		color: inherit;
-		cursor: pointer;
-		font-size: 12px;
-		padding: 0 5px 0 22px;
-		border-radius: 4px;
-		outline: none;
-		appearance: none;
-		height: 20px;
-		line-height: 20px;
+	
+	
+	.menu-content {
+		max-height: 300px;
+		overflow-y: auto;
+		padding: 4px;
 	}
-
-	.custom-select i.mdi {
-		position: absolute;
-		left: 6px;
-		top: 50%;
-		transform: translateY(-50%);
-		pointer-events: none;
-		font-size: 12px;
-	}
-
-	.pair-select .pair-logo {
-		position: absolute;
-		left: 6px;
-		top: 50%;
-		transform: translateY(-50%);
-		width: 16px;
-		height: 16px;
-		pointer-events: none;
-	}
-
-	.pair-select select {
-		padding-left: 22px;
-	}
-
-	.connection-status {
+	
+	.menu-item {
 		display: flex;
 		align-items: center;
-		gap: 4px;
+		gap: 8px;
+		width: 100%;
+		padding: 6px 8px;
+		background: transparent;
+		border: none;
+		color: rgb(209, 213, 219);
+		font-size: 12px;
+		text-align: left;
+		cursor: pointer;
+		border-radius: 4px;
+		transition: background-color 0.15s;
+		white-space: nowrap;
+	}
+	
+	.menu-item:hover {
+		background-color: rgba(255, 255, 255, 0.1);
+	}
+	
+	.connection-button {
 		margin-left: auto;
 		margin-right: 10px;
-	}
-	
-	.status-indicator {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-	}
-	
-	.status-text {
-		font-size: 11px;
-		text-transform: capitalize;
 	}
 </style>
