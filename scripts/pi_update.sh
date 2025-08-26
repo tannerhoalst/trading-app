@@ -128,19 +128,65 @@ fi
 
 # Restart service if backend was rebuilt
 if [ "$REBUILD_BACKEND" = true ]; then
-    echo -e "${YELLOW}Restarting trade collector service...${NC}"
-    sudo systemctl restart trade-collector
-    
-    # Wait a moment for service to start
-    sleep 2
-    
-    # Check if service is running
-    if systemctl is-active trade-collector > /dev/null 2>&1; then
-        echo -e "${GREEN}Service restarted successfully${NC}"
+    # Check if systemd service exists
+    if systemctl list-units --full -all | grep -Fq "trade-collector.service"; then
+        echo -e "${YELLOW}Restarting trade collector service...${NC}"
+        sudo systemctl restart trade-collector
+        
+        # Wait a moment for service to start
+        sleep 2
+        
+        # Check if service is running
+        if systemctl is-active trade-collector > /dev/null 2>&1; then
+            echo -e "${GREEN}Service restarted successfully${NC}"
+        else
+            echo -e "${RED}Service failed to start${NC}"
+            echo "Check logs with: sudo journalctl -u trade-collector -n 50"
+            exit 1
+        fi
     else
-        echo -e "${RED}Service failed to start${NC}"
-        echo "Check logs with: sudo journalctl -u trade-collector -n 50"
-        exit 1
+        # No systemd service, handle direct process
+        echo -e "${YELLOW}Restarting backend process...${NC}"
+        
+        # Find and kill existing backend process
+        OLD_PID=$(pgrep -f "/mnt/ssd/.*backend/target/release/backend" | head -1)
+        if [ ! -z "$OLD_PID" ]; then
+            echo -e "${YELLOW}Stopping old backend (PID: $OLD_PID)...${NC}"
+            kill $OLD_PID 2>/dev/null || sudo kill $OLD_PID 2>/dev/null
+            sleep 2
+            # Force kill if still running
+            if kill -0 $OLD_PID 2>/dev/null; then
+                echo -e "${YELLOW}Force stopping backend...${NC}"
+                kill -9 $OLD_PID 2>/dev/null || sudo kill -9 $OLD_PID 2>/dev/null
+            fi
+        fi
+        
+        # Start new backend
+        echo -e "${YELLOW}Starting new backend...${NC}"
+        cd /mnt/ssd/trading-app/backend
+        
+        # Create log directory if it doesn't exist
+        mkdir -p /mnt/ssd/trading-app/logs
+        
+        # Start backend in background with logging
+        nohup /mnt/ssd/cargo-target/release/backend > /mnt/ssd/trading-app/logs/backend.log 2>&1 &
+        NEW_PID=$!
+        
+        # Wait a moment for it to start
+        sleep 3
+        
+        # Check if it's running
+        if kill -0 $NEW_PID 2>/dev/null; then
+            echo -e "${GREEN}Backend started successfully (PID: $NEW_PID)${NC}"
+            echo -e "${GREEN}Logs: /mnt/ssd/trading-app/logs/backend.log${NC}"
+        else
+            echo -e "${RED}Failed to start backend${NC}"
+            echo "Check logs at: /mnt/ssd/trading-app/logs/backend.log"
+            tail -20 /mnt/ssd/trading-app/logs/backend.log
+            exit 1
+        fi
+        
+        cd ..
     fi
 fi
 
@@ -160,17 +206,34 @@ echo ""
 # Show current status
 echo "Current Status:"
 echo "─────────────────"
-SERVICE_STATUS=$(systemctl is-active trade-collector 2>/dev/null || echo "not-running")
-if [ "$SERVICE_STATUS" = "active" ]; then
-    echo -e "Service: ${GREEN}● Running${NC}"
-else
-    echo -e "Service: ${RED}● $SERVICE_STATUS${NC}"
-fi
 
-# Show recent logs
-echo ""
-echo "Recent logs:"
-sudo journalctl -u trade-collector -n 5 --no-pager 2>/dev/null | tail -5
+# Check for systemd service first
+if systemctl list-units --full -all | grep -Fq "trade-collector.service"; then
+    SERVICE_STATUS=$(systemctl is-active trade-collector 2>/dev/null || echo "not-running")
+    if [ "$SERVICE_STATUS" = "active" ]; then
+        echo -e "Service: ${GREEN}● Running (systemd)${NC}"
+    else
+        echo -e "Service: ${RED}● $SERVICE_STATUS${NC}"
+    fi
+    # Show recent logs
+    echo ""
+    echo "Recent logs:"
+    sudo journalctl -u trade-collector -n 5 --no-pager 2>/dev/null | tail -5
+else
+    # Check for direct process
+    BACKEND_PID=$(pgrep -f "/mnt/ssd/.*backend/target/release/backend" | head -1)
+    if [ ! -z "$BACKEND_PID" ]; then
+        echo -e "Backend: ${GREEN}● Running (PID: $BACKEND_PID)${NC}"
+        # Show recent logs if log file exists
+        if [ -f "/mnt/ssd/trading-app/logs/backend.log" ]; then
+            echo ""
+            echo "Recent logs:"
+            tail -5 /mnt/ssd/trading-app/logs/backend.log
+        fi
+    else
+        echo -e "Backend: ${RED}● Not running${NC}"
+    fi
+fi
 
 echo ""
 echo "Dashboard: http://$(hostname -I | awk '{print $1}')"
