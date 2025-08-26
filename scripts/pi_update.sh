@@ -49,36 +49,24 @@ else
     echo ""
 fi
 
-# Check what needs to be rebuilt
+# Check if backend needs to be rebuilt
 REBUILD_BACKEND=false
-REBUILD_FRONTEND=false
 
 # Check for backend changes
 if git diff --name-only ${OLD_COMMIT}..${NEW_COMMIT} 2>/dev/null | grep -q "^backend/"; then
     REBUILD_BACKEND=true
 fi
 
-# Check for frontend changes
-if git diff --name-only ${OLD_COMMIT}..${NEW_COMMIT} 2>/dev/null | grep -q "^frontend/"; then
-    REBUILD_FRONTEND=true
-fi
-
-# If can't determine, ask user
+# If can't determine from git diff, ask user
 if [ "$OLD_COMMIT" = "$NEW_COMMIT" ] || [ "$OLD_COMMIT" = "unknown" ]; then
-    echo "What would you like to rebuild?"
-    echo "1) Backend only"
-    echo "2) Frontend only"
-    echo "3) Both"
-    echo "4) Cancel"
-    read -p "Choice (1-4): " -n 1 -r
+    read -p "Rebuild backend? (y/n) " -n 1 -r
     echo
-    case $REPLY in
-        1) REBUILD_BACKEND=true; REBUILD_FRONTEND=false;;
-        2) REBUILD_BACKEND=false; REBUILD_FRONTEND=true;;
-        3) REBUILD_BACKEND=true; REBUILD_FRONTEND=true;;
-        4) exit 0;;
-        *) REBUILD_BACKEND=true; REBUILD_FRONTEND=false;;
-    esac
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        REBUILD_BACKEND=true
+    else
+        echo "No changes to apply."
+        exit 0
+    fi
 fi
 
 # Rebuild backend if needed
@@ -104,27 +92,7 @@ if [ "$REBUILD_BACKEND" = true ]; then
     cd ..
 fi
 
-# Rebuild frontend if needed
-if [ "$REBUILD_FRONTEND" = true ]; then
-    echo -e "${YELLOW}Building frontend...${NC}"
-    cd frontend
-    
-    # Install dependencies if package.json changed
-    if git diff --name-only ${OLD_COMMIT}..${NEW_COMMIT} 2>/dev/null | grep -q "frontend/package.json"; then
-        echo "Installing dependencies..."
-        npm install
-    fi
-    
-    # Build frontend
-    if npm run build; then
-        echo -e "${GREEN}Frontend build successful${NC}"
-    else
-        echo -e "${RED}Frontend build failed${NC}"
-        exit 1
-    fi
-    
-    cd ..
-fi
+# Frontend is not built on Pi - it runs on development machine
 
 # Restart service if backend was rebuilt
 if [ "$REBUILD_BACKEND" = true ]; then
@@ -190,12 +158,7 @@ if [ "$REBUILD_BACKEND" = true ]; then
     fi
 fi
 
-# Reload nginx if frontend was rebuilt
-if [ "$REBUILD_FRONTEND" = true ]; then
-    echo -e "${YELLOW}Reloading nginx...${NC}"
-    sudo nginx -t && sudo systemctl reload nginx
-    echo -e "${GREEN}Frontend deployed${NC}"
-fi
+# No nginx reload needed - frontend runs on development machine
 
 echo ""
 echo -e "${GREEN}======================================${NC}"
@@ -221,7 +184,7 @@ if systemctl list-units --full -all | grep -Fq "trade-collector.service"; then
     sudo journalctl -u trade-collector -n 5 --no-pager 2>/dev/null | tail -5
 else
     # Check for direct process
-    BACKEND_PID=$(pgrep -f "/mnt/ssd/.*backend/target/release/backend" | head -1)
+    BACKEND_PID=$(pgrep -f "/mnt/ssd/cargo-target/release/backend" | head -1)
     if [ ! -z "$BACKEND_PID" ]; then
         echo -e "Backend: ${GREEN}● Running (PID: $BACKEND_PID)${NC}"
         # Show recent logs if log file exists
@@ -236,4 +199,5 @@ else
 fi
 
 echo ""
-echo "Dashboard: http://$(hostname -I | awk '{print $1}')"
+echo "Backend API: http://$(hostname -I | awk '{print $1}'):3001"
+echo "WebSocket: ws://$(hostname -I | awk '{print $1}'):3001/ws"
