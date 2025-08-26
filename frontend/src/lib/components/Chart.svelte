@@ -12,6 +12,7 @@
 	let socket;
 	let connectionStatus = 'disconnected';
 	let chartContainer;
+	let isInitialized = false;
 
 	// Remember the last times so we know whether to "new" or "update"
 	let lastLoggedTime = null;
@@ -29,6 +30,7 @@
 		// Close any existing connection
 		if (socket) {
 			socket.close();
+			socket = null;
 		}
 		
 		connectionStatus = 'connecting';
@@ -46,7 +48,6 @@
 				const payload = JSON.parse(event.data);
 				const t = payload.total_data;
 
-
 				// only process each update once
 				if (t.current_time !== lastLoggedTime) {
 					lastLoggedTime = t.current_time;
@@ -58,35 +59,40 @@
 					processNewData(t, openMs);
 					
 					// Re-render the chart
-					chartInstance.render();
-					overlayInstance.renderCrosshair();
+					if (chartInstance) {
+						chartInstance.render();
+					}
 				}
 			} catch (error) {
 				console.error('Error processing WebSocket data:', error);
 			}
 		};
-
-		socket.onerror = (e) => {
-			console.error('WebSocket error:', e);
+		
+		socket.onerror = (error) => {
+			console.error('WebSocket error:', error);
 			connectionStatus = 'error';
 		};
 		
-		socket.onclose = (e) => {
+		socket.onclose = () => {
 			connectionStatus = 'disconnected';
 			
-			// Try to reconnect if not a clean close
-			if (reconnectAttempts < maxReconnectAttempts) {
+			// Attempt to reconnect if we haven't exceeded max attempts
+			if (reconnectAttempts < maxReconnectAttempts && isInitialized) {
 				reconnectAttempts++;
-				setTimeout(initializeWebSocket, reconnectDelay);
+				setTimeout(() => {
+					console.log(`Reconnecting... (attempt ${reconnectAttempts}/${maxReconnectAttempts})`);
+					initializeWebSocket();
+				}, reconnectDelay);
 			}
 		};
 	}
-	
+
 	function processNewData(t, openMs) {
+		if (!chartInstance) return;
+		
 		try {
-			// 1. Extract data points
-			
-			// 1a) candle series
+			// 1) prepare data points from real-time feed
+			// 1a) candle panel
 			const candlePoint = {
 				time: openMs,
 				open: t.candle.open,
@@ -97,9 +103,10 @@
 			};
 
 			// 1b) tape‐speed panel
+			// Try relative_tape_speed since number_of_trades is always 0
 			const tapePoint = {
 				time: openMs,
-				raw: t.tape.number_of_trades
+				raw: t.tape.relative_tape_speed || t.tape.number_of_trades || 0
 			};
 
 			// 1c) perp imbalance panel
@@ -171,15 +178,44 @@
 			overlayInstance.handleResize(width, height);
 		}
 	}
+	
+	// Store event handlers for cleanup
+	let onResize, onMouseMove, onKeyPress;
 
 	onMount(() => {
-		// only in the browser:
+		// Prevent multiple initializations
+		if (isInitialized) {
+			console.warn('Chart already initialized, skipping...');
+			return;
+		}
+		isInitialized = true;
 
 		// Force immediate resize to set initial size
 		handleResize();
 		
+		// Event handlers
+		onResize = () => {
+			document.documentElement.style.setProperty('--app-height', `${window.innerHeight}px`);
+			handleResize();
+		};
+		
+		onMouseMove = (e) => {
+			try {
+				overlayInstance?.onMouseMove(e);
+				overlayInstance?.renderCrosshair();
+			} catch (error) {
+				console.error('Error handling mouse move:', error);
+			}
+		};
+		
+		onKeyPress = (e) => {
+			if (e.key === 'd' && e.ctrlKey) {
+				debug = !debug;
+			}
+		};
+		
 		// Add a small delay to ensure DOM is fully rendered
-		setTimeout(() => {
+		const initTimer = setTimeout(() => {
 			handleResize();
 			
 			try {
@@ -195,7 +231,7 @@
 						borderUpColor: '#4bffb5',
 						borderDownColor: '#ff4976'
 					},
-					rightMargin: 40,
+					rightMargin: 80, // Increased for better label visibility
 					tapeSpeedColor: '#FFFFFF',
 					tapeSpeedWidth: 1,
 					imbalanceLineColor: '#FFFFFF',
@@ -211,7 +247,6 @@
 				chartInstance.render();
 				overlayInstance.renderCrosshair();
 				
-	
 				// 2) open websocket
 				initializeWebSocket();
 			} catch (error) {
@@ -219,50 +254,42 @@
 			}
 		}, 100); // Short delay to ensure container is fully rendered
 
-		// Event listeners for mouse interactions
-		const onMouseMove = (e) => {
-			try {
-				overlayInstance?.onMouseMove(e);
-				overlayInstance?.renderCrosshair();
-			} catch (error) {
-				console.error('Error handling mouse move:', error);
-			}
-		};
-		
-		// Add window resize listener
-		window.addEventListener('resize', () => {
-			document.documentElement.style.setProperty('--app-height', `${window.innerHeight}px`);
-			handleResize();
-		});
-		
-		// Mouse move listener for crosshair
+		// Add event listeners
+		window.addEventListener('resize', onResize);
 		chartContainer?.addEventListener('mousemove', onMouseMove);
-
-		// Add keyboard listener for debug mode toggle
-		const onKeyPress = (e) => {
-			if (e.key === 'd' && e.ctrlKey) {
-				debug = !debug;
-			}
-		};
 		window.addEventListener('keydown', onKeyPress);
-
+		
+		// Cleanup function
 		return () => {
-			// Cleanup WebSocket
-			if (socket) {
-				socket.close();
-			}
-			
-			// Cleanup overlay instance
-			if (overlayInstance) {
-				overlayInstance.cleanup();
-			}
-			
-			// Remove event listeners
-			window.removeEventListener('resize', handleResize);
-			chartContainer?.removeEventListener('mousemove', onMouseMove);
-			window.removeEventListener('keydown', onKeyPress);
-			
+			clearTimeout(initTimer);
 		};
+	});
+	
+	onDestroy(() => {
+		isInitialized = false;
+		
+		// Cleanup WebSocket
+		if (socket) {
+			socket.close();
+			socket = null;
+		}
+		
+		// Cleanup chart instance
+		if (chartInstance && chartInstance.dispose) {
+			chartInstance.dispose();
+			chartInstance = null;
+		}
+		
+		// Cleanup overlay instance
+		if (overlayInstance && overlayInstance.cleanup) {
+			overlayInstance.cleanup();
+			overlayInstance = null;
+		}
+		
+		// Remove event listeners
+		if (onResize) window.removeEventListener('resize', onResize);
+		if (onMouseMove) chartContainer?.removeEventListener('mousemove', onMouseMove);
+		if (onKeyPress) window.removeEventListener('keydown', onKeyPress);
 	});
 </script>
 
@@ -281,45 +308,45 @@
 </div>
 
 <style>
-	:global(html),
-	:global(body) {
-		margin: 0;
-		padding: 0;
-		width: 100vw;
-		height: 100vh;
-		background: black;
-		overflow: hidden;
-	}
-
 	.chart-container {
 		position: relative;
 		width: 100%;
 		height: 100%;
-		background-color: black;
+		display: flex;
+		flex-direction: column;
+		background: #000;
+		overflow: hidden;
 	}
-	
+
 	.chart-header {
-		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
+		position: relative;
 		z-index: 10;
+		background: #0a0a0a;
+		border-bottom: 1px solid #1a1a1a;
 	}
 
 	.chart-area {
-		position: absolute;
-		top: 0;
-		left: 0;
+		position: relative;
+		flex: 1;
 		width: 100%;
-		height: 100%;
+		overflow: hidden;
+		background: #000;
 	}
 
-	.chart-canvas,
-	.overlay-canvas {
+	.chart-canvas, .overlay-canvas {
 		position: absolute;
 		top: 0;
 		left: 0;
 		width: 100%;
 		height: 100%;
+		image-rendering: -moz-crisp-edges;
+		image-rendering: -webkit-crisp-edges;
+		image-rendering: pixelated;
+		image-rendering: crisp-edges;
+	}
+
+	.overlay-canvas {
+		pointer-events: auto;
+		z-index: 1;
 	}
 </style>

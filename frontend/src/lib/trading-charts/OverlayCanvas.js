@@ -39,14 +39,21 @@ export class OverlayCanvas {
 	}
 	
 	_setupEventListeners() {
+		// Store bound methods for proper cleanup
+		this._boundMouseMove = this._handleMouseMove.bind(this);
+		this._boundMouseDown = this._handleMouseDown.bind(this);
+		this._boundMouseUp = this._handleMouseUp.bind(this);
+		this._boundMouseLeave = this._handleMouseLeave.bind(this);
+		this._boundGlobalMouseUp = this._handleMouseUp.bind(this);
+		
 		// Direct DOM event listeners for better control
-		this.canvas.addEventListener('mousemove', this._handleMouseMove.bind(this));
-		this.canvas.addEventListener('mousedown', this._handleMouseDown.bind(this));
-		this.canvas.addEventListener('mouseup', this._handleMouseUp.bind(this));
-		this.canvas.addEventListener('mouseleave', this._handleMouseLeave.bind(this));
+		this.canvas.addEventListener('mousemove', this._boundMouseMove);
+		this.canvas.addEventListener('mousedown', this._boundMouseDown);
+		this.canvas.addEventListener('mouseup', this._boundMouseUp);
+		this.canvas.addEventListener('mouseleave', this._boundMouseLeave);
 		
 		// Global mouseup to handle release outside canvas
-		window.addEventListener('mouseup', this._handleGlobalMouseUp = this._handleMouseUp.bind(this));
+		window.addEventListener('mouseup', this._boundGlobalMouseUp);
 	}
 	
 	_handleMouseMove(e) {
@@ -56,10 +63,10 @@ export class OverlayCanvas {
 		
 		
 		if (this.isDragging) {
-			// Drag/pan logic
+			// Drag/pan logic - reversed horizontal direction for more intuitive dragging
 			const deltaX = e.clientX - this.dragStartX;
 			const deltaY = e.clientY - this.dragStartY;
-			this.chartCanvasInstance.panTimeOffset = this.initialPanTimeOffset + deltaX;
+			this.chartCanvasInstance.panTimeOffset = this.initialPanTimeOffset - deltaX; // Reversed: drag left to see earlier data
 			this.chartCanvasInstance.panPriceOffset = this.initialPanPriceOffset + deltaY;
 			this.chartCanvasInstance.render();
 		} else {
@@ -80,14 +87,14 @@ export class OverlayCanvas {
 		this.initialPanPriceOffset = this.chartCanvasInstance.panPriceOffset;
 	}
 	
-	_handleMouseUp(e) {
+	_handleMouseUp() {
 		if (this.isDragging) {
 			this.isDragging = false;
 			this.renderCrosshair();
 		}
 	}
 	
-	_handleMouseLeave(e) {
+	_handleMouseLeave() {
 		// Only hide the crosshair if not dragging
 		if (!this.isDragging) {
 			this.crosshair.setVisible(false);
@@ -120,10 +127,25 @@ export class OverlayCanvas {
 		this._handleMouseMove(e);
 	}
 	
-	// Cleanup method to remove global listeners
+	// Cleanup method to remove all listeners
 	cleanup() {
-		if (this._handleGlobalMouseUp) {
-			window.removeEventListener('mouseup', this._handleGlobalMouseUp);
+		// Remove canvas listeners
+		if (this.canvas) {
+			this.canvas.removeEventListener('mousemove', this._boundMouseMove);
+			this.canvas.removeEventListener('mousedown', this._boundMouseDown);
+			this.canvas.removeEventListener('mouseup', this._boundMouseUp);
+			this.canvas.removeEventListener('mouseleave', this._boundMouseLeave);
 		}
+		
+		// Remove global listener
+		if (this._boundGlobalMouseUp) {
+			window.removeEventListener('mouseup', this._boundGlobalMouseUp);
+		}
+		
+		// Clear references
+		this.canvas = null;
+		this.ctx = null;
+		this.chartCanvasInstance = null;
+		this.crosshair = null;
 	}
 }

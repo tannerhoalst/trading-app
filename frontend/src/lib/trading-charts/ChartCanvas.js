@@ -16,7 +16,7 @@ export class ChartCanvas {
 		this.canvas = canvas;
 		this.ctx = canvas.getContext('2d');
 		this.dpr = window.devicePixelRatio || 1;
-		this.rightMargin = config.rightMargin ?? 40;
+		this.rightMargin = config.rightMargin ?? 80; // Increased for better label visibility
 		
 		// Panel ratios
 		this.pricePanelRatio = PRICE_PANEL_RATIO;
@@ -36,25 +36,31 @@ export class ChartCanvas {
 			rightMargin: this.rightMargin
 		});
 		
-		// Use optimized indicators
+		// Use optimized indicators with Y-axis support
 		this.tapeSpeed = new TapeSpeed({
 			valueKey: 'raw',
 			lineColor: config.tapeSpeedColor || '#fff',
-			lineWidth: config.tapeSpeedWidth || 1
+			lineWidth: config.tapeSpeedWidth || 1,
+			rightMargin: this.rightMargin,
+			showYAxis: true
 		});
 		
 		this.perpImbalance = new PerpImbalance({
 			imbKey: 'imb',
 			oiKey: 'oi',
 			lineColor: config.imbalanceLineColor || '#fff',
-			lineWidth: config.imbalanceLineWidth || 1
+			lineWidth: config.imbalanceLineWidth || 1,
+			rightMargin: this.rightMargin,
+			showYAxis: true
 		});
 		
 		this.premium = new Premium({
 			valueKey: 'raw',
 			upColor: config.premiumUpColor || '#651319',
 			downColor: config.premiumDownColor || '#196513',
-			candleWidth: config.premiumWidth || 1
+			candleWidth: config.premiumWidth || 1,
+			rightMargin: this.rightMargin,
+			showYAxis: true
 		});
 
 		this.handleResize(this.canvas.clientWidth, this.canvas.clientHeight);
@@ -99,10 +105,9 @@ export class ChartCanvas {
 
 	_updateIndicatorDimensions() {
 		// Calculate total chart width (ensuring it's at least 2x visible width for panning)
-		const totalWidth = Math.max(
-			this.chart.offscreenCanvas.width / this.dpr, 
-			this.width * 2
-		);
+		const totalWidth = this.chart.offscreenCanvas && this.chart.offscreenCanvas.width > 0
+			? Math.max(this.chart.offscreenCanvas.width / this.dpr, this.width * 2)
+			: this.width * 2;
 		
 		this.tapeSpeed.updateDimensions(totalWidth, this.width, this.indicatorPanelHeight, this.dpr);
 		this.perpImbalance.updateDimensions(
@@ -144,7 +149,7 @@ export class ChartCanvas {
 		y += 1; // for the separator line
 
 		// Tape Speed
-		this.tapeSpeed.render(this.ctx, 0, y, this.width, this.indicatorPanelHeight, this.panTimeOffset, this.dpr);
+		this.tapeSpeed.render(this.ctx, 0, y, this.width, this.indicatorPanelHeight, this.panTimeOffset);
 		y += this.indicatorPanelHeight;
 		this.ctx.beginPath();
 		this.ctx.moveTo(0, y + 0.5);
@@ -153,7 +158,7 @@ export class ChartCanvas {
 
 		// Perp Imbalance
 		y += 1; // 1px for the separator line
-		this.perpImbalance.render(this.ctx, 0, y, this.width, this.imbalancePanelHeight, this.panTimeOffset, this.dpr);
+		this.perpImbalance.render(this.ctx, 0, y, this.width, this.imbalancePanelHeight, this.panTimeOffset);
 		y += this.imbalancePanelHeight;
 		this.ctx.beginPath();
 		this.ctx.moveTo(0, y + 0.5);
@@ -162,53 +167,89 @@ export class ChartCanvas {
 
 		// Premium
 		y += 1; // 1px for the separator line
-		this.premium.render(this.ctx, 0, y, this.width, this.premiumPanelHeight, this.panTimeOffset, this.dpr);
+		this.premium.render(this.ctx, 0, y, this.width, this.premiumPanelHeight, this.panTimeOffset);
 	}
 
-	// bulk updates
+	// bulk updates with validation
 	setData(data) {
+		if (!Array.isArray(data)) return;
 		this.chart.updateData(data.slice().sort((a, b) => a.time - b.time));
 		this._renderAll(); // Ensure a redraw after bulk data update
 	}
 	setTapeSpeedData(ts) {
+		if (!Array.isArray(ts)) return;
 		this.tapeSpeed.updateData(ts);
 		this._renderAll(); // Ensure a redraw
 	}
 	setPerpImbalanceData(pi) {
+		if (!Array.isArray(pi)) return;
 		this.perpImbalance.updateData(pi);
 		this._renderAll(); // Ensure a redraw
 	}
 	setPremiumData(p) {
+		if (!Array.isArray(p)) return;
 		this.premium.updateData(p);
 		this._renderAll(); // Ensure a redraw
 	}
 
-	// incremental APIs
+	// incremental APIs with validation
 	newCandle(c) {
+		if (!c || typeof c.time !== 'number') return;
 		this.chart.newCandle(c);
 	}
 	updateCandle(c) {
+		if (!c || typeof c.time !== 'number') return;
 		this.chart.updateCandle(c);
 	}
 	newBands(p) {
+		if (!p || typeof p.time !== 'number') return;
 		this.chart.newBands(p);
 	}
 	newTapeSpeed(p) {
+		if (!p || typeof p.time !== 'number') return;
 		this.tapeSpeed.addNewPoint(p);
 	}
 	updateTapeSpeed(p) {
+		if (!p || typeof p.time !== 'number') return;
 		this.tapeSpeed.updatePoint(p);
 	}
 	newPerpImbalance(p) {
+		if (!p || typeof p.time !== 'number') return;
 		this.perpImbalance.addNewPoint(p);
 	}
 	updatePerpImbalance(p) {
+		if (!p || typeof p.time !== 'number') return;
 		this.perpImbalance.updatePoint(p);
 	}
 	newPremium(p) {
+		if (!p || typeof p.time !== 'number') return;
 		this.premium.addNewPoint(p);
 	}
 	updatePremium(p) {
+		if (!p || typeof p.time !== 'number') return;
 		this.premium.updatePoint(p);
+	}
+	
+	// Clean up resources
+	dispose() {
+		// Dispose chart
+		if (this.chart && this.chart.dispose) {
+			this.chart.dispose();
+		}
+		
+		// Dispose indicators
+		if (this.tapeSpeed) {
+			this.tapeSpeed.dispose();
+		}
+		if (this.perpImbalance) {
+			this.perpImbalance.dispose();
+		}
+		if (this.premium) {
+			this.premium.dispose();
+		}
+		
+		// Clear canvas references
+		this.canvas = null;
+		this.ctx = null;
 	}
 }

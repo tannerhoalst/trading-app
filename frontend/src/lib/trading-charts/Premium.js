@@ -30,28 +30,33 @@ export class Premium extends BaseIndicator {
     });
     
     // For scaling
-    this.maxAbs = 1;
+    this.maxAbsPremium = 1;
   }
 
   /**
    * Get the middle Y coordinate
    */
   getMidY() {
-    return this.visibleHeight / 2;
+    return (this.visibleHeight || 100) / 2;
   }
   
   /**
    * Convert a value to Y coordinate
    */
   calculatePixelY(value) {
+    if (!this.visibleHeight || this.visibleHeight <= 0) return 0;
+    if (!this.maxAbsPremium || this.maxAbsPremium <= 0) this.maxAbsPremium = 1;
+    
     const midY = this.getMidY();
-    return midY - (value / this.maxAbs) * (this.visibleHeight / 2);
+    return midY - (value / this.maxAbsPremium) * (this.visibleHeight / 2);
   }
 
   /**
    * Redraw the entire indicator
    */
   updatePixelMapFull() {
+    if (!this.dynamicCtx || this.visibleHeight <= 0) return;
+    
     const ordered = this.getOrderedData();
     if (ordered.length === 0) return;
     
@@ -61,7 +66,7 @@ export class Premium extends BaseIndicator {
     
     // Calculate max absolute value for scaling
     const rawValues = ordered.map(pt => Math.abs(pt[this.valueKey] || 0));
-    this.maxAbs = Math.max(...rawValues, 1);
+    this.maxAbsPremium = Math.max(...rawValues, 1);
     
     // Clear canvas
     this.dynamicCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
@@ -127,8 +132,8 @@ export class Premium extends BaseIndicator {
     const value = point[this.valueKey] || 0;
     
     // Check if we need to rescale
-    if (Math.abs(value) > this.maxAbs) {
-      this.maxAbs = Math.abs(value);
+    if (Math.abs(value) > this.maxAbsPremium) {
+      this.maxAbsPremium = Math.abs(value);
       this.updatePixelMapFull();
       return;
     }
@@ -162,5 +167,46 @@ export class Premium extends BaseIndicator {
       newPoint[this.valueKey] = pt[this.valueKey] ?? pt.raw ?? pt.premium?.raw ?? 0;
       return newPoint;
     });
+  }
+  
+  /**
+   * Override renderYAxis to show premium values
+   */
+  renderYAxis(ctx, x, y, width, height) {
+    if (!this.yAxis) return;
+    
+    // Update range for premium values (multiply by 100 for percentage display)
+    this.yAxis.updateRange(-this.maxAbsPremium * 100, this.maxAbsPremium * 100);
+    
+    // Get current premium value from last data point (multiply by 100 for percentage)
+    if (this.size > 0) {
+      const lastData = this.getData(this.size - 1);
+      if (lastData) {
+        const premiumValue = (lastData[this.valueKey] || 0) * 100; // Convert to percentage
+        this.yAxis.setCurrentValue(premiumValue);
+      }
+    }
+    
+    // Render the axis with percentage formatting
+    this.yAxis.render(ctx, x, y, width, height, {
+      showGrid: false,
+      showCurrentValue: true,
+      gridWidth: 0,
+      formatOptions: { isPercentage: true }
+    });
+  }
+  
+  /**
+   * Get data at specific index
+   */
+  getData(index) {
+    if (index < 0 || index >= this.size) return null;
+    
+    if (this.size < this.maxDataPoints) {
+      return this.data[index];
+    } else {
+      const actualIndex = (this.head + index) % this.maxDataPoints;
+      return this.data[actualIndex];
+    }
   }
 }

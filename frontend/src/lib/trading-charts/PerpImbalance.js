@@ -192,4 +192,44 @@ export class PerpImbalance extends BaseIndicator {
       };
     });
   }
+  
+  /**
+   * Override renderYAxis to show imbalance/OI values
+   */
+  renderYAxis(ctx, x, y, width, height) {
+    if (!this.yAxis) return;
+    
+    // Update range for OI values (-maxAbsOI to +maxAbsOI)
+    this.yAxis.updateRange(-this.maxAbsOI, this.maxAbsOI);
+    
+    // Get current OI value from last data point
+    if (this.size > 0) {
+      const lastData = this.getData(this.size - 1);
+      if (lastData) {
+        this.yAxis.setCurrentValue(lastData[this.oiKey] || 0);
+      }
+    }
+    
+    // Render the axis with standard number formatting
+    this.yAxis.render(ctx, x, y, width, height, {
+      showGrid: false,
+      showCurrentValue: true,
+      gridWidth: 0,
+      formatOptions: { forceDecimals: 2 }
+    });
+  }
+  
+  /**
+   * Get data at specific index
+   */
+  getData(index) {
+    if (index < 0 || index >= this.size) return null;
+    
+    if (this.size < this.maxDataPoints) {
+      return this.data[index];
+    } else {
+      const actualIndex = (this.head + index) % this.maxDataPoints;
+      return this.data[actualIndex];
+    }
+  }
 } 

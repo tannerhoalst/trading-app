@@ -29,6 +29,9 @@ export class TapeSpeed extends BaseIndicator {
   calculatePixelY(value) {
     // Normalize from [0, maxValue] to [visibleHeight, 0]
     // Higher values = higher on the chart (lower y-coordinate)
+    if (!this.visibleHeight || this.visibleHeight <= 0) return 0;
+    if (this.maxValue <= 0) return this.visibleHeight / 2;
+    
     const clamped = Math.max(0, Math.min(value, this.maxValue));
     return this.visibleHeight * (1 - clamped / this.maxValue);
   }
@@ -37,6 +40,8 @@ export class TapeSpeed extends BaseIndicator {
    * Redraw the entire indicator
    */
   updatePixelMapFull() {
+    if (!this.dynamicCtx || this.visibleHeight <= 0) return;
+    
     const ordered = this.getOrderedData();
     const columnWidth = this.totalChartWidth / this.maxDataPoints;
     
@@ -145,5 +150,45 @@ export class TapeSpeed extends BaseIndicator {
       }
       return pt;
     });
+  }
+  
+  /**
+   * Override renderYAxis to show tape speed values
+   */
+  renderYAxis(ctx, x, y, width, height) {
+    if (!this.yAxis) return;
+    
+    // Update range based on current max value
+    this.yAxis.updateRange(0, this.maxValue);
+    
+    // Get current value from last data point
+    if (this.size > 0) {
+      const lastData = this.getData(this.size - 1);
+      if (lastData) {
+        this.yAxis.setCurrentValue(lastData[this.valueKey] || 0);
+      }
+    }
+    
+    // Render the axis with integer formatting
+    this.yAxis.render(ctx, x, y, width, height, {
+      showGrid: false,
+      showCurrentValue: true,
+      gridWidth: 0,
+      formatOptions: { isInteger: true }
+    });
+  }
+  
+  /**
+   * Get data at specific index
+   */
+  getData(index) {
+    if (index < 0 || index >= this.size) return null;
+    
+    if (this.size < this.maxDataPoints) {
+      return this.data[index];
+    } else {
+      const actualIndex = (this.head + index) % this.maxDataPoints;
+      return this.data[actualIndex];
+    }
   }
 } 

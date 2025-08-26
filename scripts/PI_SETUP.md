@@ -1,34 +1,27 @@
 # Raspberry Pi Crypto Trading Collector Setup
 
-## Hardware Requirements
-Based on your specific hardware setup:
-- **Raspberry Pi 4 Model B (4GB RAM)**
-- **SanDisk 32GB MicroSD Card** - For OS boot
-- **TEAMGROUP MS30 512GB M.2 SSD** - For all data storage
-- **GeeekPi X862 V2.0 M.2 Adapter** - Connects SSD via USB 3.1
-- **15W USB-C Power Supply**
-
-### Storage Layout
-
-**MicroSD (32GB) - OS Only:**
-```
-/ (root): 8GB - OS files
-/boot: 512MB - Boot partition  
-/home: 4GB - User files, scripts
-/var/log: 2GB - System logs
-SWAP: 2GB - Emergency swap
+### Check Status
+```bash
+ssh pi@crypto-pi.local
+~/check_collector.sh
 ```
 
-**M.2 SSD (512GB) - All Data:**
-```
-/mnt/ssd/
-├── trade_data/      # JSONL storage (~170MB/day)
-├── sqlite_db/       # SQLite indexes  
-├── trading-app/     # Application code
-└── backups/         # Automated backups
+### View Live Logs
+```bash
+sudo journalctl -u trade-collector -f
 ```
 
-## Step-by-Step Setup
+### Update Application
+```bash
+ssh pi@crypto-pi.local
+cd /mnt/ssd/trading-app
+chmod +x ./scripts/pi_update.sh
+./scripts/pi_update.sh
+```
+
+### Access Dashboard
+- **Local Network**: http://crypto-pi.local
+- **Via Tailscale**: http://[tailscale-ip]
 
 ### 1. Download Raspberry Pi Imager
 - **Mac**: https://www.raspberrypi.com/software/
@@ -54,7 +47,6 @@ SWAP: 2GB - Emergency swap
 ```bash
 # From your Mac/PC, SSH into the Pi
 ssh pi@crypto-pi.local
-sudo shutdown -h now
 
 # Update system
 sudo apt update && sudo apt upgrade -y
@@ -324,38 +316,6 @@ sudo tailscale up
 # Now you can SSH to your Pi from anywhere using its Tailscale IP
 ```
 
-## Daily Usage
-
-### Check Status
-```bash
-ssh pi@crypto-pi.local
-~/check_collector.sh
-```
-
-### View Live Logs
-```bash
-sudo journalctl -u trade-collector -f
-```
-
-### Update Application
-```bash
-ssh pi@crypto-pi.local
-~/update_collector.sh
-```
-
-### Sync Data to Your Mac
-```bash
-# From your Mac, sync today's data
-python scripts/sync_from_pi.py --pi crypto-pi.local --today
-
-# Continuous sync every 60 seconds
-python scripts/sync_from_pi.py --pi crypto-pi.local --continuous 60
-```
-
-### Access Dashboard
-- **Local Network**: http://crypto-pi.local
-- **Via Tailscale**: http://[tailscale-ip]
-
 ## Monitoring & Maintenance
 
 ### Storage Health
@@ -477,14 +437,3 @@ With your hardware setup:
 
 Your 512GB SSD can store approximately 5 years of trading data!
 
-## Summary
-
-Your Pi is now a dedicated crypto data collector that:
-- ✅ Boots from MicroSD (minimal wear)
-- ✅ Stores all data on fast M.2 SSD
-- ✅ Auto-starts on boot
-- ✅ Recovers from crashes
-- ✅ Accessible remotely
-- ✅ Costs ~$0.50/month in electricity
-
-With 99.9% uptime, you'll never miss a trade!

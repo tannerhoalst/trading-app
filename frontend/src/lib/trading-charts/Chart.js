@@ -2,6 +2,11 @@
 import { Candlestick } from './Candlestick.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from './DeviationBands.js';
+import { YAxis } from './YAxis.js';
+
+// Constants for magic numbers
+const PRICE_BUFFER_PERCENT = 0.02;
+const PRICE_PADDING_PERCENT = 0.05;
 
 export class Chart {
 	constructor(config = {}) {
@@ -16,7 +21,7 @@ export class Chart {
 		this.size = 0;
 
 		this.candleOptions = config.candleOptions;
-		this.rightMargin = config.rightMargin || 40;
+		this.rightMargin = config.rightMargin || 80; // Increased for better label visibility
 		this.dpr = window.devicePixelRatio || 1;
 		this.padding = 5; // top+bottom
 
@@ -28,6 +33,13 @@ export class Chart {
 
 		this.panTimeOffset = 0;
 		this.panPriceOffset = 0;
+		
+		// Y-axis renderer
+		this.yAxis = new YAxis({
+			width: this.rightMargin,
+			currentPriceBoxColor: '#ff4976',
+			backgroundColor: '#0E1013'
+		});
 
 		// offscreen canvas for caching
 		this.offscreenCanvas = document.createElement('canvas');
@@ -49,6 +61,11 @@ export class Chart {
 
 	getIndex(i) {
 		return (this.head - this.size + i + this.maxDataPoints) % this.maxDataPoints;
+	}
+	
+	getData(i) {
+		if (i < 0 || i >= this.size) return null;
+		return this.data[this.getIndex(i)];
 	}
 
 	getOrderedData() {
@@ -173,7 +190,7 @@ export class Chart {
 		if (!this.initializedRange) {
 			// init scale around first candle
 			const open = candle.open;
-			const buffer = open * 0.02; // 2% padding
+			const buffer = open * PRICE_BUFFER_PERCENT; // 2% padding
 			this.scalingEngine = new ScalingEngine({
 				startTimeMs: candle.time,
 				endTimeMs: candle.time + 3600000, // Add 1 hour forward
@@ -192,7 +209,7 @@ export class Chart {
 			// recompute full Y-range (candles + bands) + 5% padding
 			let { min, max } = this._getCombinedPriceRange();
 			const span = max - min;
-			const pad = span * 0.05;
+			const pad = span * PRICE_PADDING_PERCENT;
 			this.scalingEngine.updatePriceRange(min - pad, max + pad);
 		}
 
@@ -232,7 +249,7 @@ export class Chart {
 		// update scale + redraw
 		let { min, max } = this._getCombinedPriceRange();
 		const span = max - min;
-		const pad = span * 0.05;
+		const pad = span * PRICE_PADDING_PERCENT;
 		this.scalingEngine.updatePriceRange(min - pad, max + pad);
 		this.updatePixelMapFull();
 	}
@@ -272,8 +289,16 @@ export class Chart {
 	}
 
 	render(ctx, x, y, panelWidth, panelHeight) {
-		// Skip if no data or no scaling engine
-		if (this.size === 0 || !this.scalingEngine) return;
+		// Always render Y-axis background first
+		ctx.save();
+		ctx.fillStyle = '#0E1013';
+		ctx.fillRect(x + panelWidth - this.rightMargin, y, this.rightMargin, panelHeight);
+		ctx.restore();
+		
+		// Skip chart rendering if no data
+		if (this.size === 0 || !this.scalingEngine) {
+			return;
+		}
 
 		// Apply any offsets
 		const offsetX = this.panTimeOffset;
@@ -298,58 +323,59 @@ export class Chart {
 			panelHeight - this.padding * 2
 		);
 
-		// Display price axis
-		this.renderPriceAxis(ctx, x + panelWidth - this.rightMargin, y, this.rightMargin, panelHeight);
+		ctx.restore();
+		
+		// Display price axis over the Y-axis background
+		this.renderPriceAxis(ctx, x + panelWidth - this.rightMargin, y, this.rightMargin, panelHeight, panelWidth - this.rightMargin);
 	}
 
-	renderPriceAxis(ctx, x, y, width, height) {
+	renderPriceAxis(ctx, x, y, width, height, gridWidth) {
+		// Skip if no scaling engine
 		if (!this.scalingEngine) return;
-
-		ctx.save();
-		ctx.fillStyle = '#000';
-		ctx.fillRect(x, y, width, height);
-
-		ctx.textAlign = 'right';
-		ctx.textBaseline = 'middle';
-		ctx.font = '12px monospace';
-		ctx.fillStyle = '#fff';
-
-		// Calculate appropriate price tick spacing based on the price range
-		const priceRange = this.scalingEngine.maxPrice - this.scalingEngine.minPrice;
-		const pixelsPerTick = 50; // Aim for ticks roughly every 50 pixels
-		const numTicks = Math.max(3, Math.floor(height / pixelsPerTick));
 		
-		// Draw price ticks at regular intervals
-		for (let i = 0; i <= numTicks; i++) {
-			const tickY = y + (i * (height / numTicks));
-			if (tickY >= y && tickY <= y + height) {
-				// Convert pixel Y position to price
-				const price = this.scalingEngine.yToPrice(tickY - y);
-				
-				// Format price based on its magnitude
-				let priceText;
-				if (price >= 10000) {
-					priceText = price.toFixed(0);
-				} else if (price >= 1000) {
-					priceText = price.toFixed(1);
-				} else if (price >= 100) {
-					priceText = price.toFixed(2);
-				} else {
-					priceText = price.toFixed(3);
-				}
-				
-				ctx.fillText(priceText, x + width - 5, tickY);
-
-				// Horizontal tick line
-				ctx.strokeStyle = '#333';
-				ctx.lineWidth = 1;
-				ctx.beginPath();
-				ctx.moveTo(x, tickY);
-				ctx.lineTo(x + 5, tickY);
-				ctx.stroke();
+		// Use the ScalingEngine's stored height which matches what was used for rendering
+		// The ScalingEngine already knows the correct coordinate system
+		const topPrice = this.scalingEngine.yToPrice(-this.padding);
+		const bottomPrice = this.scalingEngine.yToPrice(this.scalingEngine.height + this.padding);
+		
+		// Update y-axis range with the actual visible range
+		this.yAxis.updateRange(bottomPrice, topPrice);
+		
+		// Get current price from last candle
+		if (this.size > 0) {
+			const lastData = this.getData(this.size - 1);
+			if (lastData && lastData.candle) {
+				this.yAxis.setCurrentValue(lastData.candle.close);
 			}
 		}
-
-		ctx.restore();
+		
+		// Render the y-axis for the full panel height
+		this.yAxis.render(ctx, x, y, width, height, {
+			showGrid: true,
+			showCurrentValue: true,
+			gridWidth: gridWidth || width,
+			formatOptions: { isPrice: true }
+		});
+	}
+	
+	// Clean up resources
+	dispose() {
+		// Clear offscreen canvas
+		if (this.offscreenCanvas) {
+			this.offscreenCanvas.width = 0;
+			this.offscreenCanvas.height = 0;
+			this.offscreenCanvas = null;
+			this.offscreenCtx = null;
+		}
+		
+		// Clear data
+		this.data = [];
+		this.size = 0;
+		this.head = 0;
+		
+		// Clear references
+		this.candleRenderer = null;
+		this.deviationBands = null;
+		this.scalingEngine = null;
 	}
 }

@@ -1,6 +1,8 @@
 // BaseIndicator.js
 // A base class for chart indicators that use circular buffers and offscreen canvases
 
+import { YAxis } from './YAxis.js';
+
 export class BaseIndicator {
   /**
    * @param {Object} options 
@@ -23,6 +25,19 @@ export class BaseIndicator {
     this.visibleHeight = 0;
     this.padding = options.padding !== undefined ? options.padding : 5;
     this.dpr = 1; // Initial value, will be updated
+    
+    // Y-axis
+    this.rightMargin = options.rightMargin || 80; // Increased for better label visibility
+    this.showYAxis = options.showYAxis === true; // Only show if explicitly enabled
+    this.yAxis = null;
+    if (this.showYAxis) {
+      this.yAxis = new YAxis({
+        width: this.rightMargin,
+        currentPriceBoxColor: options.currentValueColor || '#4bffb5',
+        backgroundColor: '#0E1013',
+        fontSize: 10
+      });
+    }
 
     // Offscreen canvases - initialized later
     this.dynamicCanvas = null;
@@ -160,7 +175,7 @@ export class BaseIndicator {
   /**
    * Draw a new data point - to be implemented by subclasses
    */
-  drawNewPoint(mapping) {
+  drawNewPoint(_mapping) {
     // Implement in subclass
   }
   
@@ -176,6 +191,8 @@ export class BaseIndicator {
    * Add a new data point to the circular buffer and update the visualization
    */
   addNewPoint(point) {
+    if (!point || typeof point.time !== 'number') return;
+    
     // Add to circular buffer
     if (this.size < this.maxDataPoints) {
       this.data.push(point);
@@ -186,13 +203,16 @@ export class BaseIndicator {
     }
 
     // Process and draw the point - implemented by subclasses
-    this.processAndDrawNewPoint(point);
+    // Only if canvases are initialized
+    if (this.canvasesInitialized && this.dynamicCtx) {
+      this.processAndDrawNewPoint(point);
+    }
   }
   
   /**
    * Process a new point and draw it - to be implemented by subclasses
    */
-  processAndDrawNewPoint(point) {
+  processAndDrawNewPoint(_point) {
     // Implement in subclass
   }
 
@@ -200,7 +220,8 @@ export class BaseIndicator {
    * Update the last data point (for live updates)
    */
   updatePoint(point) {
-    if (this.size === 0) return;
+    if (this.size === 0 || !point || typeof point.time !== 'number') return;
+    
     const lastIndex = this.size < this.maxDataPoints
       ? this.size - 1
       : (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
@@ -215,6 +236,8 @@ export class BaseIndicator {
    * Replace all data with a new dataset
    */
   updateData(dataArray = []) {
+    if (!Array.isArray(dataArray)) return;
+    
     const slice = dataArray.slice(-this.maxDataPoints);
     this.data = this.processDataArray(slice);
     this.size = this.data.length;
@@ -232,30 +255,85 @@ export class BaseIndicator {
   /**
    * Render the indicator to a destination canvas
    */
-  render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0, dpr = this.dpr) {
-    if (this.size === 0) return;
+  render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0) {
+    // Initialize canvases if needed
+    if (!this.canvasesInitialized) {
+      this.initializeCanvases();
+    }
     
-    // Ensure we're filling the entire allocated space
+    // Always render Y-axis background first to ensure full height coverage
+    ctx.save();
+    ctx.fillStyle = '#0E1013';
+    ctx.fillRect(x + visibleWidth - this.rightMargin, y, this.rightMargin, visibleHeight);
+    ctx.restore();
+    
+    // Fill the chart area background
     ctx.save();
     ctx.fillStyle = '#000';
-    ctx.fillRect(x, y, visibleWidth, visibleHeight);
+    ctx.fillRect(x, y, visibleWidth - this.rightMargin, visibleHeight);
     
-    // Calculate the maximum panning amount based on the offscreen buffer size.
-    const offscreenBufferWidth = this.dynamicCanvas.width / this.dpr;
-    const maxPan = Math.max(0, offscreenBufferWidth - visibleWidth);
-    const clampedPan = Math.min(maxPan, Math.max(0, panTimeOffset));
-    
-    const sx = clampedPan * this.dpr;
-    const sy = 0;
-    const sw = visibleWidth * this.dpr;
-    const sh = visibleHeight * this.dpr;
-
-    // Draw background (static elements)
-    ctx.drawImage(this.backgroundCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
-    
-    // Draw dynamic content
-    ctx.drawImage(this.dynamicCanvas, sx, sy, sw, sh, x, y, visibleWidth, visibleHeight);
+    // Draw the indicator content if we have data
+    if (this.size > 0 && this.dynamicCanvas && this.dynamicCanvas.width > 0) {
+      // Use panTimeOffset directly like the Chart does
+      const sx = panTimeOffset * this.dpr;
+      const sy = 0;
+      const sw = (visibleWidth - this.rightMargin) * this.dpr; // Exclude Y-axis width
+      const sh = visibleHeight * this.dpr;
+      
+      // Draw background (static elements)
+      if (this.backgroundCanvas) {
+        ctx.drawImage(this.backgroundCanvas, sx, sy, sw, sh, x, y, visibleWidth - this.rightMargin, visibleHeight);
+      }
+      
+      // Draw dynamic content
+      ctx.drawImage(this.dynamicCanvas, sx, sy, sw, sh, x, y, visibleWidth - this.rightMargin, visibleHeight);
+    }
     
     ctx.restore();
+    
+    // Render Y-axis labels and current value on top of background
+    if (this.showYAxis && this.yAxis) {
+      this.renderYAxis(ctx, x + visibleWidth - this.rightMargin, y, this.rightMargin, visibleHeight);
+    }
+  }
+  
+  /**
+   * Render the Y-axis - to be overridden by subclasses
+   */
+  renderYAxis(ctx, x, y, width, height) {
+    // Subclasses should override this to provide their own Y-axis rendering
+    if (this.yAxis) {
+      this.yAxis.render(ctx, x, y, width, height, {
+        showGrid: false,
+        showCurrentValue: false,
+        gridWidth: 0
+      });
+    }
+  }
+  
+  /**
+   * Dispose of resources and clean up memory
+   */
+  dispose() {
+    // Clear canvas references to free memory
+    if (this.dynamicCanvas) {
+      this.dynamicCanvas.width = 0;
+      this.dynamicCanvas.height = 0;
+      this.dynamicCanvas = null;
+      this.dynamicCtx = null;
+    }
+    if (this.backgroundCanvas) {
+      this.backgroundCanvas.width = 0;
+      this.backgroundCanvas.height = 0;
+      this.backgroundCanvas = null;
+      this.backgroundCtx = null;
+    }
+    
+    // Clear data
+    this.data = [];
+    this.size = 0;
+    this.head = 0;
+    this.lastMapping = null;
+    this.canvasesInitialized = false;
   }
 } 

@@ -2,7 +2,7 @@
 	import ChartComponent from '$lib/components/Chart.svelte';
 </script>
 
-<main class="w-screen h-screen p-4">
+<main class="w-screen h-screen">
 	<ChartComponent />
 </main>
 

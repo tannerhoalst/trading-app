@@ -301,13 +301,27 @@ async fn start_futures_trade_and_oi_stream() {
                                     let trade: Trade = raw_trade.into();
                                     // Update builder state with the new trade.
                                     let mut builder = BUILDER.lock().await;
-                                    let _ = builder.process_trade(
+                                    let mut buffer = DATA.lock().await;
+                                    
+                                    if let Some(mut total_data) = builder.process_trade(
                                         trade.price,
                                         trade.quantity,
                                         !trade.is_buyer_maker,
                                         trade.timestamp,
                                         TradeType::Perp,
-                                    );
+                                    ) {
+                                        // Get latest spot price and update the data
+                                        let spot_price = {
+                                            let ls = LATEST_SPOT_PRICE.lock().await;
+                                            *ls
+                                        };
+                                        total_data.candle.spot_close = spot_price;
+                                        buffer.push(total_data.clone());
+                                        println!(
+                                            "[PERP TRADE] Pushed new TotalData for current_time={} with {} trades",
+                                            total_data.current_time, total_data.tape.number_of_trades
+                                        );
+                                    }
                                 }
                                 Err(e) => eprintln!(
                                     "[PERP] Failed to parse trade: {} | Data: {}",

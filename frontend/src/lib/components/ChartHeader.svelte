@@ -208,7 +208,6 @@
 		color: #fff;
 		height: 30px;
 		background-color: #000;
-		transform: translateY(-20px);
 	}
 
 	.chart-header * {
