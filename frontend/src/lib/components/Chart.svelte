@@ -13,6 +13,7 @@
 	let connectionStatus = 'disconnected';
 	let chartContainer;
 	let isInitialized = false;
+	let crosshairEnabled = true;
 
 	// Remember the last times so we know whether to "new" or "update"
 	let lastLoggedTime = null;
@@ -35,7 +36,6 @@
 		
 		connectionStatus = 'connecting';
 		const wsUrl = getWebSocketUrl();
-		console.log('Connecting to:', wsUrl);
 		socket = new WebSocket(wsUrl);
 		
 		socket.onopen = () => {
@@ -46,11 +46,26 @@
 		socket.onmessage = (event) => {
 			try {
 				const payload = JSON.parse(event.data);
-				console.log(JSON.stringify(payload, null, 2));
 				
 				// Check message type
 				if (payload.type === 'historical') {
-					console.log(`📊 Received ${payload.count} unique historical candles`);
+					// Log open interest data from historical candles
+					const oiData = payload.data.map((t, idx) => ({
+						index: idx,
+						time: new Date(t.candle_open_time).toISOString(),
+						open_interest: t.imbalance.open_interest,
+						relative_open_interest: t.imbalance.relative_open_interest
+					}));
+					console.log('📊 OPEN INTEREST - Historical Data:', {
+						count: oiData.length,
+						firstFive: oiData.slice(0, 5),
+						lastFive: oiData.slice(-5),
+						unique_oi_values: [...new Set(oiData.map(d => d.open_interest))],
+						relative_range: {
+							min: Math.min(...oiData.map(d => d.relative_open_interest)),
+							max: Math.max(...oiData.map(d => d.relative_open_interest))
+						}
+					});
 					
 					// Reset tracking variables for historical load
 					lastLoggedTime = null;
@@ -69,11 +84,19 @@
 					// Render once after all historical data is loaded
 					if (chartInstance) {
 						chartInstance.render();
-						console.log(`✅ Historical data loaded and rendered - ${payload.count} candles`);
 					}
 				} else if (payload.type === 'relative_update') {
 					// Handle relative value updates
-					console.log(`📈 Received ${payload.updates.length} relative value updates`);
+					// Log open interest updates
+					const oiUpdates = payload.updates.map(u => ({
+						time: new Date(u.candle_open_time).toISOString(),
+						open_interest: u.open_interest,
+						relative_open_interest: u.relative_open_interest
+					}));
+					console.log('📈 OPEN INTEREST - Relative Updates:', {
+						count: oiUpdates.length,
+						updates: oiUpdates.slice(-10) // Last 10 updates
+					});
 					processRelativeUpdates(payload.updates);
 					if (chartInstance) {
 						chartInstance.render();
@@ -115,7 +138,6 @@
 			if (reconnectAttempts < maxReconnectAttempts && isInitialized) {
 				reconnectAttempts++;
 				setTimeout(() => {
-					console.log(`Reconnecting... (attempt ${reconnectAttempts}/${maxReconnectAttempts})`);
 					initializeWebSocket();
 				}, reconnectDelay);
 			}
@@ -144,12 +166,14 @@
 			const perpPoint = {
 				time: openMs,
 				imb: t.imbalance.relative_perp_imbalance,
-				oi: t.imbalance.relative_open_interest
+				oi: t.imbalance.relative_open_interest,
+				oi_actual: t.imbalance.open_interest // actual value for y-axis labels
 			};
 
 			const premPoint = {
 				time: openMs,
-				raw: t.premium.relative_premium
+				raw: t.premium.relative_premium,
+				premium_actual: t.premium.premium // actual value for y-axis labels
 			};
 
 			const deviationPoint = {
@@ -190,16 +214,17 @@
 				chartInstance.updatePerpImbalance({
 					time: openMs,
 					imb: update.relative_perp_imbalance,
-					oi: update.relative_open_interest
+					oi: update.relative_open_interest,
+					oi_actual: update.open_interest
 				});
 				
 				// Update premium relative value
 				chartInstance.updatePremium({
 					time: openMs,
-					raw: update.relative_premium
+					raw: update.relative_premium,
+					premium_actual: update.premium
 				});
 			}
-			console.log(`✅ Updated ${updates.length} data points with new relative values`);
 		} catch (error) {
 			console.error('Error processing relative updates:', error);
 		}
@@ -231,13 +256,15 @@
 			const perpPoint = {
 				time: openMs,
 				imb: t.imbalance.relative_perp_imbalance,
-				oi: t.imbalance.relative_open_interest
+				oi: t.imbalance.relative_open_interest,
+				oi_actual: t.imbalance.open_interest // actual value for y-axis labels
 			};
 
 			// 1d) premium panel
 			const premPoint = {
 				time: openMs,
-				raw: t.premium.relative_premium
+				raw: t.premium.relative_premium,
+				premium_actual: t.premium.premium // actual value for y-axis labels
 			};
 
 			// 1e) deviation bands
@@ -253,7 +280,12 @@
 			// 2. Apply data to chart
 			if (lastCandleOpenTime === null || t.candle_open_time !== lastCandleOpenTime) {
 				// New candle
-				console.log(`New candle at ${new Date(openMs).toISOString()}`);
+				// Log open interest for new candles
+				console.log(`📊 OPEN INTEREST - New Candle:`, {
+					time: new Date(openMs).toISOString(),
+					open_interest: t.imbalance.open_interest,
+					relative_open_interest: t.imbalance.relative_open_interest
+				});
 				lastCandleOpenTime = t.candle_open_time;
 				chartInstance.newCandle(candlePoint);
 				chartInstance.newTapeSpeed(tapePoint);
@@ -262,6 +294,14 @@
 				chartInstance.newBands(deviationPoint);
 			} else {
 				// Update existing candle
+				// Log open interest updates periodically (every 10th update to avoid spam)
+				if (Math.random() < 0.1) { // 10% chance to log
+					console.log(`📈 OPEN INTEREST - Live Update:`, {
+						time: new Date(openMs).toISOString(),
+						open_interest: t.imbalance.open_interest,
+						relative_open_interest: t.imbalance.relative_open_interest
+					});
+				}
 				chartInstance.updateCandle(candlePoint);
 				chartInstance.updateTapeSpeed(tapePoint);
 				chartInstance.updatePerpImbalance(perpPoint);
@@ -418,6 +458,12 @@
 			connectionStatus={connectionStatus} 
 			{reconnectAttempts}
 			{maxReconnectAttempts}
+			bind:crosshairEnabled
+			onCrosshairToggle={(enabled) => {
+				if (overlayInstance) {
+					overlayInstance.setEnabled(enabled);
+				}
+			}}
 		/>
 	</div>
 	<div class="chart-area" bind:this={chartContainer}>

@@ -16,11 +16,12 @@ export class Premium extends BaseIndicator {
     
     // Key for data point values
     this.valueKey = options.valueKey || 'raw';
+    this.actualPremiumKey = options.actualPremiumKey || 'premium_actual'; // Key for actual premium values (for y-axis)
     
     // Candlestick renderer for premium
     this.candlestick = new Candlestick({
-      upColor: options.upColor || '#651319',
-      downColor: options.downColor || '#196513',
+      upColor: options.upColor || '#651319',  // Red 
+      downColor: options.downColor || '#196513',  // Green
       borderUpColor: options.borderUpColor || '#651319',
       borderDownColor: options.borderDownColor || '#196513',
       wickUpColor: options.wickUpColor || '#651319',
@@ -79,13 +80,16 @@ export class Premium extends BaseIndicator {
       const y = this.calculatePixelY(value);
       
       // Create a candle object based on premium direction
+      // Note: We swap open/close to get the right colors
       let candle;
       if (value >= 0) {
-        // Positive premium: candle extends down from midline
-        candle = { open: midY, close: y, high: midY, low: y };
+        // Positive premium (above midline): should be red
+        // Set close > open to trigger "up" color (which we set to red)
+        candle = { open: y, close: midY, high: midY, low: y };
       } else {
-        // Negative premium: candle extends up from midline
-        candle = { open: midY, close: y, high: y, low: midY };
+        // Negative premium (below midline): should be green  
+        // Set close < open to trigger "down" color (which we set to green)
+        candle = { open: y, close: midY, high: y, low: midY };
       }
       
       // Center the candle in its column
@@ -165,6 +169,7 @@ export class Premium extends BaseIndicator {
       // Create a normalized point structure
       const newPoint = { time: pt.time };
       newPoint[this.valueKey] = pt[this.valueKey] ?? pt.raw ?? pt.premium?.raw ?? 0;
+      newPoint[this.actualPremiumKey] = pt[this.actualPremiumKey] ?? pt.premium_actual ?? pt.premium?.premium ?? (newPoint[this.valueKey] * 100);
       return newPoint;
     });
   }
@@ -175,24 +180,68 @@ export class Premium extends BaseIndicator {
   renderYAxis(ctx, x, y, width, height) {
     if (!this.yAxis) return;
     
-    // Update range for premium values (multiply by 100 for percentage display)
-    this.yAxis.updateRange(-this.maxAbsPremium * 100, this.maxAbsPremium * 100);
+    // Get actual premium values for display
+    let minActualPremium = -0.1; // Default min (-0.1%)
+    let maxActualPremium = 0.1;  // Default max (0.1%)
+    let currentActualPremium = 0;
+    let currentRelativePremium = 0;
     
-    // Get current premium value from last data point (multiply by 100 for percentage)
     if (this.size > 0) {
+      const ordered = this.getOrderedData();
+      
+      // Get all actual premium values (already in decimal format from backend)
+      const actualValues = ordered
+        .map(pt => pt[this.actualPremiumKey] || 0)
+        .filter(v => !isNaN(v));
+      
+      if (actualValues.length > 0) {
+        minActualPremium = Math.min(...actualValues);
+        maxActualPremium = Math.max(...actualValues);
+        
+        // Add some padding to the range
+        const range = maxActualPremium - minActualPremium;
+        if (range < 0.001) {
+          // If range is very small, add padding
+          const center = (maxActualPremium + minActualPremium) / 2;
+          minActualPremium = center - 0.05;
+          maxActualPremium = center + 0.05;
+        }
+      }
+      
+      // Get current values from last data point
       const lastData = this.getData(this.size - 1);
       if (lastData) {
-        const premiumValue = (lastData[this.valueKey] || 0) * 100; // Convert to percentage
-        this.yAxis.setCurrentValue(premiumValue);
+        currentActualPremium = lastData[this.actualPremiumKey] || 0;
+        currentRelativePremium = lastData[this.valueKey] || 0; // This is the relative value (-1 to 1)
       }
     }
     
-    // Render the axis with percentage formatting
+    // Set the range to actual premium values for display (as raw decimals)
+    this.yAxis.updateRange(minActualPremium, maxActualPremium);
+    
+    // Override the valueToY function to properly position the current value box
+    const originalValueToY = this.yAxis.valueToY.bind(this.yAxis);
+    this.yAxis.valueToY = (value, yOffset = 0) => {
+      // For the current value box, use relative position
+      if (value === currentActualPremium) {
+        // Map relative value (-1 to 1) to pixel position
+        // maxAbsPremium represents the max relative value we've seen
+        const midY = this.visibleHeight / 2;
+        return yOffset + midY - (currentRelativePremium / this.maxAbsPremium) * midY;
+      }
+      // For tick marks, use normal distribution
+      return originalValueToY(value, yOffset);
+    };
+    
+    // Set the actual premium value to display
+    this.yAxis.setCurrentValue(currentActualPremium);
+    
+    // Render the axis with custom decimal formatting
     this.yAxis.render(ctx, x, y, width, height, {
       showGrid: false,
       showCurrentValue: true,
       gridWidth: 0,
-      formatOptions: { isPercentage: true }
+      formatOptions: { forceDecimals: 6 } // Show full precision
     });
   }
   

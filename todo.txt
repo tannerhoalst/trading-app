@@ -3,39 +3,32 @@ verify backend users circular buffer.
 ensure the frontend recieves the data stores in the buffer, when initially connecting. 
 
 
-another issue is that the relative open interest feild isnt being properly passwed to the frontend, ie:
-"open_interest": 88578.48,
-"relative_open_interest": 0,
+frontend issues: 
+-sometimes the y values of different y-axis sections of the page, overlap into the other page, which can 
+make it hard to read. can we make it so that the number get cut off/trunkaded vertically, 
+that way the indicators look more clean. 
 
-the relative open interest is determined by 3 variables:
-the open interest high of the rolling week
-the open interest low of the rolling week
-and the current open interest value
+for the perp imbalance indicator. the y-axis values are suppose to be the "open_interest" values
+and the height of the line and the level of the y-axis current price bar, is supposed to be determined by 
+the "relative_open_interest" value. 
 
-and basically the relative open interest is a value between 0 and 100
-0 if it is equal to the open interest high of the rolling week
-and 100 if the current open interest is equal to the low of the rolling week
-and basically whatever possible values in between based on how in between it is of the high and low of the rolling week
-
-we also need to ensure that when there is a new high or a new low for the rolling week, the backend recalculates each relative value,
-it then sends this array of the relative values to the frontend, so that it can be replotted. 
-
-perhaps i should the same for tape speed, perp imbalance, and premium
-where it can send the new relative values? so the frontend can update it?
-
-would this be a good practace, and if so, can you ensure that i have that?
+and the same goes for the premium y-axis labels and current price y-axis box. the labels are suppose to come from the 
+"premium" value and the height of the candles and the level of the current price box comes from "relative_premium"
 
 
-another thing we need to ensure is that when the extreme is no longer part of this week, ie it was an extreme value,
-but now a week has passed, and now it is no longer in the buffer, that it recalculates all the relative values
-
-also i though the best way to handle all of the values would be by using a "SegmentTree" ie. tape speed tree, etc. 
-is that correct? is that the optimal / best way to do that?
-
-
-we currently have pi_update.sh scripts, but can we also make a script to prune 
-all of the data we have collected / stored so far?
-i have been collecting data on my raspberry pi all day, but i believe that the formulas i was
-using for calculations may have been incorrect , so i want to delete it all.
-can you help me create a script to do this? maybe first try to understand how the data is being stored, 
-from the backend, then create the script. 
+> it still doesnt really seem to be drawing the white line for all the open interst values?\                          │
+│   \                                                                                                                   │
+│   for example this is what i see for some of my historical data, (previous trading data that loads when a user first  │
+│   connects: "open_interest": 88469.145,                                                                               │
+│           "relative_open_interest": 50,)\                                                                             │
+│   \                                                                                                                   │
+│   but it isnt drawing the white line. basically each x value is determined by time, and each y value of the line is   │
+│   deteremined by the relative open interest. 0 is the bottom. 100 is the top.\                                        │
+│   \                                                                                                                   │
+│   in the data we have, i think most of it is at 50, since we currently dont have much open interest data. so likely   │
+│   the min and the max is the same so its just 50. that should basically mean there is a flag white horizontal line    │
+│   in the middle of the perp imbalance indicator. \                                                                    │
+│   \                                                                                                                   │
+│   also another problem is i dont even see the current open interest box, for the perp imbalance indicator. \          │
+│   \                                                                                                                   │
+│   so im not really sure what could be causing this, but could you help me fix it?    

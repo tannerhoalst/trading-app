@@ -196,6 +196,11 @@ export class YAxis {
 		// Save context state
 		ctx.save();
 		
+		// Set clipping region to prevent overflow
+		ctx.beginPath();
+		ctx.rect(x, y, width, height);
+		ctx.clip();
+		
 		// Clear axis area
 		ctx.fillStyle = this.backgroundColor;
 		ctx.fillRect(x, y, width, height);

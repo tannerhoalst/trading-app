@@ -16,6 +16,7 @@ export class PerpImbalance extends BaseIndicator {
     // Keys for data points
     this.imbKey = options.imbKey || 'imb';
     this.oiKey = options.oiKey || 'oi';
+    this.oiActualKey = options.oiActualKey || 'oi_actual'; // Key for actual OI values (for y-axis)
     
     // Line renderer for open interest line
     this.lineRenderer = new Line({
@@ -28,13 +29,16 @@ export class PerpImbalance extends BaseIndicator {
   }
 
   /**
-   * Map a value to pixel Y around center (for open interest)
-   * @param {number} value - Open interest value
+   * Map a value to pixel Y (for open interest)
+   * @param {number} value - Open interest value (0 to 100)
    * @return {number} y-coordinate
    */
   calculatePixelY(value) {
-    const midY = this.visibleHeight / 2;
-    return midY - (value / this.maxAbsOI) * midY;
+    // Value ranges from 0 to 100
+    // 0 = bottom of chart (visibleHeight)
+    // 100 = top of chart (0)
+    const normalizedValue = Math.max(0, Math.min(100, value)); // Clamp between 0 and 100
+    return this.visibleHeight * (1 - normalizedValue / 100);
   }
 
   /**
@@ -64,6 +68,7 @@ export class PerpImbalance extends BaseIndicator {
   updatePixelMapFull() {
     const ordered = this.getOrderedData();
     const columnWidth = this.totalChartWidth / this.maxDataPoints;
+    
 
     // Clear canvas
     this.dynamicCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
@@ -77,9 +82,7 @@ export class PerpImbalance extends BaseIndicator {
       this.dynamicCtx.fillRect(x, 0, columnWidth, this.visibleHeight);
     });
 
-    // 2. Calculate scaling factor for OI line
-    const valuesOI = ordered.map(pt => pt[this.oiKey] || 0);
-    this.maxAbsOI = Math.max(...valuesOI.map(v => Math.abs(v)), 1);
+    // 2. No scaling needed - values are already 0-100
 
     // 3. Build line mappings for open interest
     const mappings = ordered.map((pt, i) => ({
@@ -92,13 +95,13 @@ export class PerpImbalance extends BaseIndicator {
     // 4. Draw the OI line
     if (mappings.length > 0) {
       this.dynamicCtx.save();
+      this.dynamicCtx.strokeStyle = this.lineRenderer.options.lineColor || '#ffffff';
+      this.dynamicCtx.lineWidth = this.lineRenderer.options.lineWidth || 2;
       this.dynamicCtx.beginPath();
       this.dynamicCtx.moveTo(mappings[0].x, mappings[0].y);
       for (let i = 1; i < mappings.length; i++) {
         this.dynamicCtx.lineTo(mappings[i].x, mappings[i].y);
       }
-      this.dynamicCtx.strokeStyle = this.lineRenderer.options.lineColor;
-      this.dynamicCtx.lineWidth = this.lineRenderer.options.lineWidth;
       this.dynamicCtx.stroke();
       this.dynamicCtx.restore();
     }
@@ -137,12 +140,7 @@ export class PerpImbalance extends BaseIndicator {
     const oi = point[this.oiKey] || 0;
     const columnWidth = this.totalChartWidth / this.maxDataPoints;
     
-    // Check if we need to rescale
-    if (Math.abs(oi) > this.maxAbsOI) {
-      this.maxAbsOI = Math.abs(oi);
-      this.updatePixelMapFull();
-      return;
-    }
+    // Values are already normalized 0-100, no rescaling needed
     
     // Fill background color for imbalance
     const x = this.size < this.maxDataPoints 
@@ -188,7 +186,8 @@ export class PerpImbalance extends BaseIndicator {
       return {
         time: pt.time,
         [this.imbKey]: pt[this.imbKey] ?? pt.imb ?? 0,
-        [this.oiKey]: pt[this.oiKey] ?? pt.oi ?? 0
+        [this.oiKey]: pt[this.oiKey] ?? pt.oi ?? 0,
+        [this.oiActualKey]: pt[this.oiActualKey] ?? pt.oi_actual ?? pt[this.oiKey] ?? 0
       };
     });
   }
@@ -199,23 +198,65 @@ export class PerpImbalance extends BaseIndicator {
   renderYAxis(ctx, x, y, width, height) {
     if (!this.yAxis) return;
     
-    // Update range for OI values (-maxAbsOI to +maxAbsOI)
-    this.yAxis.updateRange(-this.maxAbsOI, this.maxAbsOI);
+    // Get actual OI values for display
+    let minActualOI = 0;
+    let maxActualOI = 100000; // Default max
+    let currentActualOI = 0;
+    let currentRelativeOI = 50; // Default to middle
     
-    // Get current OI value from last data point
     if (this.size > 0) {
+      const ordered = this.getOrderedData();
+      
+      // Get all actual OI values
+      const actualValues = ordered
+        .map(pt => pt[this.oiActualKey] || 0)
+        .filter(v => v > 0); // Filter out zeros
+      
+      if (actualValues.length > 0) {
+        minActualOI = Math.min(...actualValues);
+        maxActualOI = Math.max(...actualValues);
+        
+        // Add some padding to the range
+        const range = maxActualOI - minActualOI;
+        if (range < 1000) {
+          // If range is very small, add padding
+          minActualOI -= 1000;
+          maxActualOI += 1000;
+        }
+      }
+      
+      // Get current values from last data point
       const lastData = this.getData(this.size - 1);
       if (lastData) {
-        this.yAxis.setCurrentValue(lastData[this.oiKey] || 0);
+        currentActualOI = lastData[this.oiActualKey] || 0;
+        currentRelativeOI = lastData[this.oiKey] || 50;
       }
     }
+    
+    // Set the range to actual OI values for display
+    this.yAxis.updateRange(minActualOI, maxActualOI);
+    
+    // Override the valueToY function to properly position the current value box
+    const originalValueToY = this.yAxis.valueToY.bind(this.yAxis);
+    this.yAxis.valueToY = (value, yOffset = 0) => {
+      // For the current value box, use relative position
+      if (value === currentActualOI && currentActualOI > 0) {
+        // Map relative value (0-100) to pixel position
+        return yOffset + this.visibleHeight * (1 - currentRelativeOI / 100);
+      }
+      // For tick marks, use normal distribution
+      return originalValueToY(value, yOffset);
+    };
+    
+    // Set the actual OI value to display
+    this.yAxis.setCurrentValue(currentActualOI);
     
     // Render the axis with standard number formatting
     this.yAxis.render(ctx, x, y, width, height, {
       showGrid: false,
       showCurrentValue: true,
       gridWidth: 0,
-      formatOptions: { forceDecimals: 2 }
+      formatOptions: { forceDecimals: 0 } // No decimals for 0-100 range
     });
   }
   

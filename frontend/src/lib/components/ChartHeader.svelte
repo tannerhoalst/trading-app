@@ -6,6 +6,8 @@
 	export let connectionStatus = 'disconnected';
 	export let reconnectAttempts = 0;
 	export let maxReconnectAttempts = 5;
+	export let crosshairEnabled = true;
+	export let onCrosshairToggle = () => {};
 
 	let selectedTimeframe = '1m';
 	const timeframes = ['15s', '1m', '5m', '15m', '30m', '1h'];
@@ -13,6 +15,7 @@
 	let selectedPair = 'BTC';
 	let showPairMenu = false;
 	let showTimeframeMenu = false;
+	let showSettingsMenu = false;
 	
 	const availablePairs = [
 		'BTC',
@@ -142,6 +145,11 @@
 		selectedPair = pair;
 		showPairMenu = false;
 	}
+	
+	function handleCrosshairToggle() {
+		crosshairEnabled = !crosshairEnabled;
+		onCrosshairToggle(crosshairEnabled);
+	}
 </script>
 
 <!-- Unified horizontal header row -->
@@ -159,6 +167,42 @@
 					<span>{pair}USDT</span>
 				</button>
 			{/each}
+		</div>
+	</HeaderButton>
+
+	<!-- Settings/Lab button -->
+	<HeaderButton bind:showMenu={showSettingsMenu} alignMenu="left">
+		<div slot="content" class="button-content">
+			<svg class="lab-icon" viewBox="0 0 24 24" width="16" height="16">
+				<!-- Lab beaker/flask icon with finance twist -->
+				<path d="M 9 2 L 9 8 L 5 18 C 4.5 19.5 5.5 21 7 21 L 17 21 C 18.5 21 19.5 19.5 19 18 L 15 8 L 15 2" 
+					stroke="currentColor" 
+					stroke-width="1.5" 
+					fill="none" 
+					stroke-linecap="round" 
+					stroke-linejoin="round"/>
+				<!-- Top opening -->
+				<path d="M 7 2 L 17 2" 
+					stroke="currentColor" 
+					stroke-width="1.5" 
+					stroke-linecap="round"/>
+				<!-- Liquid/chart lines inside -->
+				<path d="M 7 15 L 17 15" 
+					stroke="currentColor" 
+					stroke-width="1" 
+					opacity="0.5"/>
+				<path d="M 8 12 L 10 14 L 12 11 L 14 13 L 16 12" 
+					stroke="currentColor" 
+					stroke-width="1" 
+					fill="none" 
+					opacity="0.7"/>
+			</svg>
+		</div>
+		<div slot="menu" class="menu-content settings-menu">
+			<button class="menu-item" on:click={handleCrosshairToggle}>
+				<span class="checkbox">{crosshairEnabled ? '☑' : '☐'}</span>
+				<span>Crosshair</span>
+			</button>
 		</div>
 	</HeaderButton>
 
@@ -238,6 +282,12 @@
 		color: rgb(209, 213, 219);
 	}
 	
+	.lab-icon {
+		color: rgb(209, 213, 219);
+		width: 16px;
+		height: 16px;
+	}
+	
 	
 	.menu-content {
 		max-height: 300px;
@@ -264,6 +314,15 @@
 	
 	.menu-item:hover {
 		background-color: rgba(255, 255, 255, 0.1);
+	}
+	
+	.settings-menu {
+		min-width: 120px;
+	}
+	
+	.checkbox {
+		margin-right: 4px;
+		font-family: monospace;
 	}
 	
 	.connection-button {

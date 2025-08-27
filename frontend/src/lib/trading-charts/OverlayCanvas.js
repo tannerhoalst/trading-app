@@ -19,8 +19,9 @@ export class OverlayCanvas {
 			dashPattern: [2, 2] // Tighter dash pattern for visibility
 		});
 
-		// Initialize crosshair as visible (was defaulting to hidden)
-		this.crosshair.setVisible(true);
+		// Initialize crosshair state
+		this.enabled = true; // Track whether crosshair should be shown
+		this.crosshair.setVisible(this.enabled);
 		
 		// Initial mouse position (center)
 		const rect = canvas.getBoundingClientRect();
@@ -74,9 +75,11 @@ export class OverlayCanvas {
 			this.crosshair.updatePosition(mouseX, mouseY);
 		}
 		
-		// Always ensure crosshair is visible and render
-		this.crosshair.setVisible(true);
-		this.renderCrosshair();
+		// Update crosshair position and render if enabled
+		if (this.enabled) {
+			this.crosshair.setVisible(true);
+			this.renderCrosshair();
+		}
 	}
 	
 	_handleMouseDown(e) {
@@ -95,8 +98,8 @@ export class OverlayCanvas {
 	}
 	
 	_handleMouseLeave() {
-		// Only hide the crosshair if not dragging
-		if (!this.isDragging) {
+		// Only hide the crosshair if not dragging and crosshair is enabled
+		if (!this.isDragging && this.enabled) {
 			this.crosshair.setVisible(false);
 			this.renderCrosshair();
 		}
@@ -106,11 +109,11 @@ export class OverlayCanvas {
 		// Clear the canvas
 		this.ctx.clearRect(0, 0, this.width, this.height);
 
-		// Make sure we can see the crosshair
-		this.crosshair.setVisible(true);
-
-		// Render the crosshair
-		this.crosshair.render(this.ctx, this.width, this.height);
+		// Render the crosshair only if enabled
+		if (this.enabled) {
+			this.crosshair.setVisible(true);
+			this.crosshair.render(this.ctx, this.width, this.height);
+		}
 	}
 
 	handleResize(width, height) {
@@ -119,6 +122,22 @@ export class OverlayCanvas {
 		this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		this.ctx.imageSmoothingEnabled = false;
 		this.renderCrosshair();
+	}
+	
+	/**
+	 * Enable or disable the crosshair
+	 */
+	setEnabled(enabled) {
+		if (!this.crosshair) return;
+		this.enabled = enabled;
+		this.crosshair.setVisible(enabled);
+		if (!enabled) {
+			// Clear the canvas when disabling
+			this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+		} else {
+			// Re-render when enabling
+			this.renderCrosshair();
+		}
 	}
 
 	onMouseMove(e) {
