@@ -442,6 +442,11 @@ async fn start_futures_trade_and_oi_stream() {
                         s if s.ends_with("@openInterest") => {
                             match serde_json::from_value::<OpenInterestUpdate>(data_field.clone()) {
                                 Ok(oi) => {
+                                    // Log first successful open interest message as connection confirmation
+                                    static FIRST_OI: std::sync::Once = std::sync::Once::new();
+                                    FIRST_OI.call_once(|| {
+                                        println!("Connected to Binance OPEN INTEREST stream");
+                                    });
                                     let open_interest: f64 = oi.open_interest.parse().unwrap_or(0.0);
                                     let event_time = oi.event_time.unwrap_or_else(|| {
                                         use std::time::{SystemTime, UNIX_EPOCH};
