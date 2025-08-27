@@ -232,6 +232,13 @@ export class ChartCanvas {
 	}
 	
 	// Clean up resources
+	setBandsEnabled(enabled) {
+		if (this.chart) {
+			this.chart.setBandsEnabled(enabled);
+			this.render(); // Re-render the entire chart
+		}
+	}
+
 	dispose() {
 		// Dispose chart
 		if (this.chart && this.chart.dispose) {

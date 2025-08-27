@@ -8,6 +8,8 @@
 	export let maxReconnectAttempts = 5;
 	export let crosshairEnabled = true;
 	export let onCrosshairToggle = () => {};
+	export let deviationBandsEnabled = true;
+	export let onDeviationBandsToggle = () => {};
 
 	let selectedTimeframe = '1m';
 	const timeframes = ['15s', '1m', '5m', '15m', '30m', '1h'];
@@ -150,6 +152,11 @@
 		crosshairEnabled = !crosshairEnabled;
 		onCrosshairToggle(crosshairEnabled);
 	}
+	
+	function handleDeviationBandsToggle() {
+		deviationBandsEnabled = !deviationBandsEnabled;
+		onDeviationBandsToggle(deviationBandsEnabled);
+	}
 </script>
 
 <!-- Unified horizontal header row -->
@@ -202,6 +209,10 @@
 			<button class="menu-item" on:click={handleCrosshairToggle}>
 				<span class="checkbox">{crosshairEnabled ? '☑' : '☐'}</span>
 				<span>Crosshair</span>
+			</button>
+			<button class="menu-item" on:click={handleDeviationBandsToggle}>
+				<span class="checkbox">{deviationBandsEnabled ? '☑' : '☐'}</span>
+				<span>Deviation Bands</span>
 			</button>
 		</div>
 	</HeaderButton>

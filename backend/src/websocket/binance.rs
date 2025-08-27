@@ -497,7 +497,7 @@ async fn start_futures_trade_and_oi_stream() {
                                     
                                     // Enhanced logging with change percentage
                                     let change_pct = if prev_oi != 0.0 {
-                                        ((open_interest - prev_oi) / prev_oi * 100.0)
+                                        (open_interest - prev_oi) / prev_oi * 100.0
                                     } else {
                                         0.0
                                     };

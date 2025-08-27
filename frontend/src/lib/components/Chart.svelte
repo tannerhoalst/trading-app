@@ -14,6 +14,7 @@
 	let chartContainer;
 	let isInitialized = false;
 	let crosshairEnabled = true;
+	let deviationBandsEnabled = true;
 
 	// Remember the last times so we know whether to "new" or "update"
 	let lastLoggedTime = null;
@@ -462,6 +463,12 @@
 			onCrosshairToggle={(enabled) => {
 				if (overlayInstance) {
 					overlayInstance.setEnabled(enabled);
+				}
+			}}
+			bind:deviationBandsEnabled
+			onDeviationBandsToggle={(enabled) => {
+				if (chartInstance) {
+					chartInstance.setBandsEnabled(enabled);
 				}
 			}}
 		/>

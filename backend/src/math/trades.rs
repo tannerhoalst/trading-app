@@ -1,7 +1,6 @@
 use crate::math::types::{
     Candle, DeviationBand, PerpImbalance, PremiumIndex, TapeSpeed, TotalData,
 };
-use std::collections::VecDeque;
 use std::time::Duration;
 
 /// Helper function to get the current Unix timestamp (in milli-seconds)
@@ -11,12 +10,6 @@ fn current_unix_time() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
-}
-
-#[derive(Debug, Clone)]
-pub struct OpenInterestUpdate {
-    pub value: f64,
-    pub timestamp: u64,
 }
 
 #[derive(Debug)]
@@ -31,7 +24,6 @@ pub struct CandlestickBuilder {
     cumulative_spot_volume_delta: f64,
     latest_spot_price: f64,
     latest_open_interest: f64,  // Current open interest value
-    open_interest_history: VecDeque<OpenInterestUpdate>,  // History for tracking changes
     open_interest_at_candle_start: f64,  // OI at start of current candle
     last_open_interest_update_time: u64,  // Timestamp of last OI update
     interval: Duration,
@@ -69,28 +61,6 @@ impl CandlestickBuilder {
         // Update tracking
         self.latest_open_interest = open_interest;
         self.last_open_interest_update_time = now;
-        
-        // Store in history (keep last 100 updates for analysis)
-        self.open_interest_history.push_back(OpenInterestUpdate {
-            value: open_interest,
-            timestamp: now,
-        });
-        
-        // Maintain reasonable history size
-        while self.open_interest_history.len() > 100 {
-            self.open_interest_history.pop_front();
-        }
-    }
-    
-    pub fn get_open_interest_for_timestamp(&self, timestamp: u64) -> f64 {
-        // Find the most recent OI update before or at the given timestamp
-        for update in self.open_interest_history.iter().rev() {
-            if update.timestamp <= timestamp {
-                return update.value;
-            }
-        }
-        // If no historical data, return current value
-        self.latest_open_interest
     }
 
     pub fn new(interval_secs: u64) -> Self {
@@ -105,7 +75,6 @@ impl CandlestickBuilder {
             cumulative_spot_volume_delta: 0.0,
             latest_spot_price: 0.0,
             latest_open_interest: 0.0,
-            open_interest_history: VecDeque::new(),
             open_interest_at_candle_start: 0.0,
             last_open_interest_update_time: 0,
             interval: Duration::from_secs(interval_secs),

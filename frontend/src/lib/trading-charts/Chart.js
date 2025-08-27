@@ -30,6 +30,7 @@ export class Chart {
 			lineColor: config.bandsLineColor,
 			lineWidth: config.bandsLineWidth
 		});
+		this.bandsEnabled = true; // Toggle for showing/hiding bands
 
 		this.panTimeOffset = 0;
 		this.panPriceOffset = 0;
@@ -145,8 +146,16 @@ export class Chart {
 			return xLeftDevice / this.dpr + w / 2;
 		};
 
-		// draw VWAP & inner/outer bands
-		this.deviationBands.render(this.offscreenCtx, bandPoints, xMapper, yMapper);
+		// draw VWAP & inner/outer bands (only if enabled)
+		if (this.bandsEnabled) {
+			this.deviationBands.render(this.offscreenCtx, bandPoints, xMapper, yMapper);
+		}
+	}
+
+	setBandsEnabled(enabled) {
+		this.bandsEnabled = enabled;
+		// Force a full re-render
+		this.updatePixelMapFull();
 	}
 
 	updatePixelMapNewCandle(candle, bands) {

@@ -13,7 +13,7 @@ cd /mnt/ssd/trading-app
 bash ./scripts/pi_update.sh
 # or
 bash ./scripts/prune_data.sh
-sudo systemctl stop trading-collector
+sudo systemctl start trading-collector
 ```
 
 ### View Live Logs
