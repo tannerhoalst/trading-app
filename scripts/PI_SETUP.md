@@ -11,6 +11,8 @@ ps aux | grep trading
 ```bash
 cd /mnt/ssd/trading-app
 bash ./scripts/pi_update.sh
+# or
+bash ./scripts/prune_data.sh
 ```
 
 ### View Live Logs

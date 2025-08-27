@@ -1,7 +1,7 @@
 #!/bin/bash
 
-# Script to prune all collected trading data
-# This will delete all stored trade data from the Raspberry Pi
+# Script to prune all collected trading data on Raspberry Pi
+# This will delete all stored trade data from the SSD
 
 set -e  # Exit on error
 
@@ -11,9 +11,9 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
-# Configuration
-DATA_DIR="$HOME/trading-app/backend/trade_data"
-BACKUP_DIR="$HOME/trading-app-data-backup-$(date +%Y%m%d_%H%M%S)"
+# Configuration - using SSD mount path
+DATA_DIR="/mnt/ssd/trading-app/backend/trade_data"
+BACKUP_DIR="/mnt/ssd/trading-app-data-backup-$(date +%Y%m%d_%H%M%S)"
 
 # Function to print colored messages
 print_message() {
@@ -22,31 +22,14 @@ print_message() {
     echo -e "${color}${message}${NC}"
 }
 
-# Check if running on Pi or locally
-if [ -d "$DATA_DIR" ]; then
-    print_message "$GREEN" "Found local data directory: $DATA_DIR"
-    TARGET_DIR="$DATA_DIR"
-elif [ -n "$1" ] && [ "$1" == "--remote" ]; then
-    # Remote pruning via SSH
-    PI_HOST="${2:-raspberrypi.local}"
-    print_message "$YELLOW" "Pruning data on remote Pi: $PI_HOST"
-    
-    # Check if Pi is reachable
-    if ! ping -c 1 "$PI_HOST" > /dev/null 2>&1; then
-        print_message "$RED" "Error: Cannot reach $PI_HOST"
-        exit 1
-    fi
-    
-    # Execute pruning on Pi
-    ssh "pi@$PI_HOST" 'bash -s' < "$0"
-    exit $?
-else
+# Check if data directory exists
+if [ ! -d "$DATA_DIR" ]; then
     print_message "$RED" "Error: Data directory not found at $DATA_DIR"
-    print_message "$YELLOW" "Usage: $0 [--remote [hostname]]"
-    print_message "$YELLOW" "  Run without arguments to prune local data"
-    print_message "$YELLOW" "  Use --remote to prune data on Raspberry Pi"
+    print_message "$YELLOW" "Please ensure the trading-app is properly installed on the SSD"
     exit 1
 fi
+
+TARGET_DIR="$DATA_DIR"
 
 # Show current data usage
 print_message "$YELLOW" "\n📊 Current data storage status:"
