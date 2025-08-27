@@ -1,6 +1,7 @@
 use crate::math::types::{
     Candle, DeviationBand, PerpImbalance, PremiumIndex, TapeSpeed, TotalData,
 };
+use std::collections::VecDeque;
 use std::time::Duration;
 
 /// Helper function to get the current Unix timestamp (in milli-seconds)
@@ -10,6 +11,12 @@ fn current_unix_time() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenInterestUpdate {
+    pub value: f64,
+    pub timestamp: u64,
 }
 
 #[derive(Debug)]
@@ -23,7 +30,10 @@ pub struct CandlestickBuilder {
     cumulative_perp_volume_delta: f64,
     cumulative_spot_volume_delta: f64,
     latest_spot_price: f64,
-    latest_open_interest: f64,  // Track latest open interest value
+    latest_open_interest: f64,  // Current open interest value
+    open_interest_history: VecDeque<OpenInterestUpdate>,  // History for tracking changes
+    open_interest_at_candle_start: f64,  // OI at start of current candle
+    last_open_interest_update_time: u64,  // Timestamp of last OI update
     interval: Duration,
     last_computed_bands: DeviationBand,  // Cache the last computed bands
 }
@@ -35,8 +45,52 @@ pub enum TradeType {
 }
 
 impl CandlestickBuilder {
+    pub fn get_latest_open_interest(&self) -> f64 {
+        self.latest_open_interest
+    }
+    
     pub fn update_open_interest(&mut self, open_interest: f64) {
+        let now = current_unix_time();
+        
+        // Log significant changes (> 0.01% change)
+        let change_pct = if self.latest_open_interest != 0.0 {
+            ((open_interest - self.latest_open_interest) / self.latest_open_interest * 100.0).abs()
+        } else {
+            100.0
+        };
+        
+        if change_pct > 0.01 {
+            println!(
+                "[OI UPDATE] {} -> {} BTC ({:.3}% change) at {}",
+                self.latest_open_interest, open_interest, change_pct, now
+            );
+        }
+        
+        // Update tracking
         self.latest_open_interest = open_interest;
+        self.last_open_interest_update_time = now;
+        
+        // Store in history (keep last 100 updates for analysis)
+        self.open_interest_history.push_back(OpenInterestUpdate {
+            value: open_interest,
+            timestamp: now,
+        });
+        
+        // Maintain reasonable history size
+        while self.open_interest_history.len() > 100 {
+            self.open_interest_history.pop_front();
+        }
+    }
+    
+    pub fn get_open_interest_for_timestamp(&self, timestamp: u64) -> f64 {
+        // Find the most recent OI update before or at the given timestamp
+        for update in self.open_interest_history.iter().rev() {
+            if update.timestamp <= timestamp {
+                return update.value;
+            }
+        }
+        // If no historical data, return current value
+        self.latest_open_interest
     }
 
     pub fn new(interval_secs: u64) -> Self {
@@ -51,6 +105,9 @@ impl CandlestickBuilder {
             cumulative_spot_volume_delta: 0.0,
             latest_spot_price: 0.0,
             latest_open_interest: 0.0,
+            open_interest_history: VecDeque::new(),
+            open_interest_at_candle_start: 0.0,
+            last_open_interest_update_time: 0,
             interval: Duration::from_secs(interval_secs),
             last_computed_bands: DeviationBand {
                 vwap: 0.0,
@@ -210,6 +267,9 @@ impl CandlestickBuilder {
             // First trade ever: initialize candle
             None => {
                 self.current_interval_time = Some(interval_start);
+                // Capture open interest at the start of the first candle
+                self.open_interest_at_candle_start = self.latest_open_interest;
+                
                 self.current_trade_count = if let TradeType::Perp = trade_type {
                     1
                 } else {

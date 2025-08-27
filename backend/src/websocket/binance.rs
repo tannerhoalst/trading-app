@@ -41,6 +41,8 @@ struct PerpTrade {
 struct OpenInterestUpdate {
     #[serde(rename = "oi")]
     open_interest: String,
+    #[serde(rename = "E")]
+    event_time: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -158,12 +160,14 @@ pub async fn start_binance_stream() {
     {
         match fetch_current_open_interest().await {
             Ok(oi) => {
-                println!("📊 Initial open interest: {}", oi);
+                println!("📊 Initial open interest: {} BTC", oi);
+                println!("📊 This value will be updated via WebSocket stream");
                 let mut builder = BUILDER.lock().await;
                 builder.update_open_interest(oi);
             }
             Err(e) => {
                 println!("⚠️ Failed to fetch initial open interest: {}", e);
+                println!("⚠️ Open interest will be populated from WebSocket stream");
             }
         }
     }
@@ -439,21 +443,71 @@ async fn start_futures_trade_and_oi_stream() {
                             match serde_json::from_value::<OpenInterestUpdate>(data_field.clone()) {
                                 Ok(oi) => {
                                     let open_interest: f64 = oi.open_interest.parse().unwrap_or(0.0);
+                                    let event_time = oi.event_time.unwrap_or_else(|| {
+                                        use std::time::{SystemTime, UNIX_EPOCH};
+                                        SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_millis() as u64
+                                    });
+                                    
+                                    // Get the previous value for change detection
+                                    let prev_oi = {
+                                        let builder = BUILDER.lock().await;
+                                        builder.get_latest_open_interest()
+                                    };
                                     
                                     // Update the builder's tracked open interest
                                     let mut builder = BUILDER.lock().await;
                                     builder.update_open_interest(open_interest);
+                                    drop(builder); // Release lock early
                                     
-                                    // Also update the latest item in the buffer for immediate visibility
+                                    // Update the buffer and trigger recalculation if needed
                                     let mut buffer = DATA.lock().await;
-                                    if let Some(Some(last)) = buffer.data.iter_mut().rev().next() {
-                                        last.imbalance.open_interest = open_interest;
+                                    let mut needs_broadcast = false;
+                                    
+                                    // Update all recent items that don't have finalized OI yet
+                                    // (items from current candle period)
+                                    if let Some(current_interval) = buffer.data.iter().rev()
+                                        .filter_map(|opt| opt.as_ref())
+                                        .next()
+                                        .map(|item| item.candle_open_time) {
+                                        
+                                        for item_opt in buffer.data.iter_mut().rev() {
+                                            if let Some(item) = item_opt.as_mut() {
+                                                if item.candle_open_time == current_interval {
+                                                    let old_oi = item.imbalance.open_interest;
+                                                    item.imbalance.open_interest = open_interest;
+                                                    
+                                                    // Recalculate relative OI if it changed significantly
+                                                    if (old_oi - open_interest).abs() > 0.001 {
+                                                        needs_broadcast = true;
+                                                    }
+                                                } else {
+                                                    break; // Stop at previous candle
+                                                }
+                                            }
+                                        }
                                     }
                                     
-                                    println!(
-                                        "[PERP] Updated open interest: {}",
-                                        open_interest
-                                    );
+                                    // Send updates if OI changed significantly
+                                    if needs_broadcast {
+                                        send_relative_updates(&buffer).await;
+                                    }
+                                    
+                                    // Enhanced logging with change percentage
+                                    let change_pct = if prev_oi != 0.0 {
+                                        ((open_interest - prev_oi) / prev_oi * 100.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    
+                                    if change_pct.abs() > 0.01 { // Log significant changes
+                                        println!(
+                                            "[OI] {} → {} BTC ({:+.3}%) at {}",
+                                            prev_oi, open_interest, change_pct, event_time
+                                        );
+                                    }
                                 }
                                 Err(e) => eprintln!(
                                     "[PERP] Failed to parse open interest: {} | Data: {}",
