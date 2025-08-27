@@ -2,20 +2,20 @@
 
 ### Check Status
 ```bash
-ssh pi@crypto-pi.local
+ssh pi@192.168.68.111
 ~/check_collector.sh
+ps aux | grep trading
+```
+
+### Update Application
+```bash
+cd /mnt/ssd/trading-app
+bash ./scripts/pi_update.sh
 ```
 
 ### View Live Logs
 ```bash
 sudo journalctl -u trade-collector -f
-```
-
-### Update Application
-```bash
-ssh pi@192.168.68.111
-cd /mnt/ssd/trading-app
-bash ./scripts/pi_update.sh
 ```
 
 ### Access Dashboard

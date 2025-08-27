@@ -31,3 +31,11 @@ but now a week has passed, and now it is no longer in the buffer, that it recalc
 
 also i though the best way to handle all of the values would be by using a "SegmentTree" ie. tape speed tree, etc. 
 is that correct? is that the optimal / best way to do that?
+
+
+we currently have pi_update.sh scripts, but can we also make a script to prune 
+all of the data we have collected / stored so far?
+i have been collecting data on my raspberry pi all day, but i believe that the formulas i was
+using for calculations may have been incorrect , so i want to delete it all.
+can you help me create a script to do this? maybe first try to understand how the data is being stored, 
+from the backend, then create the script. 
