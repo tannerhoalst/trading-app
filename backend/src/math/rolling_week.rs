@@ -194,4 +194,22 @@ impl RollingWeeklyData {
         }
         result
     }
+    
+    pub fn get_deduplicated_candles(&self) -> Vec<TotalData> {
+        use std::collections::BTreeMap;
+        
+        // Use BTreeMap to maintain order and deduplicate by candle_open_time
+        let mut candles: BTreeMap<u64, TotalData> = BTreeMap::new();
+        
+        for i in 0..self.len {
+            let idx = (self.start_index + i) % self.data.len();
+            if let Some(data) = &self.data[idx] {
+                // Insert or update - BTreeMap will keep the last value for each key
+                candles.insert(data.candle_open_time, data.clone());
+            }
+        }
+        
+        // Return values in order (BTreeMap maintains sorted order)
+        candles.into_values().collect()
+    }
 }

@@ -1,3 +1,59 @@
 verify backend users circular buffer.
 
 ensure the frontend recieves the data stores in the buffer, when initially connecting. 
+
+
+
+so basically the way i think it should work is that it only triggers the deviation bands calculation, 
+when the current candle finishes. this way we avoid redundant calculations, for each new datapoint we get
+of course the deviation bands should only be using data from the perps for its calculations
+our implementation doesnt use any spot data, right?
+
+also the code is running on my pi, not my local backend. so dont try to run any cargo related things on my mac
+
+
+here is another issue with the frontend payload: 
+
+{
+  "total_data": {
+    "candle_open_time": 1756257420,
+    "current_time": 1756257431250,
+    "candle": {
+      "open": 111266.2,
+      "high": 111315.6,
+      "low": 111254.4,
+      "close": 111299.08,
+      "volume": 948978.8439000002,
+      "spot_close": 111299.08
+    },
+    "bands": {
+      "vwap": null,
+      "std": null,
+      "outer_upper": null,
+      "outer_lower": null,
+      "inner_upper": null,
+      "inner_lower": null
+    },
+    "tape": {
+      "number_of_trades": 259,
+      "relative_tape_speed": 5.704845814977974
+    },
+    "imbalance": {
+      "perp_imbalance": -21123166.954255477,
+      "relative_perp_imbalance": -0.4336887455507462,
+      "open_interest": 0,
+      "relative_open_interest": 0,
+      "perp_volume_delta": -209281.2839000003,
+      "spot_volume_delta": -123817.42001730058
+    },
+    "premium": {
+      "premium": 1,
+      "relative_premium": 99.99999102203775
+    },
+    "cumulative_perp_volume_delta": -42409301.87020054,
+    "cumulative_spot_volume_delta": -21286134.91594506
+  }
+}
+
+it seems to be retruning 0 for the open interest, when i know that cannot be true.
+so can you help me investigate and fix whatever could be causing this issue?

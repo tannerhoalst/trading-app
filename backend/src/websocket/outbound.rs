@@ -76,12 +76,12 @@ async fn handle_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl 
 async fn handle_connection(mut socket: WebSocket, state: AppState) {
     let mut rx = state.tx.subscribe();
 
-    // Send all historical data first
+    // Send deduplicated historical candles first
     {
         let buf = state.buffer.lock().await;
-        let historical_data = buf.get_all_data();
+        let historical_data = buf.get_deduplicated_candles();
         
-        info!("Sending {} historical data points to new client", historical_data.len());
+        info!("Sending {} unique candles to new client", historical_data.len());
         
         // Create a special message type to indicate historical data batch
         #[derive(Debug, Serialize)]

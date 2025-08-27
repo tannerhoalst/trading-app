@@ -33,7 +33,8 @@ export class ChartCanvas {
 		this.chart = new Chart({
 			data: (config.data || []).slice().sort((a, b) => a.time - b.time),
 			candleOptions: config.candleOptions,
-			rightMargin: this.rightMargin
+			rightMargin: this.rightMargin,
+			maxDataPoints: config.maxDataPoints || 10080  // Pass through maxDataPoints config
 		});
 		
 		// Use optimized indicators with Y-axis support

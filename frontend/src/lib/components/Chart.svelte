@@ -50,18 +50,26 @@
 				
 				// Check if this is historical data batch or live update
 				if (payload.type === 'historical') {
-					console.log(`📊 Received ${payload.count} historical data points`);
+					console.log(`📊 Received ${payload.count} unique historical candles`);
 					
-					// Process all historical data
+					// Reset tracking variables for historical load
+					lastLoggedTime = null;
+					lastCandleOpenTime = null;
+					
+					// Process all historical candles (each is guaranteed to be unique now)
 					for (const historicalData of payload.data) {
 						const openMs = historicalData.candle_open_time * 1000;
-						processNewData(historicalData, openMs);
+						lastCandleOpenTime = historicalData.candle_open_time;
+						lastLoggedTime = historicalData.current_time;
+						
+						// Each historical entry is a unique candle
+						processHistoricalCandle(historicalData, openMs);
 					}
 					
 					// Render once after all historical data is loaded
 					if (chartInstance) {
 						chartInstance.render();
-						console.log('✅ Historical data loaded and rendered');
+						console.log(`✅ Historical data loaded and rendered - ${payload.count} candles`);
 					}
 				} else {
 					// Live data update (existing logic)
@@ -107,6 +115,56 @@
 		};
 	}
 
+	function processHistoricalCandle(t, openMs) {
+		if (!chartInstance) return;
+		
+		try {
+			// Prepare data points same as processNewData
+			const candlePoint = {
+				time: openMs,
+				open: t.candle.open,
+				high: t.candle.high,
+				low: t.candle.low,
+				close: t.candle.close,
+				volume: t.candle.volume
+			};
+
+			const tapePoint = {
+				time: openMs,
+				raw: t.tape.relative_tape_speed || t.tape.number_of_trades || 0
+			};
+
+			const perpPoint = {
+				time: openMs,
+				imb: t.imbalance.relative_perp_imbalance,
+				oi: t.imbalance.relative_open_interest
+			};
+
+			const premPoint = {
+				time: openMs,
+				raw: t.premium.relative_premium
+			};
+
+			const deviationPoint = {
+				time: openMs,
+				vwap: t.bands.vwap,
+				outer_upper: t.bands.outer_upper,
+				outer_lower: t.bands.outer_lower,
+				inner_upper: t.bands.inner_upper,
+				inner_lower: t.bands.inner_lower
+			};
+
+			// Always treat as new candle for historical data
+			chartInstance.newCandle(candlePoint);
+			chartInstance.newTapeSpeed(tapePoint);
+			chartInstance.newPerpImbalance(perpPoint);
+			chartInstance.newPremium(premPoint);
+			chartInstance.newBands(deviationPoint);
+		} catch (error) {
+			console.error('Error processing historical candle:', error);
+		}
+	}
+	
 	function processNewData(t, openMs) {
 		if (!chartInstance) return;
 		

@@ -12,9 +12,9 @@ export class BaseIndicator {
    * @param {number} [options.lineWidth=1] - Default line width
    */
   constructor(options = {}) {
-    // Data storage - circular buffer
-    this.data = [];
+    // Data storage - circular buffer (pre-allocated for proper circular buffering)
     this.maxDataPoints = options.maxDataPoints || 10080;
+    this.data = new Array(this.maxDataPoints);
     this.head = 0;
     this.size = 0;
     this.lastMapping = null;
@@ -70,12 +70,14 @@ export class BaseIndicator {
    * Get the data ordered from oldest to newest
    */
   getOrderedData() {
-    if (this.size < this.maxDataPoints) {
-      return [...this.data];
-    }
     const ordered = [];
+    const start = this.size < this.maxDataPoints ? 0 : this.head;
+    
     for (let i = 0; i < this.size; i++) {
-      ordered.push(this.data[(this.head + i) % this.maxDataPoints]);
+      const index = (start + i) % this.maxDataPoints;
+      if (this.data[index]) {
+        ordered.push(this.data[index]);
+      }
     }
     return ordered;
   }
@@ -193,11 +195,13 @@ export class BaseIndicator {
   addNewPoint(point) {
     if (!point || typeof point.time !== 'number') return;
     
-    // Add to circular buffer
+    // Add to pre-allocated circular buffer
     if (this.size < this.maxDataPoints) {
-      this.data.push(point);
+      // Buffer not full yet, add at the next position
+      this.data[this.size] = point;
       this.size++;
     } else {
+      // Buffer is full, overwrite oldest data
       this.data[this.head] = point;
       this.head = (this.head + 1) % this.maxDataPoints;
     }

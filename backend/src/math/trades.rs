@@ -23,7 +23,9 @@ pub struct CandlestickBuilder {
     cumulative_perp_volume_delta: f64,
     cumulative_spot_volume_delta: f64,
     latest_spot_price: f64,
+    latest_open_interest: f64,  // Track latest open interest value
     interval: Duration,
+    last_computed_bands: DeviationBand,  // Cache the last computed bands
 }
 
 #[derive(Debug)]
@@ -33,6 +35,10 @@ pub enum TradeType {
 }
 
 impl CandlestickBuilder {
+    pub fn update_open_interest(&mut self, open_interest: f64) {
+        self.latest_open_interest = open_interest;
+    }
+
     pub fn new(interval_secs: u64) -> Self {
         Self {
             current_candle: None,
@@ -44,7 +50,16 @@ impl CandlestickBuilder {
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
             latest_spot_price: 0.0,
+            latest_open_interest: 0.0,
             interval: Duration::from_secs(interval_secs),
+            last_computed_bands: DeviationBand {
+                vwap: 0.0,
+                std: 0.0,
+                outer_upper: 0.0,
+                outer_lower: 0.0,
+                inner_upper: 0.0,
+                inner_lower: 0.0,
+            },
         }
     }
 
@@ -112,9 +127,10 @@ impl CandlestickBuilder {
                 self.previous_candles.push(finalized.clone());
                 let now = current_unix_time();
 
-                // Compute deviation bands
-                let bands: DeviationBand =
+                // Compute deviation bands including the just-finalized candle (only on candle completion)
+                self.last_computed_bands = 
                     super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
+                let bands = self.last_computed_bands.clone();
                 let tape = TapeSpeed {
                     number_of_trades: self.current_trade_count,
                     relative_tape_speed: 0.0,
@@ -124,7 +140,7 @@ impl CandlestickBuilder {
                 let imbalance = PerpImbalance {
                     perp_imbalance: perp_imbalance_value,
                     relative_perp_imbalance: 0.0,
-                    open_interest: 0.0,
+                    open_interest: self.latest_open_interest,
                     relative_open_interest: 0.0,
                     perp_volume_delta: self.current_perp_volume_delta,
                     spot_volume_delta: self.current_spot_volume_delta,
@@ -250,8 +266,10 @@ impl CandlestickBuilder {
                 sanitized_candle.low = sanitized_candle.open;
             }
             let now = current_unix_time();
-            // Compute deviation bands based on history
-            let bands = super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
+            
+            // Use the last computed bands (computed when previous candle completed)
+            // This avoids recalculating on every update
+            let bands = self.last_computed_bands.clone();
             // Compute premium from sanitized close
             let premium_val = if self.latest_spot_price != 0.0 {
                 sanitized_candle.close / self.latest_spot_price
@@ -270,7 +288,7 @@ impl CandlestickBuilder {
                     perp_imbalance: self.cumulative_perp_volume_delta
                         - self.cumulative_spot_volume_delta,
                     relative_perp_imbalance: 0.0,
-                    open_interest: 0.0,
+                    open_interest: self.latest_open_interest,
                     relative_open_interest: 0.0,
                     perp_volume_delta: self.current_perp_volume_delta,
                     spot_volume_delta: self.current_spot_volume_delta,

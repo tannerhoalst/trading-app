@@ -12,12 +12,30 @@ pub struct Candle {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviationBand {
+    #[serde(serialize_with = "serialize_finite_f64")]
     pub vwap: f64,
+    #[serde(serialize_with = "serialize_finite_f64")]
     pub std: f64,
+    #[serde(serialize_with = "serialize_finite_f64")]
     pub outer_upper: f64,
+    #[serde(serialize_with = "serialize_finite_f64")]
     pub outer_lower: f64,
+    #[serde(serialize_with = "serialize_finite_f64")]
     pub inner_upper: f64,
+    #[serde(serialize_with = "serialize_finite_f64")]
     pub inner_lower: f64,
+}
+
+// Helper function to serialize f64 values, converting NaN/Infinity to 0.0
+fn serialize_finite_f64<S>(value: &f64, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    if value.is_finite() {
+        serializer.serialize_f64(*value)
+    } else {
+        serializer.serialize_f64(0.0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

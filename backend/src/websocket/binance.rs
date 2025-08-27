@@ -334,14 +334,21 @@ async fn start_futures_trade_and_oi_stream() {
                             match serde_json::from_value::<OpenInterestUpdate>(data_field.clone()) {
                                 Ok(oi) => {
                                     let open_interest: f64 = oi.open_interest.parse().unwrap_or(0.0);
+                                    
+                                    // Update the builder's tracked open interest
+                                    let mut builder = BUILDER.lock().await;
+                                    builder.update_open_interest(open_interest);
+                                    
+                                    // Also update the latest item in the buffer for immediate visibility
                                     let mut buffer = DATA.lock().await;
                                     if let Some(Some(last)) = buffer.data.iter_mut().rev().next() {
                                         last.imbalance.open_interest = open_interest;
-                                        println!(
-                                            "[PERP] Updated open interest: {} at current_time={}",
-                                            open_interest, last.current_time
-                                        );
                                     }
+                                    
+                                    println!(
+                                        "[PERP] Updated open interest: {}",
+                                        open_interest
+                                    );
                                 }
                                 Err(e) => eprintln!(
                                     "[PERP] Failed to parse open interest: {} | Data: {}",
