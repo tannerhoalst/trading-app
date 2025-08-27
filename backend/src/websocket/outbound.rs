@@ -79,9 +79,16 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
     // Send deduplicated historical candles first
     {
         let buf = state.buffer.lock().await;
+        
+        // Debug: Check buffer state
+        println!("Buffer stats: size={}, len={}", buf.data.len(), buf.len);
+        let all_data = buf.get_all_data();
+        println!("Total data points in buffer: {}", all_data.len());
+        
         let historical_data = buf.get_deduplicated_candles();
         
-        info!("Sending {} unique candles to new client", historical_data.len());
+        info!("Sending {} unique candles to new client (from {} total points)", 
+              historical_data.len(), all_data.len());
         
         // Create a special message type to indicate historical data batch
         #[derive(Debug, Serialize)]

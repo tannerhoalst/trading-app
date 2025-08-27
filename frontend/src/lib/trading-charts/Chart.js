@@ -57,6 +57,11 @@ export class Chart {
 		this.data[this.head] = { candle, bands };
 		this.head = (this.head + 1) % this.maxDataPoints;
 		if (this.size < this.maxDataPoints) this.size++;
+		
+		// Debug: Log buffer state periodically
+		if (this.size % 10 === 0) {
+			console.log(`Chart buffer: ${this.size} candles stored`);
+		}
 	}
 
 	getIndex(i) {

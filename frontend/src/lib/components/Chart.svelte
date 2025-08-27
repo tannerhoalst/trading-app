@@ -213,6 +213,7 @@
 			// 2. Apply data to chart
 			if (lastCandleOpenTime === null || t.candle_open_time !== lastCandleOpenTime) {
 				// New candle
+				console.log(`New candle at ${new Date(openMs).toISOString()}`);
 				lastCandleOpenTime = t.candle_open_time;
 				chartInstance.newCandle(candlePoint);
 				chartInstance.newTapeSpeed(tapePoint);
