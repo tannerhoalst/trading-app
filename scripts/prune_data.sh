@@ -87,9 +87,9 @@ fi
 if systemctl is-active --quiet trading-collector 2>/dev/null; then
     print_message "$YELLOW" "\n🛑 Stopping trading-collector service..."
     sudo systemctl stop trading-collector
-    RESTART_SERVICE=true
+    SERVICE_WAS_RUNNING=true
 else
-    RESTART_SERVICE=false
+    SERVICE_WAS_RUNNING=false
 fi
 
 # Perform deletion
@@ -104,17 +104,11 @@ else
     print_message "$YELLOW" "  No data directory to delete"
 fi
 
-# Restart service if it was running
-if [ "$RESTART_SERVICE" = true ]; then
-    print_message "$GREEN" "\n🚀 Restarting trading-collector service..."
-    sudo systemctl start trading-collector
-    sleep 2
-    if systemctl is-active --quiet trading-collector; then
-        print_message "$GREEN" "✅ Service restarted successfully"
-    else
-        print_message "$RED" "❌ Failed to restart service"
-        print_message "$YELLOW" "  Check logs: sudo journalctl -u trading-collector -n 50"
-    fi
+# DO NOT restart the service - let user manually start when ready
+if [ "$SERVICE_WAS_RUNNING" = true ]; then
+    print_message "$YELLOW" "\n⚠️  Service was stopped and will NOT be automatically restarted"
+    print_message "$NC" "  To start the collector again, run:"
+    print_message "$GREEN" "  sudo systemctl start trading-collector"
 fi
 
 # Summary
@@ -123,4 +117,7 @@ if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
     print_message "$NC" "  Backup location: $BACKUP_DIR"
 fi
 print_message "$NC" "  Data directory is now empty: $TARGET_DIR"
-print_message "$YELLOW" "\n💡 The collector will start creating new data files automatically"
+if [ "$SERVICE_WAS_RUNNING" = false ]; then
+    print_message "$YELLOW" "\n💡 To start the collector, run:"
+    print_message "$GREEN" "  sudo systemctl start trading-collector"
+fi

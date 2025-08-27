@@ -25,7 +25,7 @@ async fn main() {
     };
     
     // Make relative_tx available globally for binance.rs to use
-    websocket::binance::set_relative_tx(relative_tx);
+    websocket::binance::set_relative_tx(relative_tx).await;
 
     // Start WebSocket server to push data to frontend
     tokio::spawn(run_ws_server(app_state.clone()));

@@ -87,11 +87,11 @@ pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 pub static STORAGE: Lazy<Mutex<DataStorage>> = 
     Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
-static RELATIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = 
-    Lazy::new(|| Mutex::new(None));
+static RELATIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = 
+    Lazy::new(|| tokio::sync::Mutex::new(None));
 
-pub fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
-    let mut relative_tx = RELATIVE_TX.blocking_lock();
+pub async fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
+    let mut relative_tx = RELATIVE_TX.lock().await;
     *relative_tx = Some(tx);
 }
 
@@ -185,7 +185,7 @@ pub async fn start_binance_stream() {
             for trade in trades {
                 // Feed historical trades into the builder
                 let mut builder = BUILDER.lock().await;
-                if let Some(mut total_data) = builder.process_trade(
+                if let Some(total_data) = builder.process_trade(
                     trade.price,
                     trade.quantity,
                     !trade.is_buyer_maker,  // is_buy is opposite of is_buyer_maker
@@ -274,7 +274,7 @@ async fn start_spot_trade_stream() {
                         let mut builder = BUILDER.lock().await;
                         let mut buffer = DATA.lock().await;
 
-                        if let Some(mut total_data) = builder.process_trade(
+                        if let Some(total_data) = builder.process_trade(
                             trade.price,
                             trade.quantity,
                             !trade.is_buyer_maker,
@@ -402,7 +402,7 @@ async fn start_futures_trade_and_oi_stream() {
                                     let mut builder = BUILDER.lock().await;
                                     let mut buffer = DATA.lock().await;
                                     
-                                    if let Some(mut total_data) = builder.process_trade(
+                                    if let Some(total_data) = builder.process_trade(
                                         trade.price,
                                         trade.quantity,
                                         !trade.is_buyer_maker,
