@@ -46,21 +46,41 @@
 		socket.onmessage = (event) => {
 			try {
 				const payload = JSON.parse(event.data);
-				const t = payload.total_data;
-
-				// only process each update once
-				if (t.current_time !== lastLoggedTime) {
-					lastLoggedTime = t.current_time;
-
-					// convert candle_open_time (seconds) → ms
-					const openMs = t.candle_open_time * 1000;
-
-					// Process data points
-					processNewData(t, openMs);
+				console.log(JSON.stringify(payload, null, 2));
+				
+				// Check if this is historical data batch or live update
+				if (payload.type === 'historical') {
+					console.log(`📊 Received ${payload.count} historical data points`);
 					
-					// Re-render the chart
+					// Process all historical data
+					for (const historicalData of payload.data) {
+						const openMs = historicalData.candle_open_time * 1000;
+						processNewData(historicalData, openMs);
+					}
+					
+					// Render once after all historical data is loaded
 					if (chartInstance) {
 						chartInstance.render();
+						console.log('✅ Historical data loaded and rendered');
+					}
+				} else {
+					// Live data update (existing logic)
+					const t = payload.total_data;
+
+					// only process each update once
+					if (t.current_time !== lastLoggedTime) {
+						lastLoggedTime = t.current_time;
+
+						// convert candle_open_time (seconds) → ms
+						const openMs = t.candle_open_time * 1000;
+
+						// Process data points
+						processNewData(t, openMs);
+						
+						// Re-render the chart
+						if (chartInstance) {
+							chartInstance.render();
+						}
 					}
 				}
 			} catch (error) {

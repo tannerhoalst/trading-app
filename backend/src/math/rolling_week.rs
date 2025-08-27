@@ -183,4 +183,15 @@ impl RollingWeeklyData {
             self.data[idx].clone()
         }
     }
+
+    pub fn get_all_data(&self) -> Vec<TotalData> {
+        let mut result = Vec::with_capacity(self.len);
+        for i in 0..self.len {
+            let idx = (self.start_index + i) % self.data.len();
+            if let Some(data) = &self.data[idx] {
+                result.push(data.clone());
+            }
+        }
+        result
+    }
 }

@@ -13,7 +13,7 @@ sudo journalctl -u trade-collector -f
 
 ### Update Application
 ```bash
-ssh pi@crypto-pi.local
+ssh pi@192.168.68.111
 cd /mnt/ssd/trading-app
 chmod +x ./scripts/pi_update.sh
 ./scripts/pi_update.sh

@@ -76,23 +76,35 @@ async fn handle_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl 
 async fn handle_connection(mut socket: WebSocket, state: AppState) {
     let mut rx = state.tx.subscribe();
 
-    // Send an initial payload if available
-    if let Some(latest_data) = {
+    // Send all historical data first
+    {
         let buf = state.buffer.lock().await;
-        buf.get_latest()
-    } {
-        let payload = FrontendPayload {
-            total_data: latest_data,
+        let historical_data = buf.get_all_data();
+        
+        info!("Sending {} historical data points to new client", historical_data.len());
+        
+        // Create a special message type to indicate historical data batch
+        #[derive(Debug, Serialize)]
+        struct HistoricalPayload {
+            r#type: String,
+            data: Vec<crate::math::types::TotalData>,
+            count: usize,
+        }
+        
+        let historical_payload = HistoricalPayload {
+            r#type: "historical".to_string(),
+            data: historical_data.clone(),
+            count: historical_data.len(),
         };
-
-        if let Ok(json) = serde_json::to_string(&payload) {
+        
+        if let Ok(json) = serde_json::to_string(&historical_payload) {
             if let Err(e) = socket.send(Message::Text(json.into())).await {
-                error!("Failed to send initial payload: {}", e);
+                error!("Failed to send historical data: {}", e);
             }
         }
     }
 
-    // Then forward every broadcast
+    // Then forward every broadcast (live data)
     while let Ok(msg) = rx.recv().await {
         if socket.send(Message::Text(msg.into())).await.is_err() {
             info!("Client disconnected");

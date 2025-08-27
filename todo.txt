@@ -1,0 +1,3 @@
+verify backend users circular buffer.
+
+ensure the frontend recieves the data stores in the buffer, when initially connecting. 
