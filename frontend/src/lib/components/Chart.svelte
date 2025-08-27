@@ -48,7 +48,7 @@
 				const payload = JSON.parse(event.data);
 				console.log(JSON.stringify(payload, null, 2));
 				
-				// Check if this is historical data batch or live update
+				// Check message type
 				if (payload.type === 'historical') {
 					console.log(`📊 Received ${payload.count} unique historical candles`);
 					
@@ -70,6 +70,13 @@
 					if (chartInstance) {
 						chartInstance.render();
 						console.log(`✅ Historical data loaded and rendered - ${payload.count} candles`);
+					}
+				} else if (payload.type === 'relative_update') {
+					// Handle relative value updates
+					console.log(`📈 Received ${payload.updates.length} relative value updates`);
+					processRelativeUpdates(payload.updates);
+					if (chartInstance) {
+						chartInstance.render();
 					}
 				} else {
 					// Live data update (existing logic)
@@ -162,6 +169,39 @@
 			chartInstance.newBands(deviationPoint);
 		} catch (error) {
 			console.error('Error processing historical candle:', error);
+		}
+	}
+	
+	function processRelativeUpdates(updates) {
+		if (!chartInstance) return;
+		
+		try {
+			// Update existing data points with new relative values
+			for (const update of updates) {
+				const openMs = update.candle_open_time * 1000;
+				
+				// Update tape speed relative value
+				chartInstance.updateTapeSpeed({
+					time: openMs,
+					raw: update.relative_tape_speed
+				});
+				
+				// Update perp imbalance relative values
+				chartInstance.updatePerpImbalance({
+					time: openMs,
+					imb: update.relative_perp_imbalance,
+					oi: update.relative_open_interest
+				});
+				
+				// Update premium relative value
+				chartInstance.updatePremium({
+					time: openMs,
+					raw: update.relative_premium
+				});
+			}
+			console.log(`✅ Updated ${updates.length} data points with new relative values`);
+		} catch (error) {
+			console.error('Error processing relative updates:', error);
 		}
 	}
 	

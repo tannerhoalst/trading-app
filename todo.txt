@@ -3,57 +3,31 @@ verify backend users circular buffer.
 ensure the frontend recieves the data stores in the buffer, when initially connecting. 
 
 
+another issue is that the relative open interest feild isnt being properly passwed to the frontend, ie:
+"open_interest": 88578.48,
+"relative_open_interest": 0,
 
-so basically the way i think it should work is that it only triggers the deviation bands calculation, 
-when the current candle finishes. this way we avoid redundant calculations, for each new datapoint we get
-of course the deviation bands should only be using data from the perps for its calculations
-our implementation doesnt use any spot data, right?
+the relative open interest is determined by 3 variables:
+the open interest high of the rolling week
+the open interest low of the rolling week
+and the current open interest value
 
-also the code is running on my pi, not my local backend. so dont try to run any cargo related things on my mac
+and basically the relative open interest is a value between 0 and 100
+0 if it is equal to the open interest high of the rolling week
+and 100 if the current open interest is equal to the low of the rolling week
+and basically whatever possible values in between based on how in between it is of the high and low of the rolling week
+
+we also need to ensure that when there is a new high or a new low for the rolling week, the backend recalculates each relative value,
+it then sends this array of the relative values to the frontend, so that it can be replotted. 
+
+perhaps i should the same for tape speed, perp imbalance, and premium
+where it can send the new relative values? so the frontend can update it?
+
+would this be a good practace, and if so, can you ensure that i have that?
 
 
-here is another issue with the frontend payload: 
+another thing we need to ensure is that when the extreme is no longer part of this week, ie it was an extreme value,
+but now a week has passed, and now it is no longer in the buffer, that it recalculates all the relative values
 
-{
-  "total_data": {
-    "candle_open_time": 1756257420,
-    "current_time": 1756257431250,
-    "candle": {
-      "open": 111266.2,
-      "high": 111315.6,
-      "low": 111254.4,
-      "close": 111299.08,
-      "volume": 948978.8439000002,
-      "spot_close": 111299.08
-    },
-    "bands": {
-      "vwap": null,
-      "std": null,
-      "outer_upper": null,
-      "outer_lower": null,
-      "inner_upper": null,
-      "inner_lower": null
-    },
-    "tape": {
-      "number_of_trades": 259,
-      "relative_tape_speed": 5.704845814977974
-    },
-    "imbalance": {
-      "perp_imbalance": -21123166.954255477,
-      "relative_perp_imbalance": -0.4336887455507462,
-      "open_interest": 0,
-      "relative_open_interest": 0,
-      "perp_volume_delta": -209281.2839000003,
-      "spot_volume_delta": -123817.42001730058
-    },
-    "premium": {
-      "premium": 1,
-      "relative_premium": 99.99999102203775
-    },
-    "cumulative_perp_volume_delta": -42409301.87020054,
-    "cumulative_spot_volume_delta": -21286134.91594506
-  }
-}
-
-it seems to be retruning 0 for the open interest, when i know that cannot be true.
-so can you help me investigate and fix whatever could be causing this issue?
+also i though the best way to handle all of the values would be by using a "SegmentTree" ie. tape speed tree, etc. 
+is that correct? is that the optimal / best way to do that?

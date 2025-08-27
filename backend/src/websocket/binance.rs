@@ -74,6 +74,12 @@ impl From<PerpTrade> for Trade {
 }
 
 // === Shared State ===
+// These static variables maintain the global application state.
+// BUILDER: Constructs 60-second candles from individual trades
+// DATA: Circular buffer holding 1 week of minute-by-minute data
+// LATEST_SPOT_PRICE: Most recent spot price for premium calculations
+// STORAGE: Handles persistent storage to JSONL files
+// RELATIVE_TX: Broadcast channel for sending relative updates when extremes change
 pub static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
     Lazy::new(|| Mutex::new(CandlestickBuilder::new(60))); //60 sec candle time (candle_time)
 pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
@@ -81,6 +87,37 @@ pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 pub static STORAGE: Lazy<Mutex<DataStorage>> = 
     Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
+static RELATIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = 
+    Lazy::new(|| Mutex::new(None));
+
+pub fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
+    let mut relative_tx = RELATIVE_TX.blocking_lock();
+    *relative_tx = Some(tx);
+}
+
+/// Broadcasts relative value updates to all connected frontend clients.
+/// Called when min/max extremes change, requiring all relative values to be recalculated.
+async fn send_relative_updates(buffer: &tokio::sync::MutexGuard<'_, RollingWeeklyData>) {
+    use crate::websocket::outbound::RelativeUpdatePayload;
+    
+    let updates = buffer.get_relative_updates();
+    if updates.is_empty() {
+        return;
+    }
+    
+    let payload = RelativeUpdatePayload {
+        r#type: "relative_update".to_string(),
+        updates,
+    };
+    
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let relative_tx = RELATIVE_TX.lock().await;
+        if let Some(tx) = relative_tx.as_ref() {
+            let _ = tx.send(json);
+            println!("[RELATIVE] Sent {} relative value updates to frontend", payload.updates.len());
+        }
+    }
+}
 
 async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error>> {
     #[derive(Deserialize)]
@@ -101,6 +138,21 @@ async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error>
     Ok(oi)
 }
 
+/// Main entry point for Binance data collection.
+/// 
+/// # Startup Sequence
+/// 1. Fetches current open interest from REST API
+/// 2. Loads last 24 hours of stored trades from disk
+/// 3. Replays historical trades to rebuild candles
+/// 4. Connects to Binance WebSocket streams (spot & futures)
+/// 5. Processes live trades and broadcasts to frontend
+/// 
+/// # Data Processing
+/// - Spot trades: Update price and volume, stored to disk
+/// - Futures trades: Update perp metrics and tape speed
+/// - Open interest: Updated via separate WebSocket stream
+/// - Live snapshots: Broadcast every 200ms during active candle
+/// - Completed candles: Trigger relative value recalculation if extremes change
 pub async fn start_binance_stream() {
     // Fetch current open interest before processing historical data
     {
@@ -231,7 +283,13 @@ async fn start_spot_trade_stream() {
                         ) {
                             // Update the spot close.
                             total_data.candle.spot_close = trade.price;
-                            buffer.push(total_data.clone());
+                            let recalculated = buffer.push(total_data.clone());
+                            
+                            // If relative values were recalculated, send update to frontend
+                            if recalculated {
+                                send_relative_updates(&buffer).await;
+                            }
+                            
                             // Log using current_time field
                             println!(
                                 "[SPOT] Pushed new TotalData for current_time={} with spot_close={}",
@@ -321,10 +379,7 @@ async fn start_futures_trade_and_oi_stream() {
                     live_data.candle.spot_close = spot_price;
                     let mut buffer = data.lock().await;
                     buffer.push(live_data.clone());
-                    println!(
-                        "[PERP] Broadcast live update for current_time={} with spot_close={}",
-                        live_data.current_time, live_data.candle.spot_close
-                    );
+                    // Removed spam log - this runs 5 times per second
                 }
             }
         });
@@ -360,7 +415,13 @@ async fn start_futures_trade_and_oi_stream() {
                                             *ls
                                         };
                                         total_data.candle.spot_close = spot_price;
-                                        buffer.push(total_data.clone());
+                                        let recalculated = buffer.push(total_data.clone());
+                                        
+                                        // If relative values were recalculated, send update to frontend
+                                        if recalculated {
+                                            send_relative_updates(&buffer).await;
+                                        }
+                                        
                                         println!(
                                             "[PERP TRADE] Pushed new TotalData for current_time={} with {} trades",
                                             total_data.current_time, total_data.tape.number_of_trades

@@ -25,6 +25,32 @@ High-performance Rust backend for collecting and serving real-time cryptocurrenc
                         └─────────────┘
 ```
 
+### Core Components
+
+#### Circular Buffer (RollingWeeklyData)
+- Maintains 10,080 data points (7 days of minute candles)
+- Uses segment trees for O(log n) min/max queries
+- Automatically recalculates relative values when extremes change
+- Deduplicates candles by timestamp for historical playback
+
+#### Relative Value Calculations
+- **relative_tape_speed**: 0-100 scale, normalized by min/max
+- **relative_perp_imbalance**: -1 to 1 scale, preserves sign
+- **relative_open_interest**: 0-100 inverted scale (100 at max, 0 at min)
+- **relative_premium**: 0-100 scale, normalized by min/max
+
+#### WebSocket Communication
+- **Live data channel**: Broadcasts latest candle every 20ms
+- **Relative update channel**: Sends bulk updates when extremes change
+- **Historical data**: Sends deduplicated candles to new clients
+
+#### Data Flow
+1. Binance WebSocket → Trade processing
+2. Trades → CandlestickBuilder (60-second candles)
+3. Candles → RollingWeeklyData (circular buffer)
+4. Buffer → WebSocket broadcast to frontend
+5. Extremes change → Relative update broadcast
+
 ## Quick Start
 
 ```bash
@@ -45,6 +71,40 @@ RUST_LOG=info cargo run
 ws://localhost:3001/ws
 ```
 Streams real-time trading data with technical indicators.
+
+#### Message Types
+
+**Historical Data** (sent on connection):
+```json
+{
+  "type": "historical",
+  "data": [...],  // Array of TotalData objects
+  "count": 123    // Number of unique candles
+}
+```
+
+**Live Data** (every 20ms):
+```json
+{
+  "total_data": { ... }  // Latest TotalData object
+}
+```
+
+**Relative Updates** (when extremes change):
+```json
+{
+  "type": "relative_update",
+  "updates": [    // Array of relative value updates
+    {
+      "candle_open_time": 1234567890,
+      "relative_tape_speed": 45.2,
+      "relative_perp_imbalance": 0.3,
+      "relative_open_interest": 72.1,
+      "relative_premium": 88.5
+    }
+  ]
+}
+```
 
 ### REST API
 

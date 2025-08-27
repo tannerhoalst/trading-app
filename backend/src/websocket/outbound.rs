@@ -19,12 +19,28 @@ pub struct FrontendPayload {
     pub total_data: crate::math::types::TotalData,
 }
 
+/// Payload for relative value updates.
+/// Sent when min/max extremes change, containing updated relative values for all affected candles.
+#[derive(Debug, Serialize)]
+pub struct RelativeUpdatePayload {
+    pub r#type: String,
+    pub updates: Vec<crate::math::rolling_week::RelativeUpdate>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub buffer: Arc<Mutex<RollingWeeklyData>>,
     pub tx: broadcast::Sender<String>,
+    pub relative_tx: broadcast::Sender<String>,
 }
 
+/// Runs the WebSocket server that broadcasts data to frontend clients.
+/// 
+/// # Architecture
+/// - Maintains two broadcast channels: one for live data, one for relative updates
+/// - Sends historical data (deduplicated candles) to newly connected clients
+/// - Broadcasts latest data every 20ms to all connected clients
+/// - Handles automatic reconnection and client disconnection
 pub async fn run_ws_server(state: AppState) {
     // Spawn a background task to broadcast the latest update every 20ms.
     let state_for_broadcast = state.clone();
@@ -73,8 +89,20 @@ async fn handle_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl 
     ws.on_upgrade(|socket| handle_connection(socket, state))
 }
 
+/// Handles individual WebSocket client connections.
+/// 
+/// # Connection Flow
+/// 1. Send all historical candles (deduplicated) on initial connection
+/// 2. Subscribe to both live data and relative update channels
+/// 3. Forward all broadcasts to client until disconnection
+/// 
+/// # Message Types
+/// - `historical`: Initial batch of unique candles from buffer
+/// - `relative_update`: Bulk update of relative values when extremes change
+/// - (default): Live data updates with latest TotalData
 async fn handle_connection(mut socket: WebSocket, state: AppState) {
     let mut rx = state.tx.subscribe();
+    let mut relative_rx = state.relative_tx.subscribe();
 
     // Send deduplicated historical candles first
     {
@@ -111,11 +139,21 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
         }
     }
 
-    // Then forward every broadcast (live data)
-    while let Ok(msg) = rx.recv().await {
-        if socket.send(Message::Text(msg.into())).await.is_err() {
-            info!("Client disconnected");
-            break;
+    // Then forward every broadcast (live data and relative updates)
+    loop {
+        tokio::select! {
+            Ok(msg) = rx.recv() => {
+                if socket.send(Message::Text(msg.into())).await.is_err() {
+                    info!("Client disconnected");
+                    break;
+                }
+            }
+            Ok(relative_msg) = relative_rx.recv() => {
+                if socket.send(Message::Text(relative_msg.into())).await.is_err() {
+                    info!("Client disconnected");
+                    break;
+                }
+            }
         }
     }
 }
