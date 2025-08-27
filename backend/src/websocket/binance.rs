@@ -274,7 +274,7 @@ async fn start_spot_trade_stream() {
                         let mut builder = BUILDER.lock().await;
                         let mut buffer = DATA.lock().await;
 
-                        if let Some(total_data) = builder.process_trade(
+                        if let Some(mut total_data) = builder.process_trade(
                             trade.price,
                             trade.quantity,
                             !trade.is_buyer_maker,
@@ -402,7 +402,7 @@ async fn start_futures_trade_and_oi_stream() {
                                     let mut builder = BUILDER.lock().await;
                                     let mut buffer = DATA.lock().await;
                                     
-                                    if let Some(total_data) = builder.process_trade(
+                                    if let Some(mut total_data) = builder.process_trade(
                                         trade.price,
                                         trade.quantity,
                                         !trade.is_buyer_maker,
