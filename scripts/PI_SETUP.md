@@ -4,16 +4,15 @@
 ```bash
 ssh pi@192.168.68.111
 ~/check_collector.sh
-ps aux | grep trading
 ```
 
 ### Update Application
 ```bash
 cd /mnt/ssd/trading-app
-bash ./scripts/pi_update.sh
-# or
+sudo systemctl stop trading-collector
+ps aux | grep trading | grep -v grep
 bash ./scripts/prune_data.sh
-sudo systemctl start trading-collector
+bash ./scripts/pi_update.sh
 ```
 
 ### View Live Logs
