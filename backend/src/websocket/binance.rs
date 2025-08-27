@@ -82,27 +82,71 @@ pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 pub static STORAGE: Lazy<Mutex<DataStorage>> = 
     Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
 
+async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error>> {
+    #[derive(Deserialize)]
+    struct OpenInterestResponse {
+        #[serde(rename = "openInterest")]
+        open_interest: String,
+    }
+    
+    let url = "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT";
+    let client = reqwest::Client::new();
+    let response = client.get(url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await?;
+    
+    let data: OpenInterestResponse = response.json().await?;
+    let oi = data.open_interest.parse::<f64>().unwrap_or(0.0);
+    Ok(oi)
+}
+
 pub async fn start_binance_stream() {
-    // Load today's data on startup
+    // Fetch current open interest before processing historical data
+    {
+        match fetch_current_open_interest().await {
+            Ok(oi) => {
+                println!("📊 Initial open interest: {}", oi);
+                let mut builder = BUILDER.lock().await;
+                builder.update_open_interest(oi);
+            }
+            Err(e) => {
+                println!("⚠️ Failed to fetch initial open interest: {}", e);
+            }
+        }
+    }
+    
+    // Load recent data on startup (24 hours to ensure we have enough candles)
     {
         let storage = STORAGE.lock().await;
-        if let Ok(trades) = storage.load_today_data() {
-            if !trades.is_empty() {
-                println!("🔄 Replaying {} trades from today's stored data", trades.len());
-                drop(storage); // Release lock before processing
-                
-                for trade in trades {
-                    // Feed historical trades into the builder
-                    let mut builder = BUILDER.lock().await;
-                    builder.process_trade(
-                        trade.price,
-                        trade.quantity,
-                        !trade.is_buyer_maker,  // is_buy is opposite of is_buyer_maker
-                        trade.timestamp,
-                        TradeType::Spot
-                    );
+        // Try to load last 24 hours, fallback to today only if that fails
+        let trades = match storage.load_recent_data(24) {
+            Ok(trades) if !trades.is_empty() => trades,
+            _ => storage.load_today_data().unwrap_or_else(|_| Vec::new())
+        };
+        
+        if !trades.is_empty() {
+            println!("🔄 Replaying {} trades from stored data", trades.len());
+            drop(storage); // Release lock before processing
+            
+            // Process trades in batches to build candles
+            for trade in trades {
+                // Feed historical trades into the builder
+                let mut builder = BUILDER.lock().await;
+                if let Some(mut total_data) = builder.process_trade(
+                    trade.price,
+                    trade.quantity,
+                    !trade.is_buyer_maker,  // is_buy is opposite of is_buyer_maker
+                    trade.timestamp,
+                    TradeType::Spot
+                ) {
+                    // Push completed candles to the buffer
+                    let mut buffer = DATA.lock().await;
+                    buffer.push(total_data);
                 }
             }
+            
+            println!("✅ Historical data loaded into buffer");
         }
     }
     

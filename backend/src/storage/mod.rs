@@ -118,6 +118,16 @@ impl DataStorage {
         Ok(all_trades)
     }
     
+    pub fn load_recent_data(&self, hours: usize) -> Result<Vec<StoredTrade>, Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let start = now - chrono::Duration::hours(hours as i64);
+        
+        let start_date = start.format("%Y-%m-%d").to_string();
+        let end_date = now.format("%Y-%m-%d").to_string();
+        
+        self.load_date_range(&start_date, &end_date)
+    }
+    
     pub fn load_date_range(&self, start_date: &str, end_date: &str) -> Result<Vec<StoredTrade>, Box<dyn std::error::Error>> {
         let mut all_trades = Vec::new();
         
