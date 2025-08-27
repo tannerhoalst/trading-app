@@ -117,7 +117,7 @@ if [ "$REBUILD_BACKEND" = true ]; then
         echo -e "${YELLOW}Restarting backend process...${NC}"
         
         # Find and kill existing backend process
-        OLD_PID=$(pgrep -f "/mnt/ssd/.*backend/target/release/backend" | head -1)
+        OLD_PID=$(pgrep -f "/mnt/ssd/cargo-target/release/backend" | head -1)
         if [ ! -z "$OLD_PID" ]; then
             echo -e "${YELLOW}Stopping old backend (PID: $OLD_PID)...${NC}"
             kill $OLD_PID 2>/dev/null || sudo kill $OLD_PID 2>/dev/null

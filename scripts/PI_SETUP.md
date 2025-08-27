@@ -15,8 +15,7 @@ sudo journalctl -u trade-collector -f
 ```bash
 ssh pi@192.168.68.111
 cd /mnt/ssd/trading-app
-chmod +x ./scripts/pi_update.sh
-./scripts/pi_update.sh
+bash ./scripts/pi_update.sh
 ```
 
 ### Access Dashboard
