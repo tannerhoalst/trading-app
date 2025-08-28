@@ -238,7 +238,73 @@ export class Chart {
 				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
 
 		this.data[lastIdx] = { candle, bands };
-		this.updatePixelMapFull();
+		
+		// Optimized: only redraw the last candle instead of full redraw
+		this.updateLastCandle(candle, bands);
+	}
+	
+	/**
+	 * Optimized method to only update the last candle without redrawing everything
+	 */
+	updateLastCandle(candle, bands) {
+		if (!this.scalingEngine) return;
+		
+		const w = this.candleOptions.width;
+		const gap = this.candleOptions.gap;
+		const deviceCol = (w + gap) * this.dpr;
+		
+		// Calculate position of last candle
+		const xLeftDevice = this.size < this.maxDataPoints
+			? (this.size - 1) * deviceCol
+			: (this.maxDataPoints - 1) * deviceCol;
+		const xCenter = xLeftDevice / this.dpr + w / 2;
+		
+		// Clear only the area where the last candle is
+		const clearWidth = deviceCol;
+		const clearX = xLeftDevice;
+		this.offscreenCtx.clearRect(clearX, 0, clearWidth, this.offscreenCanvas.height);
+		
+		// Create y-mapper
+		const yMapper = (price) => {
+			const raw = this.scalingEngine.priceToY(price) + this.padding;
+			return Math.round(raw * this.dpr) / this.dpr;
+		};
+		
+		// Redraw just the last candle
+		this.candleRenderer.render(this.offscreenCtx, xCenter, candle, yMapper, w);
+		
+		// If bands are enabled and provided, redraw them for the last candle
+		if (this.bandsEnabled && bands) {
+			const allBands = !Array.isArray(bands) ? [bands] : bands;
+			for (const band of allBands) {
+				if (!band) continue;
+				
+				// Draw band lines for this candle position
+				if (band.outer_upper !== undefined) {
+					const y = yMapper(band.outer_upper);
+					this.offscreenCtx.save();
+					this.offscreenCtx.strokeStyle = 'rgba(128, 128, 128, 0.3)';
+					this.offscreenCtx.lineWidth = 1;
+					this.offscreenCtx.beginPath();
+					this.offscreenCtx.moveTo(clearX / this.dpr, y);
+					this.offscreenCtx.lineTo((clearX + clearWidth) / this.dpr, y);
+					this.offscreenCtx.stroke();
+					this.offscreenCtx.restore();
+				}
+				
+				if (band.outer_lower !== undefined) {
+					const y = yMapper(band.outer_lower);
+					this.offscreenCtx.save();
+					this.offscreenCtx.strokeStyle = 'rgba(128, 128, 128, 0.3)';
+					this.offscreenCtx.lineWidth = 1;
+					this.offscreenCtx.beginPath();
+					this.offscreenCtx.moveTo(clearX / this.dpr, y);
+					this.offscreenCtx.lineTo((clearX + clearWidth) / this.dpr, y);
+					this.offscreenCtx.stroke();
+					this.offscreenCtx.restore();
+				}
+			}
+		}
 	}
 
 	/**

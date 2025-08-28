@@ -167,6 +167,84 @@ export class TapeSpeed extends BaseIndicator {
   }
   
   /**
+   * Override updatePoint to use optimized update
+   */
+  updatePoint(point) {
+    if (this.size === 0 || !point || typeof point.time !== 'number') return;
+    
+    // Use our optimized update method
+    this.updateLastPoint(point);
+  }
+  
+  /**
+   * Update just the last point without redrawing everything
+   */
+  updateLastPoint(point) {
+    if (this.size === 0 || !point) return;
+    
+    const lastIndex = this.size < this.maxDataPoints
+      ? this.size - 1
+      : (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+    
+    // Update the data
+    this.data[lastIndex] = point;
+    
+    const value = point[this.valueKey] || 0;
+    
+    // Check if we need to rescale
+    if (value > this.maxValue) {
+      this.maxValue = value;
+      this.updatePixelMapFull();
+      return;
+    }
+    
+    // Calculate position
+    const columnWidth = this.totalChartWidth / this.maxDataPoints;
+    const x = this.size < this.maxDataPoints 
+      ? (this.size - 1) * columnWidth
+      : this.totalChartWidth - columnWidth;
+    const newY = this.calculatePixelY(value);
+    
+    // Clear the last line segment area
+    if (this.lastMapping && this.size > 1) {
+      // Get the second-to-last point for redrawing the line
+      const prevIndex = this.size < this.maxDataPoints
+        ? this.size - 2
+        : (this.head + this.maxDataPoints - 2) % this.maxDataPoints;
+      
+      if (prevIndex >= 0) {
+        const prevPoint = this.data[prevIndex];
+        const prevValue = prevPoint[this.valueKey] || 0;
+        const prevX = (this.size - 2) * columnWidth;
+        const prevY = this.calculatePixelY(prevValue);
+        
+        // Clear a slightly wider area around the old line
+        this.dynamicCtx.save();
+        this.dynamicCtx.globalCompositeOperation = 'destination-out';
+        this.dynamicCtx.lineWidth = this.lineRenderer.options.lineWidth + 2;
+        this.dynamicCtx.beginPath();
+        this.dynamicCtx.moveTo(prevX, prevY);
+        this.dynamicCtx.lineTo(x, this.lastMapping.y);
+        this.dynamicCtx.stroke();
+        this.dynamicCtx.restore();
+        
+        // Draw the new line segment
+        this.dynamicCtx.save();
+        this.dynamicCtx.strokeStyle = this.lineRenderer.options.lineColor;
+        this.dynamicCtx.lineWidth = this.lineRenderer.options.lineWidth;
+        this.dynamicCtx.beginPath();
+        this.dynamicCtx.moveTo(prevX, prevY);
+        this.dynamicCtx.lineTo(x, newY);
+        this.dynamicCtx.stroke();
+        this.dynamicCtx.restore();
+      }
+    }
+    
+    // Update the last mapping
+    this.lastMapping = { x, y: newY };
+  }
+  
+  /**
    * Process data array for the updateData method
    */
   processDataArray(dataArray) {

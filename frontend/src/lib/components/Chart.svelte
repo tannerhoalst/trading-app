@@ -24,8 +24,10 @@
 	
 	// Track the current candle time to know when to create new vs update
 	let currentCandleTime = null;
-	// Track if we've already received OI for current candle
+	// Track if we've already received data for current candle to prevent duplicates
 	let currentCandleHasOI = false;
+	let currentCandleHasPremium = false;
+	let currentCandleHasImbalance = false;
 	
 	// Store min/max ranges for calculating relative values locally
 	let relativeRanges = {
@@ -279,7 +281,10 @@
 						if (currentCandleTime !== payload.time) {
 							// New candle - create it
 							currentCandleTime = payload.time;
-							currentCandleHasOI = false; // Reset OI flag for new candle
+							// Reset tracking flags for new candle
+							currentCandleHasOI = false;
+							currentCandleHasPremium = false;
+							currentCandleHasImbalance = false;
 							chartInstance.newCandle(candlePoint);
 							chartInstance.newTapeSpeed(tapePoint);
 						} else {
@@ -328,9 +333,15 @@
 						};
 						
 						if (currentCandleTime !== payload.time) {
-							// Part of a new candle
+							// New candle - add new point
+							currentCandleHasPremium = true;
+							chartInstance.newPremium(premPoint);
+						} else if (!currentCandleHasPremium) {
+							// First premium for this candle
+							currentCandleHasPremium = true;
 							chartInstance.newPremium(premPoint);
 						} else {
+							// Update existing premium for this candle
 							chartInstance.updatePremium(premPoint);
 						}
 						// Only render premium panel
@@ -350,8 +361,15 @@
 						
 						// Note: imbalance updates need to preserve OI value
 						if (currentCandleTime !== payload.time) {
+							// New candle - add new point
+							currentCandleHasImbalance = true;
+							chartInstance.newPerpImbalance(imbPoint);
+						} else if (!currentCandleHasImbalance) {
+							// First imbalance for this candle
+							currentCandleHasImbalance = true;
 							chartInstance.newPerpImbalance(imbPoint);
 						} else {
+							// Update existing imbalance for this candle
 							chartInstance.updatePerpImbalance(imbPoint);
 						}
 						// Only render perp imbalance panel

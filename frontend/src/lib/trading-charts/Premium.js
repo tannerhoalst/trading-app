@@ -170,6 +170,72 @@ export class Premium extends BaseIndicator {
   }
   
   /**
+   * Override updatePoint to use optimized update
+   */
+  updatePoint(point) {
+    if (this.size === 0 || !point || typeof point.time !== 'number') return;
+    
+    // Use our optimized update method
+    this.updateLastPoint(point);
+  }
+  
+  /**
+   * Update just the last point without redrawing everything
+   */
+  updateLastPoint(point) {
+    if (this.size === 0 || !point) return;
+    
+    const lastIndex = this.size < this.maxDataPoints
+      ? this.size - 1
+      : (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+    
+    // Update the data
+    this.data[lastIndex] = point;
+    
+    // Use actual premium value (deviation from 1.0) for rendering
+    const actualPremium = point[this.actualPremiumKey] || 1.0;
+    const value = actualPremium - 1.0;
+    
+    // Check if we need to rescale
+    if (Math.abs(value) > this.maxAbsPremium) {
+      this.maxAbsPremium = Math.abs(value);
+      this.updatePixelMapFull();
+      return;
+    }
+    
+    // Calculate position
+    const columnWidth = this.totalChartWidth / this.maxDataPoints;
+    const candleWidth = this.candlestick.options.width;
+    const x = this.size < this.maxDataPoints 
+      ? (this.size - 1) * columnWidth
+      : this.totalChartWidth - columnWidth;
+    const y = this.calculatePixelY(value);
+    const midY = this.getMidY();
+    
+    // Clear the last candle area (slightly wider to ensure clean redraw)
+    this.dynamicCtx.clearRect(
+      x - 1,
+      0,
+      columnWidth + 2,
+      this.visibleHeight
+    );
+    
+    // Draw the new candle
+    let candle;
+    if (value >= 0) {
+      candle = { open: y, close: midY, high: midY, low: y };
+    } else {
+      candle = { open: y, close: midY, high: y, low: midY };
+    }
+    
+    const xCenter = x + candleWidth / 2;
+    this.candlestick.render(this.dynamicCtx, xCenter, candle, y => y, candleWidth);
+    
+    // Update the last mapping
+    this.lastMapping = { x, y, value };
+  }
+  
+  /**
    * Process data array for the updateData method
    */
   processDataArray(dataArray) {
