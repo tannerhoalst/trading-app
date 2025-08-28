@@ -49,6 +49,8 @@ export class Premium extends BaseIndicator {
     if (!this.maxAbsPremium || this.maxAbsPremium <= 0) this.maxAbsPremium = 1;
     
     const midY = this.getMidY();
+    // Scale so that the range is symmetric around 0 (which represents premium = 1.0)
+    // Height should be 2x the max absolute difference from 0
     return midY - (value / this.maxAbsPremium) * (this.visibleHeight / 2);
   }
 
@@ -65,9 +67,10 @@ export class Premium extends BaseIndicator {
     const candleWidth = this.candlestick.options.width;
     const midY = this.getMidY();
     
-    // Calculate max absolute value for scaling
-    const rawValues = ordered.map(pt => Math.abs(pt[this.valueKey] || 0));
-    this.maxAbsPremium = Math.max(...rawValues, 1);
+    // Calculate max absolute value for scaling using actual premium values (deviation from 1.0)
+    const actualPremiumValues = ordered.map(pt => Math.abs((pt[this.actualPremiumKey] || 1.0) - 1.0));
+    this.maxAbsPremium = Math.max(...actualPremiumValues, 0.001);
+    
     
     // Clear canvas
     this.dynamicCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
@@ -75,7 +78,9 @@ export class Premium extends BaseIndicator {
     // Draw candlesticks for each point
     for (let i = 0; i < ordered.length; i++) {
       const point = ordered[i];
-      const value = point[this.valueKey] || 0;
+      // Use actual premium value (deviation from 1.0) for rendering
+      const actualPremium = point[this.actualPremiumKey] || 1.0;
+      const value = actualPremium - 1.0; // Convert to deviation from 1.0
       const x = i * columnWidth;
       const y = this.calculatePixelY(value);
       
@@ -99,7 +104,8 @@ export class Premium extends BaseIndicator {
     
     // Store last mapping
     const lastPoint = ordered[ordered.length - 1];
-    const lastValue = lastPoint[this.valueKey] || 0;
+    const lastActualPremium = lastPoint[this.actualPremiumKey] || 1.0;
+    const lastValue = lastActualPremium - 1.0; // Convert to deviation from 1.0
     const lastY = this.calculatePixelY(lastValue);
     
     this.lastMapping = {
@@ -133,7 +139,9 @@ export class Premium extends BaseIndicator {
    * Process a new data point and draw it
    */
   processAndDrawNewPoint(point) {
-    const value = point[this.valueKey] || 0;
+    // Use actual premium value (deviation from 1.0) for rendering
+    const actualPremium = point[this.actualPremiumKey] || 1.0;
+    const value = actualPremium - 1.0; // Convert to deviation from 1.0
     
     // Check if we need to rescale
     if (Math.abs(value) > this.maxAbsPremium) {
@@ -180,60 +188,39 @@ export class Premium extends BaseIndicator {
   renderYAxis(ctx, x, y, width, height) {
     if (!this.yAxis) return;
     
-    // Get actual premium values for display
-    let minActualPremium = -0.1; // Default min (-0.1%)
-    let maxActualPremium = 0.1;  // Default max (0.1%)
-    let currentActualPremium = 0;
-    let currentRelativePremium = 0;
+    // Get the actual premium value for display
+    let currentActualPremium = 1.0;
     
     if (this.size > 0) {
-      const ordered = this.getOrderedData();
-      
-      // Get all actual premium values (already in decimal format from backend)
-      const actualValues = ordered
-        .map(pt => pt[this.actualPremiumKey] || 0)
-        .filter(v => !isNaN(v));
-      
-      if (actualValues.length > 0) {
-        minActualPremium = Math.min(...actualValues);
-        maxActualPremium = Math.max(...actualValues);
-        
-        // Add some padding to the range
-        const range = maxActualPremium - minActualPremium;
-        if (range < 0.001) {
-          // If range is very small, add padding
-          const center = (maxActualPremium + minActualPremium) / 2;
-          minActualPremium = center - 0.05;
-          maxActualPremium = center + 0.05;
-        }
-      }
-      
       // Get current values from last data point
       const lastData = this.getData(this.size - 1);
       if (lastData) {
-        currentActualPremium = lastData[this.actualPremiumKey] || 0;
-        currentRelativePremium = lastData[this.valueKey] || 0; // This is the relative value (-1 to 1)
+        // The actual premium is already the ratio (e.g., 0.999, 1.001)
+        currentActualPremium = lastData[this.actualPremiumKey] || 1.0;
       }
+      
+      // The Y-axis should show a symmetric range around 1.0 based on maxAbsPremium
+      // Since the visual representation is symmetric around the midline
+      const displayMin = 1.0 - this.maxAbsPremium;
+      const displayMax = 1.0 + this.maxAbsPremium;
+      
+      // Update the Y-axis range for labels
+      this.yAxis.updateRange(displayMin, displayMax);
+    } else {
+      // Default range if no data
+      this.yAxis.updateRange(0.999, 1.001);
     }
     
-    // Set the range to actual premium values for display (as raw decimals)
-    this.yAxis.updateRange(minActualPremium, maxActualPremium);
-    
-    // Override the valueToY function to properly position the current value box
-    const originalValueToY = this.yAxis.valueToY.bind(this.yAxis);
+    // Override the valueToY function to properly position based on relative values
     this.yAxis.valueToY = (value, yOffset = 0) => {
-      // For the current value box, use relative position
-      if (value === currentActualPremium) {
-        // Map relative value (-1 to 1) to pixel position
-        // maxAbsPremium represents the max relative value we've seen
-        const midY = this.visibleHeight / 2;
-        return yOffset + midY - (currentRelativePremium / this.maxAbsPremium) * midY;
-      }
-      // For tick marks, use normal distribution
-      return originalValueToY(value, yOffset);
+      // Convert the actual premium value (e.g., 1.00123) to deviation from 1.0
+      const deviation = value - 1.0;
+      const midY = this.visibleHeight / 2;
+      // Map to pixel position based on our scaling (negative deviation goes up, positive goes down)
+      return yOffset + midY - (deviation / this.maxAbsPremium) * midY;
     };
     
-    // Set the actual premium value to display
+    // Set the current premium value to display
     this.yAxis.setCurrentValue(currentActualPremium);
     
     // Render the axis with custom decimal formatting
@@ -241,7 +228,7 @@ export class Premium extends BaseIndicator {
       showGrid: false,
       showCurrentValue: true,
       gridWidth: 0,
-      formatOptions: { forceDecimals: 6 } // Show full precision
+      formatOptions: { forceDecimals: 6 } // Show full precision for decimal values
     });
   }
   

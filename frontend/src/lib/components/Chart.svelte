@@ -11,10 +11,11 @@
 	let overlayInstance;
 	let socket;
 	let connectionStatus = 'disconnected';
+	let dataLoadingProgress = { loaded: 0, total: 0, isLoading: false };
 	let chartContainer;
 	let isInitialized = false;
-	let crosshairEnabled = true;
-	let deviationBandsEnabled = true;
+	let crosshairEnabled = false;  // Start disabled for better performance
+	let deviationBandsEnabled = false;  // Start disabled for better performance
 
 	// Remember the last times so we know whether to "new" or "update"
 	let lastLoggedTime = null;
@@ -47,6 +48,7 @@
 		socket.onmessage = (event) => {
 			try {
 				const payload = JSON.parse(event.data);
+				console.log(JSON.stringify(payload, null, 2));
 				
 				// Check message type
 				if (payload.type === 'historical') {
@@ -57,34 +59,88 @@
 						open_interest: t.imbalance.open_interest,
 						relative_open_interest: t.imbalance.relative_open_interest
 					}));
-					console.log('📊 OPEN INTEREST - Historical Data:', {
-						count: oiData.length,
-						firstFive: oiData.slice(0, 5),
-						lastFive: oiData.slice(-5),
-						unique_oi_values: [...new Set(oiData.map(d => d.open_interest))],
-						relative_range: {
-							min: Math.min(...oiData.map(d => d.relative_open_interest)),
-							max: Math.max(...oiData.map(d => d.relative_open_interest))
-						}
-					});
 					
 					// Reset tracking variables for historical load
 					lastLoggedTime = null;
 					lastCandleOpenTime = null;
 					
-					// Process all historical candles (each is guaranteed to be unique now)
-					for (const historicalData of payload.data) {
+					// Progressive loading strategy
+					const allData = payload.data;
+					const totalPoints = allData.length;
+					
+					// Load last 2 days first (2880 points) for fast initial render
+					const initialBatch = Math.min(2880, totalPoints);
+					const initialData = allData.slice(-initialBatch);
+					
+					// Update loading progress
+					dataLoadingProgress = {
+						loaded: initialBatch,
+						total: totalPoints,
+						isLoading: totalPoints > initialBatch
+					};
+					
+					// Process initial batch immediately
+					for (const historicalData of initialData) {
 						const openMs = historicalData.candle_open_time * 1000;
 						lastCandleOpenTime = historicalData.candle_open_time;
 						lastLoggedTime = historicalData.current_time;
-						
-						// Each historical entry is a unique candle
 						processHistoricalCandle(historicalData, openMs);
 					}
 					
-					// Render once after all historical data is loaded
+					// Render immediately after initial batch
 					if (chartInstance) {
 						chartInstance.render();
+					}
+					
+					// Load remaining data in background if there's more
+					if (totalPoints > initialBatch) {
+						const remainingData = allData.slice(0, -initialBatch);
+						const chunkSize = 500; // Process 500 points at a time
+						let currentIndex = 0;
+						let totalLoaded = initialBatch;
+						
+						const processNextChunk = () => {
+							const chunk = remainingData.slice(currentIndex, currentIndex + chunkSize);
+							
+							for (const historicalData of chunk) {
+								const openMs = historicalData.candle_open_time * 1000;
+								processHistoricalCandle(historicalData, openMs);
+							}
+							
+							currentIndex += chunkSize;
+							totalLoaded += chunk.length;
+							
+							// Update loading progress
+							dataLoadingProgress = {
+								loaded: totalLoaded,
+								total: totalPoints,
+								isLoading: currentIndex < remainingData.length
+							};
+							
+							// Schedule next chunk or final render
+							if (currentIndex < remainingData.length) {
+								// Use requestIdleCallback if available, otherwise setTimeout
+								if ('requestIdleCallback' in window) {
+									requestIdleCallback(processNextChunk, { timeout: 100 });
+								} else {
+									setTimeout(processNextChunk, 10);
+								}
+							} else {
+								// Final render after all data is loaded
+								if (chartInstance) {
+									chartInstance.render();
+								}
+								// Clear loading state
+								dataLoadingProgress = {
+									loaded: totalPoints,
+									total: totalPoints,
+									isLoading: false
+								};
+							}
+						};
+						
+						// Start background loading after a small delay
+						setTimeout(processNextChunk, 100);
 					}
 				} else if (payload.type === 'relative_update') {
 					// Handle relative value updates
@@ -94,10 +150,6 @@
 						open_interest: u.open_interest,
 						relative_open_interest: u.relative_open_interest
 					}));
-					console.log('📈 OPEN INTEREST - Relative Updates:', {
-						count: oiUpdates.length,
-						updates: oiUpdates.slice(-10) // Last 10 updates
-					});
 					processRelativeUpdates(payload.updates);
 					if (chartInstance) {
 						chartInstance.render();
@@ -281,12 +333,6 @@
 			// 2. Apply data to chart
 			if (lastCandleOpenTime === null || t.candle_open_time !== lastCandleOpenTime) {
 				// New candle
-				// Log open interest for new candles
-				console.log(`📊 OPEN INTEREST - New Candle:`, {
-					time: new Date(openMs).toISOString(),
-					open_interest: t.imbalance.open_interest,
-					relative_open_interest: t.imbalance.relative_open_interest
-				});
 				lastCandleOpenTime = t.candle_open_time;
 				chartInstance.newCandle(candlePoint);
 				chartInstance.newTapeSpeed(tapePoint);
@@ -295,14 +341,6 @@
 				chartInstance.newBands(deviationPoint);
 			} else {
 				// Update existing candle
-				// Log open interest updates periodically (every 10th update to avoid spam)
-				if (Math.random() < 0.1) { // 10% chance to log
-					console.log(`📈 OPEN INTEREST - Live Update:`, {
-						time: new Date(openMs).toISOString(),
-						open_interest: t.imbalance.open_interest,
-						relative_open_interest: t.imbalance.relative_open_interest
-					});
-				}
 				chartInstance.updateCandle(candlePoint);
 				chartInstance.updateTapeSpeed(tapePoint);
 				chartInstance.updatePerpImbalance(perpPoint);
@@ -403,9 +441,12 @@
 				
 				overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
 				
+				// Initialize with disabled states for better performance
+				overlayInstance.setEnabled(crosshairEnabled); // false by default
+				chartInstance.setBandsEnabled(deviationBandsEnabled); // false by default
+				
 				// Force an initial render to make sure everything is initialized
 				chartInstance.render();
-				overlayInstance.renderCrosshair();
 				
 				// 2) open websocket
 				initializeWebSocket();
@@ -476,6 +517,11 @@
 	<div class="chart-area" bind:this={chartContainer}>
 		<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
 		<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
+		{#if dataLoadingProgress.isLoading}
+			<div class="loading-indicator">
+				Loading historical data: {Math.round((dataLoadingProgress.loaded / dataLoadingProgress.total) * 100)}%
+			</div>
+		{/if}
 	</div>
 </div>
 
@@ -520,5 +566,18 @@
 	.overlay-canvas {
 		pointer-events: auto;
 		z-index: 1;
+	}
+	
+	.loading-indicator {
+		position: absolute;
+		top: 10px;
+		right: 10px;
+		background: rgba(0, 0, 0, 0.8);
+		color: #888;
+		padding: 5px 10px;
+		border-radius: 4px;
+		font-size: 12px;
+		z-index: 2;
+		border: 1px solid #333;
 	}
 </style>

@@ -32,3 +32,18 @@ and the same goes for the premium y-axis labels and current price y-axis box. th
 │   also another problem is i dont even see the current open interest box, for the perp imbalance indicator. \          │
 │   \                                                                                                                   │
 │   so im not really sure what could be causing this, but could you help me fix it?    
+
+
+
+
+
+so i think there may be an issue with the way the premium values are being processed. i think this error specifically may have
+arisen, when we added the functionality to recalculate all the "relative_premium" values, and send that to the frontend?
+
+because right now it looks like every premium is equal to the maxAbsolutePremium. thats why its just a red rectangle,
+instead of a series of candles showing the proper relative premium. 
+
+remember premium is perps / spot
+
+here is a photo of what im talking about, the premium indicator is on the bottom. can you help me find a way to solve this issue?
+im not sure if its coming from the frontend or backend...

@@ -28,17 +28,29 @@ export class DeviationBands {
 	render(ctx, bands, xMapper, yMapper) {
 		if (!bands || bands.length === 0) return;
 
-		// Extract lines from backend-supplied bands
-		const vwapPoints = bands.map((b) => ({ time: b.time, value: b.vwap }));
-		const outerUpperPoints = bands.map((b) => ({ time: b.time, value: b.outer_upper }));
-		const outerLowerPoints = bands.map((b) => ({ time: b.time, value: b.outer_lower }));
-		const innerUpperPoints = bands.map((b) => ({ time: b.time, value: b.inner_upper }));
-		const innerLowerPoints = bands.map((b) => ({ time: b.time, value: b.inner_lower }));
+		// Extract lines from backend-supplied bands, filtering out invalid values
+		// Skip points where values are 0, undefined, or NaN to avoid vertical lines
+		const vwapPoints = bands
+			.filter(b => b.vwap && b.vwap > 0 && !isNaN(b.vwap))
+			.map((b) => ({ time: b.time, value: b.vwap }));
+		const outerUpperPoints = bands
+			.filter(b => b.outer_upper && b.outer_upper > 0 && !isNaN(b.outer_upper))
+			.map((b) => ({ time: b.time, value: b.outer_upper }));
+		const outerLowerPoints = bands
+			.filter(b => b.outer_lower && b.outer_lower > 0 && !isNaN(b.outer_lower))
+			.map((b) => ({ time: b.time, value: b.outer_lower }));
+		const innerUpperPoints = bands
+			.filter(b => b.inner_upper && b.inner_upper > 0 && !isNaN(b.inner_upper))
+			.map((b) => ({ time: b.time, value: b.inner_upper }));
+		const innerLowerPoints = bands
+			.filter(b => b.inner_lower && b.inner_lower > 0 && !isNaN(b.inner_lower))
+			.map((b) => ({ time: b.time, value: b.inner_lower }));
 
-		this.lineRenderer.render(ctx, vwapPoints, xMapper, yMapper);
-		this.lineRenderer.render(ctx, outerUpperPoints, xMapper, yMapper);
-		this.lineRenderer.render(ctx, outerLowerPoints, xMapper, yMapper);
-		this.lineRenderer.render(ctx, innerUpperPoints, xMapper, yMapper);
-		this.lineRenderer.render(ctx, innerLowerPoints, xMapper, yMapper);
+		// Only render if we have valid points
+		if (vwapPoints.length > 0) this.lineRenderer.render(ctx, vwapPoints, xMapper, yMapper);
+		if (outerUpperPoints.length > 0) this.lineRenderer.render(ctx, outerUpperPoints, xMapper, yMapper);
+		if (outerLowerPoints.length > 0) this.lineRenderer.render(ctx, outerLowerPoints, xMapper, yMapper);
+		if (innerUpperPoints.length > 0) this.lineRenderer.render(ctx, innerUpperPoints, xMapper, yMapper);
+		if (innerLowerPoints.length > 0) this.lineRenderer.render(ctx, innerLowerPoints, xMapper, yMapper);
 	}
 }

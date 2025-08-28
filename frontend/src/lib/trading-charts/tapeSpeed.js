@@ -49,11 +49,35 @@ export class TapeSpeed extends BaseIndicator {
     const values = ordered.map(pt => pt[this.valueKey] || 0);
     this.maxValue = Math.max(...values, 1); // Ensure non-zero
     
+    // Find the first non-zero value index for smooth start
+    let firstNonZeroIndex = ordered.findIndex(pt => (pt[this.valueKey] || 0) > 0);
+    if (firstNonZeroIndex === -1) firstNonZeroIndex = ordered.length;
+    
     // Create point mappings
-    const mappings = ordered.map((pt, i) => ({
-      x: i * columnWidth,
-      y: this.calculatePixelY(pt[this.valueKey] || 0)
-    }));
+    const mappings = ordered.map((pt, i) => {
+      let value = pt[this.valueKey] || 0;
+      
+      // For leading zeros, override the Y position directly to start from center
+      if (value === 0 && i < firstNonZeroIndex && firstNonZeroIndex > 0) {
+        const firstRealValue = ordered[firstNonZeroIndex]?.[this.valueKey] || 0;
+        const firstRealY = this.calculatePixelY(firstRealValue);
+        const centerY = this.visibleHeight / 2;
+        
+        // Linear interpolation from center Y to first real Y position
+        const progress = (i + 1) / firstNonZeroIndex;
+        const y = centerY + (firstRealY - centerY) * progress * 0.8;
+        
+        return {
+          x: i * columnWidth,
+          y: y  // Direct Y position, bypassing value calculation
+        };
+      }
+      
+      return {
+        x: i * columnWidth,
+        y: this.calculatePixelY(value)
+      };
+    });
     
     this.lastMapping = mappings[mappings.length - 1] || null;
     
@@ -128,6 +152,11 @@ export class TapeSpeed extends BaseIndicator {
     };
     
     if (this.size <= 1) {
+      // First point - if it's zero and we have no history, place it at center for aesthetics
+      if (value === 0 && this.size === 1) {
+        // No historical data, first live point is 0 - start at 50% (center)
+        mapping.y = this.calculatePixelY(this.maxValue * 0.5);
+      }
       // First point - just draw it
       this.drawNewPoint(mapping);
       this.lastMapping = mapping;
