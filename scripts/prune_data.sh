@@ -13,7 +13,7 @@ NC='\033[0m' # No Color
 
 # Configuration - using SSD mount path
 DATA_DIR="/mnt/ssd/trading-app/backend/trade_data"
-BACKUP_DIR="/mnt/ssd/trading-app-data-backup-$(date +%Y%m%d_%H%M%S)"
+# Backup not needed anymore
 
 # Function to print colored messages
 print_message() {
@@ -58,27 +58,10 @@ fi
 
 # Confirmation prompt
 print_message "$RED" "\n⚠️  WARNING: This will DELETE ALL collected trading data!"
-print_message "$YELLOW" "Do you want to create a backup first? (recommended) [y/N]"
-read -r CREATE_BACKUP
-
-if [[ "$CREATE_BACKUP" =~ ^[Yy]$ ]]; then
-    print_message "$GREEN" "\n📦 Creating backup..."
-    if [ -d "$TARGET_DIR" ] && [ "$(ls -A "$TARGET_DIR" 2>/dev/null)" ]; then
-        mkdir -p "$(dirname "$BACKUP_DIR")"
-        cp -r "$TARGET_DIR" "$BACKUP_DIR"
-        BACKUP_SIZE=$(du -sh "$BACKUP_DIR" 2>/dev/null | cut -f1)
-        print_message "$GREEN" "✅ Backup created at: $BACKUP_DIR (${BACKUP_SIZE})"
-    else
-        print_message "$YELLOW" "  No data to backup"
-    fi
-fi
-
-# Final confirmation
-print_message "$RED" "\n⚠️  Are you SURE you want to delete all trading data? [yes/NO]"
-print_message "$YELLOW" "Type 'yes' to confirm deletion:"
+print_message "$YELLOW" "Type 'y' to confirm deletion:"
 read -r CONFIRM_DELETE
 
-if [ "$CONFIRM_DELETE" != "yes" ]; then
+if [ "$CONFIRM_DELETE" != "y" ]; then
     print_message "$YELLOW" "❌ Deletion cancelled"
     exit 0
 fi
@@ -113,9 +96,6 @@ fi
 
 # Summary
 print_message "$GREEN" "\n✅ Data pruning complete!"
-if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
-    print_message "$NC" "  Backup location: $BACKUP_DIR"
-fi
 print_message "$NC" "  Data directory is now empty: $TARGET_DIR"
 if [ "$SERVICE_WAS_RUNNING" = false ]; then
     print_message "$YELLOW" "\n💡 To start the collector, run:"
