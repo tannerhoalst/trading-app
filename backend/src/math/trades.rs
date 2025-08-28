@@ -182,11 +182,13 @@ impl CandlestickBuilder {
 
                 // Start new candle
                 self.current_interval_time = Some(interval_start);
-                self.current_trade_count = if let TradeType::Perp = trade_type {
-                    1
-                } else {
-                    0
-                };
+                self.current_trade_count = 0; // New candle starts with 0 trades
+                
+                // Count the current trade if it's a Perp trade
+                if let TradeType::Perp = trade_type {
+                    self.current_trade_count += 1;
+                }
+                
                 self.current_perp_volume_delta = if let TradeType::Perp = trade_type {
                     if is_buy {
                         price * quantity
@@ -239,11 +241,13 @@ impl CandlestickBuilder {
                 // Capture open interest at the start of the first candle
                 self.open_interest_at_candle_start = self.latest_open_interest;
                 
-                self.current_trade_count = if let TradeType::Perp = trade_type {
-                    1
-                } else {
-                    0
-                };
+                self.current_trade_count = 0; // New candle starts with 0 trades
+                
+                // Count the current trade if it's a Perp trade
+                if let TradeType::Perp = trade_type {
+                    self.current_trade_count += 1;
+                }
+                
                 let perp_delta = if let TradeType::Perp = trade_type {
                     if is_buy {
                         price * quantity

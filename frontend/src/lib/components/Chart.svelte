@@ -210,7 +210,7 @@
 
 			const tapePoint = {
 				time: openMs,
-				raw: t.tape.relative_tape_speed || t.tape.number_of_trades || 0
+				raw: t.tape.relative_tape_speed || 0
 			};
 
 			const perpPoint = {
@@ -296,10 +296,9 @@
 			};
 
 			// 1b) tape‐speed panel
-			// Try relative_tape_speed since number_of_trades is always 0
 			const tapePoint = {
 				time: openMs,
-				raw: t.tape.relative_tape_speed || t.tape.number_of_trades || 0
+				raw: t.tape.relative_tape_speed || 0
 			};
 
 			// 1c) perp imbalance panel

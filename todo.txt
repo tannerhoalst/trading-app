@@ -1,4 +1,92 @@
-verify backend users circular buffer.
+so when i ran that code on the frontend, this is what i got on my console: 
 
-ensure the frontend recieves the data stores in the buffer, when initially connecting. 
+[Imbalance] New extreme detected: 1.0000 (prev: 0.0000)
+PerpImbalance.js:185 [Imbalance] New extreme detected: 439.0886 (prev: 1.0000)
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88202.75, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88206.64, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88234.99, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88240.10, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88243.34, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88257.83, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88257.85, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88258.80, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88281.49, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88335.20, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88389.22, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88403.07, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88418.32, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88420.86, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88426.25, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88485.94, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88494.59, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88496.03, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88497.41, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88500.04, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88502.33, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88509.19, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88510.06, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88522.01, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88543.12, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88559.90, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88569.59, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88619.98, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88623.46, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88638.63, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88671.19, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88683.82, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88719.18, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88736.87, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88737.46, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88737.59, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88803.35, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88804.80, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88832.68, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88850.89, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88851.78, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88855.15, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88862.91, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88863.01, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88881.97, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88891.51, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88960.20, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88988.34, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-88998.65, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-89002.81, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-89006.86, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-89033.91, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-89039.52, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-89045.05, Imb max: 439.0886
+PerpImbalance.js:190 [Rescale] OI range: 88202.75-89047.66, Imb max: 439.0886
 
+
+here is a photo of what the perp imbalance idicator currently looks like. 
+
+as you can see, it looks like the open interest hits the bottom of the indicator, and then
+appears to go flat. so what im suspecting is happening, is it is making new range lows, 
+but when it does this, it doesnt redraw the open intest line, scale the past values. 
+
+which i believe is causing it to look like it draging across the floor, at a flat level,
+when really its making new lows. 
+
+
+but i thought the way we have it set up, is that every time the backend calculates there is a new range difference, 
+it sends all the historical open interest values, and relative open interest values, so that it can re draw them?
+
+either way can you help me fix this issue. use whatever is the optimal implementation / practaces to solve this. 
+please dont make any mistakes, and feel free to ask me any questions, or to read any files to come up with the best strategy
+
+
+
+
+
+
+AH HA! There's a 200ms timer (line 437) that broadcasts live snapshots every 200ms! This is using live_total_data()
+   which has hardcoded 0 values for relative_tape_speed!
+
+  This is the real culprit - every 200ms it sends a snapshot with 0 tape speed, regardless of whether trades are
+  happening or not. That's why you see alternating values!
+
+one last issue i notice in the code: 
+when the tape speed is running, it seems like it jumping in between 0 and the true tape speed value. 
+almost like every other value it recieves is 0, and every other value it recieves is the correct tape speed value
+can you look into what could possible be causing this, and fix it. please dont make any mistakes. 

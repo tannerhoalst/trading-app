@@ -430,27 +430,7 @@ async fn start_futures_trade_and_oi_stream() {
         });
     }
 
-    // Spawn a background task to broadcast live snapshot updates every 200ms.
-    {
-        let data = DATA.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(200));
-            loop {
-                interval.tick().await;
-                let spot_price = {
-                    let ls = LATEST_SPOT_PRICE.lock().await;
-                    *ls
-                };
-                let builder_lock = BUILDER.lock().await;
-                if let Some(mut live_data) = builder_lock.live_total_data() {
-                    live_data.candle.spot_close = spot_price;
-                    let mut buffer = data.lock().await;
-                    buffer.push(live_data.clone());
-                    // Removed spam log - this runs 5 times per second
-                }
-            }
-        });
-    }
+    // Removed 200ms timer - trades already trigger updates with proper relative values
 
     let (mut write, mut read) = ws_stream.split();
 
