@@ -173,7 +173,8 @@
 					
 					// Check if this is a new candle or update to existing
 					if (chartInstance) {
-						chartInstance.updateCandle(candlePoint);
+						// updateCandle expects both candle and bands (bands can be null for in-progress)
+						chartInstance.updateCandle(candlePoint, null);
 						chartInstance.updateTapeSpeed(tapePoint);
 						chartInstance.render();
 					}
@@ -227,7 +228,8 @@
 					};
 					
 					if (chartInstance) {
-						chartInstance.updateBands(deviationPoint);
+						// Use newBands method which exists in Chart.js
+						chartInstance.newBands(deviationPoint);
 						chartInstance.render();
 					}
 				} else if (payload.total_data) {

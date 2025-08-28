@@ -83,6 +83,7 @@ please dont make any mistakes, and feel free to ask me any questions, or to read
 AH HA! There's a 200ms timer (line 437) that broadcasts live snapshots every 200ms! This is using live_total_data()
    which has hardcoded 0 values for relative_tape_speed!
 
+
   This is the real culprit - every 200ms it sends a snapshot with 0 tape speed, regardless of whether trades are
   happening or not. That's why you see alternating values!
 
@@ -90,3 +91,33 @@ one last issue i notice in the code:
 when the tape speed is running, it seems like it jumping in between 0 and the true tape speed value. 
 almost like every other value it recieves is 0, and every other value it recieves is the correct tape speed value
 can you look into what could possible be causing this, and fix it. please dont make any mistakes. 
+
+
+
+
+ok so i just ran the code, and in the frontend console, it still steems like the candles are sending dublicate data somehow?:
+
+for example here is what im seeting:
+
+13Chart.svelte:52 {
+  "type": "candle",
+  "time": 1756374540,
+  "open": 112820,
+  "high": 112861.96,
+  "low": 112808.9,
+  "close": 112824.8,
+  "volume": 6737795.716999977,
+  "tape_speed": 1222,
+  "tape_speed_relative": 125.2361673414305
+}
+
+it looks like it is sending this duplicate candle data multiple times? i suspect there still may be errors lurking in the backend
+
+it seems like the other indicators are also much slower. ie the tape speed is updating significantly slower than before we made this switch,
+so im guessing duplicate / stale data must be getting sent all around? maybe its an issue with the buffers or something?
+
+please help me diagnose and correct this issue. please be professional and dont make any more mistakes. 
+
+
+
+

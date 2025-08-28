@@ -41,6 +41,42 @@ impl CandlestickBuilder {
         self.latest_open_interest
     }
     
+    /// Get the current in-progress candle as TotalData (for real-time updates)
+    pub fn get_current_candle_data(&self) -> Option<TotalData> {
+        if let (Some(candle), Some(interval_time)) = (&self.current_candle, self.current_interval_time) {
+            Some(TotalData {
+                candle_open_time: interval_time,
+                current_time: current_unix_time(),
+                candle: candle.clone(),
+                bands: self.last_computed_bands.clone(),
+                tape: TapeSpeed {
+                    number_of_trades: self.current_trade_count,
+                    relative_tape_speed: 0.0, // Will be calculated by buffer
+                },
+                imbalance: PerpImbalance {
+                    perp_imbalance: self.cumulative_perp_volume_delta - self.cumulative_spot_volume_delta,
+                    relative_perp_imbalance: 0.0, // Will be calculated by buffer
+                    open_interest: self.latest_open_interest,
+                    relative_open_interest: 0.0, // Will be calculated by buffer
+                    perp_volume_delta: self.current_perp_volume_delta,
+                    spot_volume_delta: self.current_spot_volume_delta,
+                },
+                premium: PremiumIndex {
+                    premium: if self.latest_spot_price != 0.0 {
+                        candle.close / self.latest_spot_price
+                    } else {
+                        0.0
+                    },
+                    relative_premium: 0.0, // Will be calculated by buffer
+                },
+                cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
+                cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
+            })
+        } else {
+            None
+        }
+    }
+    
     pub fn update_open_interest(&mut self, open_interest: f64) {
         let now = current_unix_time();
         

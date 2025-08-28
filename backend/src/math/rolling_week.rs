@@ -325,6 +325,50 @@ impl RollingWeeklyData {
         }
     }
 
+    /// Calculate relative values for a given TotalData without modifying the buffer
+    pub fn calculate_relative_values(&self, mut item: TotalData) -> TotalData {
+        // Calculate relative perp imbalance
+        let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
+        item.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
+            item.imbalance.perp_imbalance / global_perp_max
+        } else {
+            0.0
+        };
+
+        // Calculate relative open interest
+        let (oi_min, _) = self.open_interest_tree.query_min();
+        let (oi_max, _) = self.open_interest_tree.query_max();
+        if oi_max > oi_min {
+            item.imbalance.relative_open_interest = 
+                (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
+        } else {
+            item.imbalance.relative_open_interest = 50.0;
+        }
+
+        // Calculate relative tape speed
+        let (ts_min, _) = self.tape_speed_tree.query_min();
+        let (ts_max, _) = self.tape_speed_tree.query_max();
+        if ts_max > ts_min {
+            item.tape.relative_tape_speed = ((item.tape.number_of_trades.saturating_sub(ts_min))
+                as f64)
+                / ((ts_max - ts_min) as f64)
+                * 100.0;
+        } else {
+            item.tape.relative_tape_speed = 0.0;
+        }
+
+        // Calculate relative premium
+        let (pmin, _) = self.premium_tree.query_min();
+        let (pmax, _) = self.premium_tree.query_max();
+        if pmax > pmin {
+            item.premium.relative_premium = (item.premium.premium - pmin) / (pmax - pmin) * 100.0;
+        } else {
+            item.premium.relative_premium = 0.0;
+        }
+
+        item
+    }
+
     pub fn get_all_data(&self) -> Vec<TotalData> {
         let mut result = Vec::with_capacity(self.len);
         for i in 0..self.len {

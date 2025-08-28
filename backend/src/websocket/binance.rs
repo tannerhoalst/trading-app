@@ -606,20 +606,23 @@ async fn start_futures_trade_and_oi_stream() {
                                         if now - *last_broadcast >= MIN_BROADCAST_INTERVAL_MS {
                                             *last_broadcast = now;
                                             
-                                            // Get the current in-progress candle data from buffer
-                                            if let Some(latest_data) = buffer.get_latest() {
+                                            // Get the current in-progress candle from builder, not buffer!
+                                            if let Some(mut current_data) = builder.get_current_candle_data() {
+                                                // Calculate relative values using buffer's min/max
+                                                current_data = buffer.calculate_relative_values(current_data);
+                                                
                                                 use crate::websocket::outbound::WebSocketMessage;
                                                 
                                                 // Only send candle update for in-progress trades
                                                 let msg = WebSocketMessage::CandleUpdate {
-                                                    time: latest_data.candle_open_time,
-                                                    open: latest_data.candle.open,
-                                                    high: latest_data.candle.high,
-                                                    low: latest_data.candle.low,
-                                                    close: latest_data.candle.close,
-                                                    volume: latest_data.candle.volume,
-                                                    tape_speed: latest_data.tape.number_of_trades,
-                                                    tape_speed_relative: latest_data.tape.relative_tape_speed,
+                                                    time: current_data.candle_open_time,
+                                                    open: current_data.candle.open,
+                                                    high: current_data.candle.high,
+                                                    low: current_data.candle.low,
+                                                    close: current_data.candle.close,
+                                                    volume: current_data.candle.volume,
+                                                    tape_speed: current_data.tape.number_of_trades,
+                                                    tape_speed_relative: current_data.tape.relative_tape_speed,
                                                 };
                                                 
                                                 if let Ok(json) = serde_json::to_string(&msg) {

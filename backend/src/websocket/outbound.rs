@@ -12,12 +12,6 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast};
 use tracing::{error, info};
 
-/// A view model that bundles the raw TotalData without pixel mapping.
-#[derive(Debug, Serialize)]
-pub struct FrontendPayload {
-    pub total_data: crate::math::types::TotalData,
-}
-
 /// Payload for relative value updates.
 /// Sent when min/max extremes change, containing updated relative values for all affected candles.
 #[derive(Debug, Serialize)]
