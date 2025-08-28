@@ -328,7 +328,7 @@ impl RollingWeeklyData {
     }
     /// Get current min/max ranges from segment trees for frontend calculation
     pub fn get_current_ranges(&self) -> CurrentRanges {
-        let (ts_min, _) = self.tape_speed_tree.query_min();
+        // Tape speed min is always 0 (no trades at candle open)
         let (ts_max, _) = self.tape_speed_tree.query_max();
         let (oi_min, _) = self.open_interest_tree.query_min();
         let (oi_max, _) = self.open_interest_tree.query_max();
@@ -337,7 +337,7 @@ impl RollingWeeklyData {
         let (premium_max, _) = self.premium_tree.query_max();
         
         CurrentRanges {
-            tape_speed_min: ts_min,
+            tape_speed_min: 0, // Always 0 for tape speed
             tape_speed_max: ts_max,
             oi_min,
             oi_max,

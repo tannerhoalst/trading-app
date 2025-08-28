@@ -178,6 +178,91 @@ export class PerpImbalance extends BaseIndicator {
   }
   
   /**
+   * Override updatePoint to use optimized update
+   */
+  updatePoint(point) {
+    if (this.size === 0 || !point || typeof point.time !== 'number') return;
+    
+    // Use our optimized update method
+    this.updateLastPoint(point);
+  }
+  
+  /**
+   * Update just the last point without redrawing everything
+   */
+  updateLastPoint(point) {
+    if (this.size === 0 || !point) return;
+    
+    const lastIndex = this.size < this.maxDataPoints
+      ? this.size - 1
+      : (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+    
+    // Update the data
+    this.data[lastIndex] = point;
+    
+    // Only redraw the last column and line segment
+    const imb = point[this.imbKey] || 0;
+    const oi = point[this.oiKey] || 0;
+    const columnWidth = this.totalChartWidth / this.maxDataPoints;
+    
+    // Calculate x position for last column
+    const x = this.size < this.maxDataPoints 
+      ? (this.size - 1) * columnWidth
+      : this.totalChartWidth - columnWidth;
+    
+    // Clear and redraw the last column background
+    this.dynamicCtx.clearRect(x, 0, columnWidth, this.visibleHeight);
+    const color = this.getRelativeColor(imb);
+    this.dynamicCtx.fillStyle = color;
+    this.dynamicCtx.fillRect(x, 0, columnWidth, this.visibleHeight);
+    
+    // Calculate new y position
+    const newY = this.calculatePixelY(oi);
+    
+    // If we have a previous point, clear the old line segment and draw new one
+    if (this.lastMapping && this.size > 1) {
+      // Get the second-to-last point for redrawing the line
+      const prevIndex = this.size < this.maxDataPoints
+        ? this.size - 2
+        : (this.head + this.maxDataPoints - 2) % this.maxDataPoints;
+      
+      if (prevIndex >= 0) {
+        const prevPoint = this.data[prevIndex];
+        const prevOI = prevPoint[this.oiKey] || 0;
+        const prevX = (this.size - 2) * columnWidth;
+        const prevY = this.calculatePixelY(prevOI);
+        
+        // Clear a slightly wider area around the line to ensure clean redraw
+        this.dynamicCtx.save();
+        this.dynamicCtx.globalCompositeOperation = 'destination-out';
+        this.dynamicCtx.lineWidth = this.lineRenderer.options.lineWidth + 2;
+        this.dynamicCtx.beginPath();
+        this.dynamicCtx.moveTo(prevX, prevY);
+        this.dynamicCtx.lineTo(x, this.lastMapping.y);
+        this.dynamicCtx.stroke();
+        this.dynamicCtx.restore();
+        
+        // Redraw the background for the cleared area
+        this.dynamicCtx.fillStyle = color;
+        this.dynamicCtx.fillRect(x, 0, columnWidth, this.visibleHeight);
+        
+        // Draw the new line segment
+        this.dynamicCtx.save();
+        this.dynamicCtx.strokeStyle = this.lineRenderer.options.lineColor;
+        this.dynamicCtx.lineWidth = this.lineRenderer.options.lineWidth;
+        this.dynamicCtx.beginPath();
+        this.dynamicCtx.moveTo(prevX, prevY);
+        this.dynamicCtx.lineTo(x, newY);
+        this.dynamicCtx.stroke();
+        this.dynamicCtx.restore();
+      }
+    }
+    
+    // Update the last mapping
+    this.lastMapping = { x, y: newY };
+  }
+  
+  /**
    * Process data array for the updateData method
    */
   processDataArray(dataArray) {

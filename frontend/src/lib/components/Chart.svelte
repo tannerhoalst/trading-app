@@ -24,6 +24,8 @@
 	
 	// Track the current candle time to know when to create new vs update
 	let currentCandleTime = null;
+	// Track if we've already received OI for current candle
+	let currentCandleHasOI = false;
 	
 	// Store min/max ranges for calculating relative values locally
 	let relativeRanges = {
@@ -277,6 +279,7 @@
 						if (currentCandleTime !== payload.time) {
 							// New candle - create it
 							currentCandleTime = payload.time;
+							currentCandleHasOI = false; // Reset OI flag for new candle
 							chartInstance.newCandle(candlePoint);
 							chartInstance.newTapeSpeed(tapePoint);
 						} else {
@@ -299,9 +302,15 @@
 						};
 						
 						if (currentCandleTime !== payload.time) {
-							// Part of a new candle
+							// New candle - add new point
+							currentCandleHasOI = true;
+							chartInstance.newPerpImbalance(perpPoint);
+						} else if (!currentCandleHasOI) {
+							// First OI for this candle
+							currentCandleHasOI = true;
 							chartInstance.newPerpImbalance(perpPoint);
 						} else {
+							// Update existing OI for this candle
 							chartInstance.updatePerpImbalance(perpPoint);
 						}
 						// Only render perp imbalance panel
