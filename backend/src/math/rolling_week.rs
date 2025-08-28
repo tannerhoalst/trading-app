@@ -12,7 +12,7 @@ use serde::Serialize;
 /// # Relative Value Calculations
 /// - `relative_tape_speed`: 0-100 scale, (value - min) / (max - min) * 100
 /// - `relative_perp_imbalance`: -1 to 1 scale, preserves sign, normalized by max absolute value
-/// - `relative_open_interest`: 0-100 inverted scale, (max - value) / (max - min) * 100
+/// - `relative_open_interest`: 0-100 scale, (value - min) / (max - min) * 100
 /// - `relative_premium`: 0-100 scale, (value - min) / (max - min) * 100
 /// 
 /// # Important Behaviors
@@ -66,9 +66,9 @@ impl RollingWeeklyData {
         let (oi_max, _) = self.open_interest_tree.query_max();
         for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
             if oi_max > oi_min {
-                // 100 when at max, 0 when at min (inverted)
+                // 0 when at min, 100 when at max
                 item_opt.imbalance.relative_open_interest =
-                    (oi_max - item_opt.imbalance.open_interest) / (oi_max - oi_min) * 100.0;
+                    (item_opt.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
             } else {
                 item_opt.imbalance.relative_open_interest = 50.0; // Default to middle if no range
             }
@@ -177,9 +177,9 @@ impl RollingWeeklyData {
         let (oi_min, _) = self.open_interest_tree.query_min();
         let (oi_max, _) = self.open_interest_tree.query_max();
         if oi_max > oi_min {
-            // 100 when at max, 0 when at min (inverted)
+            // 0 when at min, 100 when at max
             item.imbalance.relative_open_interest =
-                (oi_max - item.imbalance.open_interest) / (oi_max - oi_min) * 100.0;
+                (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
         } else {
             item.imbalance.relative_open_interest = 50.0; // Default to middle if no range
         }
@@ -277,9 +277,9 @@ impl RollingWeeklyData {
         let (oi_min, _) = self.open_interest_tree.query_min();
         let (oi_max, _) = self.open_interest_tree.query_max();
         if oi_max > oi_min {
-            // 100 when at max, 0 when at min (inverted)
+            // 0 when at min, 100 when at max
             item.imbalance.relative_open_interest =
-                (oi_max - item.imbalance.open_interest) / (oi_max - oi_min) * 100.0;
+                (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
         } else {
             item.imbalance.relative_open_interest = 50.0; // Default to middle if no range
         }

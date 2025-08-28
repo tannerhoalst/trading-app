@@ -48,7 +48,8 @@
 		socket.onmessage = (event) => {
 			try {
 				const payload = JSON.parse(event.data);
-				console.log(JSON.stringify(payload, null, 2));
+				//here is our live data payload
+				//console.log(JSON.stringify(payload, null, 2));
 				
 				// Check message type
 				if (payload.type === 'historical') {
@@ -144,13 +145,9 @@
 					}
 				} else if (payload.type === 'relative_update') {
 					// Handle relative value updates
-					// Log open interest updates
-					const oiUpdates = payload.updates.map(u => ({
-						time: new Date(u.candle_open_time).toISOString(),
-						open_interest: u.open_interest,
-						relative_open_interest: u.relative_open_interest
-					}));
+					console.log('[Relative Update] Received update for', payload.updates.length, 'candles - triggering full redraw');
 					processRelativeUpdates(payload.updates);
+					// Force full redraw after relative updates
 					if (chartInstance) {
 						chartInstance.render();
 					}

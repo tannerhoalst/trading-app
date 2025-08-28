@@ -82,7 +82,7 @@ export class PerpImbalance extends BaseIndicator {
       this.dynamicCtx.fillRect(x, 0, columnWidth, this.visibleHeight);
     });
 
-    // 2. No scaling needed - values are already 0-100
+    // 2. No scaling needed - values are already 0-100 from backend
 
     // 3. Build line mappings for open interest
     const mappings = ordered.map((pt, i) => ({
@@ -140,7 +140,7 @@ export class PerpImbalance extends BaseIndicator {
     const oi = point[this.oiKey] || 0;
     const columnWidth = this.totalChartWidth / this.maxDataPoints;
     
-    // Values are already normalized 0-100, no rescaling needed
+    // Values are already normalized 0-100 from backend, no local rescaling needed
     
     // Fill background color for imbalance
     const x = this.size < this.maxDataPoints 
