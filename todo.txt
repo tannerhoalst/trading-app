@@ -121,3 +121,6 @@ please help me diagnose and correct this issue. please be professional and dont 
 
 
 
+the way its currently set up, for example, when new candle data comes in, it should only render the chart and tape speed,
+because only those have relevant information. for example it shouldnt trigger a re-render for premium, or other irrelevant things.
+that is how we currently have it implemented, right?

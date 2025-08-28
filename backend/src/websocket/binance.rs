@@ -128,7 +128,6 @@ async fn broadcast_all_updates(total_data: &TotalData) {
             close: total_data.candle.close,
             volume: total_data.candle.volume,
             tape_speed: total_data.tape.number_of_trades,
-            tape_speed_relative: total_data.tape.relative_tape_speed,
         };
         
         if let Ok(json) = serde_json::to_string(&candle_msg) {
@@ -139,7 +138,6 @@ async fn broadcast_all_updates(total_data: &TotalData) {
         let premium_msg = WebSocketMessage::PremiumUpdate {
             time: total_data.candle_open_time,
             value: total_data.premium.premium,
-            relative: total_data.premium.relative_premium,
         };
         
         if let Ok(json) = serde_json::to_string(&premium_msg) {
@@ -150,7 +148,6 @@ async fn broadcast_all_updates(total_data: &TotalData) {
         let imbalance_msg = WebSocketMessage::ImbalanceUpdate {
             time: total_data.candle_open_time,
             value: total_data.imbalance.perp_imbalance,
-            relative: total_data.imbalance.relative_perp_imbalance,
             perp_delta: total_data.imbalance.perp_volume_delta,
             spot_delta: total_data.imbalance.spot_volume_delta,
         };
@@ -180,13 +177,12 @@ async fn broadcast_all_updates(total_data: &TotalData) {
 }
 
 /// Broadcasts an open interest update
-async fn broadcast_oi_update(time: u64, value: f64, relative: f64) {
+async fn broadcast_oi_update(time: u64, value: f64) {
     use crate::websocket::outbound::WebSocketMessage;
     
     let msg = WebSocketMessage::OpenInterestUpdate {
         time,
         value,
-        relative,
     };
     
     if let Ok(json) = serde_json::to_string(&msg) {
@@ -197,26 +193,40 @@ async fn broadcast_oi_update(time: u64, value: f64, relative: f64) {
     }
 }
 
-/// Broadcasts relative value updates to all connected frontend clients.
-/// Called when min/max extremes change, requiring all relative values to be recalculated.
-async fn send_relative_updates(buffer: &tokio::sync::MutexGuard<'_, RollingWeeklyData>) {
-    use crate::websocket::outbound::RelativeUpdatePayload;
+/// Broadcasts relative value ranges to all connected frontend clients.
+/// Called when min/max extremes change, allowing frontend to recalculate relative values locally.
+async fn send_relative_ranges(buffer: &tokio::sync::MutexGuard<'_, RollingWeeklyData>) {
+    use crate::websocket::outbound::{RelativeRangesPayload, RelativeRanges, RangeValues, AbsoluteRange};
     
-    let updates = buffer.get_relative_updates();
-    if updates.is_empty() {
-        return;
-    }
+    // Get the current min/max values from the buffer's segment trees
+    let ranges = buffer.get_current_ranges();
     
-    let payload = RelativeUpdatePayload {
-        r#type: "relative_update".to_string(),
-        updates,
+    let payload = RelativeRangesPayload {
+        r#type: "relative_ranges".to_string(),
+        ranges: RelativeRanges {
+            tape_speed: RangeValues {
+                min: ranges.tape_speed_min as f64,
+                max: ranges.tape_speed_max as f64,
+            },
+            open_interest: RangeValues {
+                min: ranges.oi_min,
+                max: ranges.oi_max,
+            },
+            perp_imbalance: AbsoluteRange {
+                max: ranges.perp_imbalance_max,
+            },
+            premium: RangeValues {
+                min: ranges.premium_min,
+                max: ranges.premium_max,
+            },
+        },
     };
     
     if let Ok(json) = serde_json::to_string(&payload) {
         let relative_tx = RELATIVE_TX.lock().await;
         if let Some(tx) = relative_tx.as_ref() {
             let _ = tx.send(json);
-            println!("[RELATIVE] Sent {} relative value updates to frontend", payload.updates.len());
+            println!("[RELATIVE] Sent min/max ranges to frontend for local calculation");
         }
     }
 }
@@ -391,7 +401,7 @@ async fn start_spot_trade_stream() {
                             
                             // If relative values were recalculated, send update to frontend
                             if recalculated {
-                                send_relative_updates(&buffer).await;
+                                send_relative_ranges(&buffer).await;
                             }
                             
                             // Log using current_time field
@@ -521,13 +531,13 @@ async fn start_futures_trade_and_oi_stream() {
                                     .unwrap_or(50.0);
                                     
                                 // Send relative updates if needed
-                                send_relative_updates(&buffer).await;
+                                send_relative_ranges(&buffer).await;
                                 
                                 (current_interval, relative_oi)
                             };
                             
                             // Broadcast OI update immediately
-                            broadcast_oi_update(current_time.0, oi, current_time.1).await;
+                            broadcast_oi_update(current_time.0, oi).await;
                             
                             // Log the update
                             let change_pct = if prev_oi != 0.0 {
@@ -590,7 +600,7 @@ async fn start_futures_trade_and_oi_stream() {
                                         
                                         // If relative values were recalculated, send update to frontend
                                         if recalculated {
-                                            send_relative_updates(&buffer).await;
+                                            send_relative_ranges(&buffer).await;
                                         }
                                         
                                         println!(
@@ -613,7 +623,7 @@ async fn start_futures_trade_and_oi_stream() {
                                                 
                                                 use crate::websocket::outbound::WebSocketMessage;
                                                 
-                                                // Only send candle update for in-progress trades
+                                                // Only send candle update for in-progress trades (raw values only)
                                                 let msg = WebSocketMessage::CandleUpdate {
                                                     time: current_data.candle_open_time,
                                                     open: current_data.candle.open,
@@ -622,7 +632,6 @@ async fn start_futures_trade_and_oi_stream() {
                                                     close: current_data.candle.close,
                                                     volume: current_data.candle.volume,
                                                     tape_speed: current_data.tape.number_of_trades,
-                                                    tape_speed_relative: current_data.tape.relative_tape_speed,
                                                 };
                                                 
                                                 if let Ok(json) = serde_json::to_string(&msg) {

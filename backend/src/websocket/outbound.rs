@@ -12,19 +12,38 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast};
 use tracing::{error, info};
 
-/// Payload for relative value updates.
-/// Sent when min/max extremes change, containing updated relative values for all affected candles.
+/// Payload for relative value range updates.
+/// Sent when min/max extremes change, containing only the new ranges for frontend to calculate relative values.
 #[derive(Debug, Serialize)]
-pub struct RelativeUpdatePayload {
+pub struct RelativeRangesPayload {
     pub r#type: String,
-    pub updates: Vec<crate::math::rolling_week::RelativeUpdate>,
+    pub ranges: RelativeRanges,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RelativeRanges {
+    pub tape_speed: RangeValues,
+    pub open_interest: RangeValues,
+    pub perp_imbalance: AbsoluteRange,
+    pub premium: RangeValues,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RangeValues {
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AbsoluteRange {
+    pub max: f64, // For perp imbalance, we only need the max absolute value
 }
 
 /// Event-driven message types for efficient broadcasting
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum WebSocketMessage {
-    /// Sent on every trade - contains OHLCV + tape speed
+    /// Sent on every trade - contains OHLCV + tape speed (raw values only)
     #[serde(rename = "candle")]
     CandleUpdate {
         time: u64,
@@ -34,31 +53,27 @@ pub enum WebSocketMessage {
         close: f64,
         volume: f64,
         tape_speed: u64,           // Raw trade count
-        tape_speed_relative: f64,  // Normalized 0-100
     },
     
-    /// Sent when open interest changes
+    /// Sent when open interest changes (raw value only)
     #[serde(rename = "oi")]
     OpenInterestUpdate {
         time: u64,
         value: f64,         // Actual BTC value
-        relative: f64,      // Normalized 0-100
     },
     
-    /// Sent when premium changes
+    /// Sent when premium changes (raw value only)
     #[serde(rename = "premium")]
     PremiumUpdate {
         time: u64,
         value: f64,         // Actual premium ratio
-        relative: f64,      // Normalized 0-100
     },
     
-    /// Sent when perp imbalance changes
+    /// Sent when perp imbalance changes (raw values only)
     #[serde(rename = "imbalance")]
     ImbalanceUpdate {
         time: u64,
         value: f64,         // Actual imbalance value
-        relative: f64,      // Normalized -1 to 1
         perp_delta: f64,    // Current candle perp volume delta
         spot_delta: f64,    // Current candle spot volume delta
     },

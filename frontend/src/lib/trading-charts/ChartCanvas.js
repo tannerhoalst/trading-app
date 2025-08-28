@@ -71,6 +71,76 @@ export class ChartCanvas {
 	render() {
 		this._renderAll();
 	}
+	
+	// Selective rendering methods for performance
+	renderChart() {
+		// Only render the main price chart
+		this.ctx.save();
+		this.ctx.beginPath();
+		this.ctx.rect(0, 0, this.width, this.pricePanelHeight);
+		this.ctx.clip();
+		
+		// Clear just the chart area
+		this.ctx.clearRect(0, 0, this.width, this.pricePanelHeight);
+		this.ctx.fillStyle = '#000';
+		this.ctx.fillRect(0, 0, this.width, this.pricePanelHeight);
+		
+		this.chart.panTimeOffset = this.panTimeOffset;
+		this.chart.panPriceOffset = this.panPriceOffset;
+		this.chart.render(this.ctx, 0, 0, this.width, this.pricePanelHeight);
+		this.ctx.restore();
+	}
+	
+	renderTapeSpeed() {
+		// Only render tape speed panel
+		const y = this.pricePanelHeight + 1;
+		this.ctx.save();
+		this.ctx.beginPath();
+		this.ctx.rect(0, y, this.width, this.indicatorPanelHeight);
+		this.ctx.clip();
+		
+		// Clear and render tape speed
+		this.ctx.clearRect(0, y, this.width, this.indicatorPanelHeight);
+		this.ctx.fillStyle = '#000';
+		this.ctx.fillRect(0, y, this.width, this.indicatorPanelHeight);
+		
+		this.tapeSpeed.render(this.ctx, 0, y, this.width, this.indicatorPanelHeight, this.panTimeOffset);
+		this.ctx.restore();
+	}
+	
+	renderPerpImbalance() {
+		// Only render perp imbalance panel
+		const y = this.pricePanelHeight + 1 + this.indicatorPanelHeight + 1;
+		this.ctx.save();
+		this.ctx.beginPath();
+		this.ctx.rect(0, y, this.width, this.imbalancePanelHeight);
+		this.ctx.clip();
+		
+		// Clear and render perp imbalance
+		this.ctx.clearRect(0, y, this.width, this.imbalancePanelHeight);
+		this.ctx.fillStyle = '#000';
+		this.ctx.fillRect(0, y, this.width, this.imbalancePanelHeight);
+		
+		this.perpImbalance.render(this.ctx, 0, y, this.width, this.imbalancePanelHeight, this.panTimeOffset);
+		this.ctx.restore();
+	}
+	
+	renderPremium() {
+		// Only render premium panel
+		const y = this.pricePanelHeight + 1 + this.indicatorPanelHeight + 1 + this.imbalancePanelHeight + 1;
+		this.ctx.save();
+		this.ctx.beginPath();
+		this.ctx.rect(0, y, this.width, this.premiumPanelHeight);
+		this.ctx.clip();
+		
+		// Clear and render premium
+		this.ctx.clearRect(0, y, this.width, this.premiumPanelHeight);
+		this.ctx.fillStyle = '#000';
+		this.ctx.fillRect(0, y, this.width, this.premiumPanelHeight);
+		
+		this.premium.render(this.ctx, 0, y, this.width, this.premiumPanelHeight, this.panTimeOffset);
+		this.ctx.restore();
+	}
 
 	handleResize(width, height) {
 		this.width = width;

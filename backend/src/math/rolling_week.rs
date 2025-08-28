@@ -2,6 +2,17 @@ use crate::math::math_utils::SegmentTree;
 use crate::math::types::TotalData;
 use serde::Serialize;
 
+/// Struct to hold current min/max ranges from segment trees
+pub struct CurrentRanges {
+    pub tape_speed_min: u64,
+    pub tape_speed_max: u64,
+    pub oi_min: f64,
+    pub oi_max: f64,
+    pub perp_imbalance_max: f64,
+    pub premium_min: f64,
+    pub premium_max: f64,
+}
+
 /// RollingWeeklyData maintains a circular buffer of trading data for the last week.
 /// 
 /// # Architecture
@@ -315,16 +326,27 @@ impl RollingWeeklyData {
             .update(idx, item.imbalance.open_interest);
         self.premium_tree.update(idx, item.premium.premium);
     }
-    
-    pub fn get_latest(&self) -> Option<TotalData> {
-        if self.len == 0 {
-            None
-        } else {
-            let idx = (self.start_index + self.len - 1) % self.data.len();
-            self.data[idx].clone()
+    /// Get current min/max ranges from segment trees for frontend calculation
+    pub fn get_current_ranges(&self) -> CurrentRanges {
+        let (ts_min, _) = self.tape_speed_tree.query_min();
+        let (ts_max, _) = self.tape_speed_tree.query_max();
+        let (oi_min, _) = self.open_interest_tree.query_min();
+        let (oi_max, _) = self.open_interest_tree.query_max();
+        let (perp_max, _) = self.perp_imbalance_tree.query_max();
+        let (premium_min, _) = self.premium_tree.query_min();
+        let (premium_max, _) = self.premium_tree.query_max();
+        
+        CurrentRanges {
+            tape_speed_min: ts_min,
+            tape_speed_max: ts_max,
+            oi_min,
+            oi_max,
+            perp_imbalance_max: perp_max,
+            premium_min,
+            premium_max,
         }
     }
-
+    
     /// Calculate relative values for a given TotalData without modifying the buffer
     pub fn calculate_relative_values(&self, mut item: TotalData) -> TotalData {
         // Calculate relative perp imbalance
@@ -345,25 +367,36 @@ impl RollingWeeklyData {
             item.imbalance.relative_open_interest = 50.0;
         }
 
-        // Calculate relative tape speed
+        // Calculate relative tape speed - consider current value in calculation
         let (ts_min, _) = self.tape_speed_tree.query_min();
         let (ts_max, _) = self.tape_speed_tree.query_max();
-        if ts_max > ts_min {
-            item.tape.relative_tape_speed = ((item.tape.number_of_trades.saturating_sub(ts_min))
+        
+        // Include current value in min/max calculation for better real-time response
+        let effective_min = ts_min.min(item.tape.number_of_trades);
+        let effective_max = ts_max.max(item.tape.number_of_trades);
+        
+        if effective_max > effective_min {
+            item.tape.relative_tape_speed = ((item.tape.number_of_trades.saturating_sub(effective_min))
                 as f64)
-                / ((ts_max - ts_min) as f64)
+                / ((effective_max - effective_min) as f64)
                 * 100.0;
         } else {
-            item.tape.relative_tape_speed = 0.0;
+            // If all values are the same, show 50% instead of 0
+            item.tape.relative_tape_speed = 50.0;
         }
 
         // Calculate relative premium
         let (pmin, _) = self.premium_tree.query_min();
         let (pmax, _) = self.premium_tree.query_max();
-        if pmax > pmin {
-            item.premium.relative_premium = (item.premium.premium - pmin) / (pmax - pmin) * 100.0;
+        
+        // Include current value in min/max calculation
+        let effective_pmin = pmin.min(item.premium.premium);
+        let effective_pmax = pmax.max(item.premium.premium);
+        
+        if effective_pmax > effective_pmin {
+            item.premium.relative_premium = (item.premium.premium - effective_pmin) / (effective_pmax - effective_pmin) * 100.0;
         } else {
-            item.premium.relative_premium = 0.0;
+            item.premium.relative_premium = 50.0;
         }
 
         item
@@ -399,36 +432,4 @@ impl RollingWeeklyData {
         // Return values in order (BTreeMap maintains sorted order)
         candles.into_values().collect()
     }
-    
-    /// Get relative value updates for all candles in the buffer.
-    /// Used to send bulk updates to frontend when extremes change.
-    pub fn get_relative_updates(&self) -> Vec<RelativeUpdate> {
-        use std::collections::BTreeMap;
-        
-        let mut updates: BTreeMap<u64, RelativeUpdate> = BTreeMap::new();
-        
-        for i in 0..self.len {
-            let idx = (self.start_index + i) % self.data.len();
-            if let Some(data) = &self.data[idx] {
-                updates.insert(data.candle_open_time, RelativeUpdate {
-                    candle_open_time: data.candle_open_time,
-                    relative_tape_speed: data.tape.relative_tape_speed,
-                    relative_perp_imbalance: data.imbalance.relative_perp_imbalance,
-                    relative_open_interest: data.imbalance.relative_open_interest,
-                    relative_premium: data.premium.relative_premium,
-                });
-            }
-        }
-        
-        updates.into_values().collect()
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct RelativeUpdate {
-    pub candle_open_time: u64,
-    pub relative_tape_speed: f64,
-    pub relative_perp_imbalance: f64,
-    pub relative_open_interest: f64,
-    pub relative_premium: f64,
 }
