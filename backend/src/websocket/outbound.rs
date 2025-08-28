@@ -9,7 +9,6 @@ use axum::{
 use serde::Serialize;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{Mutex, broadcast};
 use tracing::{error, info};
 
@@ -27,6 +26,61 @@ pub struct RelativeUpdatePayload {
     pub updates: Vec<crate::math::rolling_week::RelativeUpdate>,
 }
 
+/// Event-driven message types for efficient broadcasting
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+pub enum WebSocketMessage {
+    /// Sent on every trade - contains OHLCV + tape speed
+    #[serde(rename = "candle")]
+    CandleUpdate {
+        time: u64,
+        open: f64,
+        high: f64,
+        low: f64,
+        close: f64,
+        volume: f64,
+        tape_speed: u64,           // Raw trade count
+        tape_speed_relative: f64,  // Normalized 0-100
+    },
+    
+    /// Sent when open interest changes
+    #[serde(rename = "oi")]
+    OpenInterestUpdate {
+        time: u64,
+        value: f64,         // Actual BTC value
+        relative: f64,      // Normalized 0-100
+    },
+    
+    /// Sent when premium changes
+    #[serde(rename = "premium")]
+    PremiumUpdate {
+        time: u64,
+        value: f64,         // Actual premium ratio
+        relative: f64,      // Normalized 0-100
+    },
+    
+    /// Sent when perp imbalance changes
+    #[serde(rename = "imbalance")]
+    ImbalanceUpdate {
+        time: u64,
+        value: f64,         // Actual imbalance value
+        relative: f64,      // Normalized -1 to 1
+        perp_delta: f64,    // Current candle perp volume delta
+        spot_delta: f64,    // Current candle spot volume delta
+    },
+    
+    /// Sent when deviation bands update (on candle close)
+    #[serde(rename = "bands")]
+    BandsUpdate {
+        time: u64,
+        vwap: f64,
+        outer_upper: f64,
+        outer_lower: f64,
+        inner_upper: f64,
+        inner_lower: f64,
+    },
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub buffer: Arc<Mutex<RollingWeeklyData>>,
@@ -42,32 +96,7 @@ pub struct AppState {
 /// - Broadcasts latest data every 20ms to all connected clients
 /// - Handles automatic reconnection and client disconnection
 pub async fn run_ws_server(state: AppState) {
-    // Spawn a background task to broadcast the latest update every 20ms.
-    let state_for_broadcast = state.clone();
-    tokio::spawn(async move {
-        loop {
-            let latest_data_opt = {
-                let buf = state_for_broadcast.buffer.lock().await;
-                buf.get_latest()
-            };
-
-            if let Some(latest_data) = latest_data_opt {
-                // BUILD & BROADCAST
-                let payload = FrontendPayload {
-                    total_data: latest_data,
-                };
-
-                match serde_json::to_string(&payload) {
-                    Ok(json) => {
-                        let _ = state_for_broadcast.tx.send(json);
-                    }
-                    Err(e) => error!("Error serializing payload: {}", e),
-                }
-            }
-
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    });
+    // No polling timer - we'll broadcast immediately when data arrives
 
     let app = Router::new()
         .route("/ws", get(handle_ws))

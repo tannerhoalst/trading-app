@@ -49,7 +49,7 @@
 			try {
 				const payload = JSON.parse(event.data);
 				//here is our live data payload
-				//console.log(JSON.stringify(payload, null, 2));
+				console.log(JSON.stringify(payload, null, 2));
 				
 				// Check message type
 				if (payload.type === 'historical') {
@@ -151,8 +151,87 @@
 					if (chartInstance) {
 						chartInstance.render();
 					}
-				} else {
-					// Live data update (existing logic)
+				} else if (payload.type === 'candle') {
+					// Handle real-time candle updates
+					const openMs = payload.time * 1000;
+					
+					// Update candle data
+					const candlePoint = {
+						time: openMs,
+						open: payload.open,
+						high: payload.high,
+						low: payload.low,
+						close: payload.close,
+						volume: payload.volume
+					};
+					
+					// Update tape speed
+					const tapePoint = {
+						time: openMs,
+						raw: payload.tape_speed_relative || 0
+					};
+					
+					// Check if this is a new candle or update to existing
+					if (chartInstance) {
+						chartInstance.updateCandle(candlePoint);
+						chartInstance.updateTapeSpeed(tapePoint);
+						chartInstance.render();
+					}
+				} else if (payload.type === 'oi') {
+					// Handle open interest updates
+					const openMs = payload.time * 1000;
+					
+					if (chartInstance) {
+						chartInstance.updatePerpImbalance({
+							time: openMs,
+							oi: payload.relative,
+							oi_actual: payload.value
+						});
+						chartInstance.render();
+					}
+				} else if (payload.type === 'premium') {
+					// Handle premium updates
+					const openMs = payload.time * 1000;
+					
+					if (chartInstance) {
+						chartInstance.updatePremium({
+							time: openMs,
+							raw: payload.relative,
+							premium_actual: payload.value
+						});
+						chartInstance.render();
+					}
+				} else if (payload.type === 'imbalance') {
+					// Handle perp imbalance updates
+					const openMs = payload.time * 1000;
+					
+					if (chartInstance) {
+						chartInstance.updatePerpImbalance({
+							time: openMs,
+							imb: payload.relative,
+							oi: chartInstance.getCurrentOI ? chartInstance.getCurrentOI(openMs) : 50 // Keep existing OI
+						});
+						chartInstance.render();
+					}
+				} else if (payload.type === 'bands') {
+					// Handle deviation bands updates
+					const openMs = payload.time * 1000;
+					
+					const deviationPoint = {
+						time: openMs,
+						vwap: payload.vwap,
+						outer_upper: payload.outer_upper,
+						outer_lower: payload.outer_lower,
+						inner_upper: payload.inner_upper,
+						inner_lower: payload.inner_lower
+					};
+					
+					if (chartInstance) {
+						chartInstance.updateBands(deviationPoint);
+						chartInstance.render();
+					}
+				} else if (payload.total_data) {
+					// Fallback: Handle old format for backwards compatibility
 					const t = payload.total_data;
 
 					// only process each update once

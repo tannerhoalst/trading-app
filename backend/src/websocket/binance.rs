@@ -10,6 +10,7 @@ use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 // === MATH MODULES ===
 use crate::math::rolling_week::RollingWeeklyData;
 use crate::math::trades::{CandlestickBuilder, TradeType};
+use crate::math::types::TotalData;
 use crate::storage::{DataStorage, StoredTrade};
 
 // === Types ===
@@ -85,10 +86,115 @@ pub static STORAGE: Lazy<Mutex<DataStorage>> =
     Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
 static RELATIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = 
     Lazy::new(|| tokio::sync::Mutex::new(None));
+    
+static LIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = 
+    Lazy::new(|| tokio::sync::Mutex::new(None));
+
+// Rate limiting for broadcasts (to prevent overwhelming frontend)
+static LAST_BROADCAST_TIME: Lazy<Mutex<u64>> = Lazy::new(|| Mutex::new(0));
+const MIN_BROADCAST_INTERVAL_MS: u64 = 50; // Max 20 updates per second
 
 pub async fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
     let mut relative_tx = RELATIVE_TX.lock().await;
     *relative_tx = Some(tx);
+}
+
+pub async fn set_live_tx(tx: tokio::sync::broadcast::Sender<String>) {
+    let mut live_tx = LIVE_TX.lock().await;
+    *live_tx = Some(tx);
+}
+
+/// Helper function to get the current Unix timestamp (in milliseconds)
+fn current_unix_time() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Broadcasts complete updates for all indicators when data changes
+async fn broadcast_all_updates(total_data: &TotalData) {
+    use crate::websocket::outbound::WebSocketMessage;
+    
+    let live_tx = LIVE_TX.lock().await;
+    if let Some(tx) = live_tx.as_ref() {
+        // Send candle update
+        let candle_msg = WebSocketMessage::CandleUpdate {
+            time: total_data.candle_open_time,
+            open: total_data.candle.open,
+            high: total_data.candle.high,
+            low: total_data.candle.low,
+            close: total_data.candle.close,
+            volume: total_data.candle.volume,
+            tape_speed: total_data.tape.number_of_trades,
+            tape_speed_relative: total_data.tape.relative_tape_speed,
+        };
+        
+        if let Ok(json) = serde_json::to_string(&candle_msg) {
+            let _ = tx.send(json);
+        }
+        
+        // Send premium update
+        let premium_msg = WebSocketMessage::PremiumUpdate {
+            time: total_data.candle_open_time,
+            value: total_data.premium.premium,
+            relative: total_data.premium.relative_premium,
+        };
+        
+        if let Ok(json) = serde_json::to_string(&premium_msg) {
+            let _ = tx.send(json);
+        }
+        
+        // Send imbalance update
+        let imbalance_msg = WebSocketMessage::ImbalanceUpdate {
+            time: total_data.candle_open_time,
+            value: total_data.imbalance.perp_imbalance,
+            relative: total_data.imbalance.relative_perp_imbalance,
+            perp_delta: total_data.imbalance.perp_volume_delta,
+            spot_delta: total_data.imbalance.spot_volume_delta,
+        };
+        
+        if let Ok(json) = serde_json::to_string(&imbalance_msg) {
+            let _ = tx.send(json);
+        }
+        
+        // Send bands update (only on candle completion when bands are calculated)
+        if total_data.bands.vwap != 0.0 {
+            let bands_msg = WebSocketMessage::BandsUpdate {
+                time: total_data.candle_open_time,
+                vwap: total_data.bands.vwap,
+                outer_upper: total_data.bands.outer_upper,
+                outer_lower: total_data.bands.outer_lower,
+                inner_upper: total_data.bands.inner_upper,
+                inner_lower: total_data.bands.inner_lower,
+            };
+            
+            if let Ok(json) = serde_json::to_string(&bands_msg) {
+                let _ = tx.send(json);
+            }
+        }
+        
+        // OI is sent separately via broadcast_oi_update when it changes
+    }
+}
+
+/// Broadcasts an open interest update
+async fn broadcast_oi_update(time: u64, value: f64, relative: f64) {
+    use crate::websocket::outbound::WebSocketMessage;
+    
+    let msg = WebSocketMessage::OpenInterestUpdate {
+        time,
+        value,
+        relative,
+    };
+    
+    if let Ok(json) = serde_json::to_string(&msg) {
+        let live_tx = LIVE_TX.lock().await;
+        if let Some(tx) = live_tx.as_ref() {
+            let _ = tx.send(json);
+        }
+    }
 }
 
 /// Broadcasts relative value updates to all connected frontend clients.
@@ -384,11 +490,11 @@ async fn start_futures_trade_and_oi_stream() {
                             }
                             
                             // Update the buffer with new OI value
-                            {
+                            let current_time = {
                                 let mut buffer = DATA.lock().await;
                                 
                                 // Update all items in current candle period
-                                if let Some(current_interval) = buffer.data.iter().rev()
+                                let current_interval = if let Some(current_interval) = buffer.data.iter().rev()
                                     .filter_map(|opt| opt.as_ref())
                                     .next()
                                     .map(|item| item.candle_open_time) {
@@ -402,11 +508,26 @@ async fn start_futures_trade_and_oi_stream() {
                                             }
                                         }
                                     }
-                                }
+                                    current_interval
+                                } else {
+                                    current_unix_time()
+                                };
                                 
+                                // Get relative OI value after update
+                                let relative_oi = buffer.data.iter().rev()
+                                    .filter_map(|opt| opt.as_ref())
+                                    .next()
+                                    .map(|item| item.imbalance.relative_open_interest)
+                                    .unwrap_or(50.0);
+                                    
                                 // Send relative updates if needed
                                 send_relative_updates(&buffer).await;
-                            }
+                                
+                                (current_interval, relative_oi)
+                            };
+                            
+                            // Broadcast OI update immediately
+                            broadcast_oi_update(current_time.0, oi, current_time.1).await;
                             
                             // Log the update
                             let change_pct = if prev_oi != 0.0 {
@@ -464,6 +585,9 @@ async fn start_futures_trade_and_oi_stream() {
                                         total_data.candle.spot_close = spot_price;
                                         let recalculated = buffer.push(total_data.clone());
                                         
+                                        // Immediately broadcast all updates for completed candle
+                                        broadcast_all_updates(&total_data).await;
+                                        
                                         // If relative values were recalculated, send update to frontend
                                         if recalculated {
                                             send_relative_updates(&buffer).await;
@@ -473,6 +597,39 @@ async fn start_futures_trade_and_oi_stream() {
                                             "[PERP TRADE] Pushed new TotalData for current_time={} with {} trades",
                                             total_data.current_time, total_data.tape.number_of_trades
                                         );
+                                    } else {
+                                        // Trade updated current candle - broadcast with rate limiting
+                                        let now = current_unix_time();
+                                        let mut last_broadcast = LAST_BROADCAST_TIME.lock().await;
+                                        
+                                        // Only broadcast if enough time has passed
+                                        if now - *last_broadcast >= MIN_BROADCAST_INTERVAL_MS {
+                                            *last_broadcast = now;
+                                            
+                                            // Get the current in-progress candle data from buffer
+                                            if let Some(latest_data) = buffer.get_latest() {
+                                                use crate::websocket::outbound::WebSocketMessage;
+                                                
+                                                // Only send candle update for in-progress trades
+                                                let msg = WebSocketMessage::CandleUpdate {
+                                                    time: latest_data.candle_open_time,
+                                                    open: latest_data.candle.open,
+                                                    high: latest_data.candle.high,
+                                                    low: latest_data.candle.low,
+                                                    close: latest_data.candle.close,
+                                                    volume: latest_data.candle.volume,
+                                                    tape_speed: latest_data.tape.number_of_trades,
+                                                    tape_speed_relative: latest_data.tape.relative_tape_speed,
+                                                };
+                                                
+                                                if let Ok(json) = serde_json::to_string(&msg) {
+                                                    let live_tx = LIVE_TX.lock().await;
+                                                    if let Some(tx) = live_tx.as_ref() {
+                                                        let _ = tx.send(json);
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 Err(e) => eprintln!(

@@ -20,12 +20,13 @@ async fn main() {
     // Shared buffer already lives in `DATA`
     let app_state = AppState {
         buffer: Arc::clone(&DATA),
-        tx,
+        tx: tx.clone(),
         relative_tx: relative_tx.clone(),
     };
     
-    // Make relative_tx available globally for binance.rs to use
+    // Make broadcast channels available globally for binance.rs to use
     websocket::binance::set_relative_tx(relative_tx).await;
+    websocket::binance::set_live_tx(tx).await;
 
     // Start WebSocket server to push data to frontend
     tokio::spawn(run_ws_server(app_state.clone()));
