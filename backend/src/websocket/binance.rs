@@ -121,7 +121,7 @@ async fn send_relative_updates(buffer: &tokio::sync::MutexGuard<'_, RollingWeekl
     }
 }
 
-async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error>> {
+async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error + Send + Sync>> {
     #[derive(Deserialize)]
     struct OpenInterestResponse {
         #[serde(rename = "openInterest")]
@@ -331,7 +331,9 @@ async fn start_spot_trade_stream() {
 
 async fn start_futures_trade_and_oi_stream() {
     use serde_json::Value;
-    let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@openInterest";
+    // Note: Binance futures uses "btcusdt" (lowercase) for the stream names
+    // The open interest stream updates every 3 seconds
+    let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade";
 
     {
         // Debug block
@@ -365,7 +367,74 @@ async fn start_futures_trade_and_oi_stream() {
         }
     };
 
-    println!("Connected to Binance FUTURES stream (trades + open interest)");
+    println!("Connected to Binance FUTURES stream (trades)");
+
+    // Spawn a background task to fetch open interest from REST API every 5 seconds
+    {
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
+            loop {
+                interval.tick().await;
+                match fetch_current_open_interest().await {
+                    Ok(oi) => {
+                        let prev_oi = {
+                            let builder = BUILDER.lock().await;
+                            builder.get_latest_open_interest()
+                        };
+                        
+                        // Only update if value has changed
+                        if (oi - prev_oi).abs() > 0.001 {
+                            {
+                                let mut builder = BUILDER.lock().await;
+                                builder.update_open_interest(oi);
+                            }
+                            
+                            // Update the buffer with new OI value
+                            {
+                                let mut buffer = DATA.lock().await;
+                                
+                                // Update all items in current candle period
+                                if let Some(current_interval) = buffer.data.iter().rev()
+                                    .filter_map(|opt| opt.as_ref())
+                                    .next()
+                                    .map(|item| item.candle_open_time) {
+                                    
+                                    for item_opt in buffer.data.iter_mut().rev() {
+                                        if let Some(item) = item_opt.as_mut() {
+                                            if item.candle_open_time == current_interval {
+                                                item.imbalance.open_interest = oi;
+                                            } else {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                
+                                // Send relative updates if needed
+                                send_relative_updates(&buffer).await;
+                            }
+                            
+                            // Log the update
+                            let change_pct = if prev_oi != 0.0 {
+                                (oi - prev_oi) / prev_oi * 100.0
+                            } else {
+                                0.0
+                            };
+                            
+                            println!(
+                                "[OI API] {} → {} BTC ({:+.3}%)",
+                                prev_oi, oi, change_pct
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        // Log error but continue - don't crash the stream
+                        eprintln!("[OI API] Failed to fetch open interest: {}", e);
+                    }
+                }
+            }
+        });
+    }
 
     // Spawn a background task to broadcast live snapshot updates every 200ms.
     {
@@ -439,87 +508,7 @@ async fn start_futures_trade_and_oi_stream() {
                             }
                         }
 
-                        s if s.ends_with("@openInterest") => {
-                            match serde_json::from_value::<OpenInterestUpdate>(data_field.clone()) {
-                                Ok(oi) => {
-                                    // Log first successful open interest message as connection confirmation
-                                    static FIRST_OI: std::sync::Once = std::sync::Once::new();
-                                    FIRST_OI.call_once(|| {
-                                        println!("Connected to Binance OPEN INTEREST stream");
-                                    });
-                                    let open_interest: f64 = oi.open_interest.parse().unwrap_or(0.0);
-                                    let event_time = oi.event_time.unwrap_or_else(|| {
-                                        use std::time::{SystemTime, UNIX_EPOCH};
-                                        SystemTime::now()
-                                            .duration_since(UNIX_EPOCH)
-                                            .unwrap_or_default()
-                                            .as_millis() as u64
-                                    });
-                                    
-                                    // Get the previous value for change detection
-                                    let prev_oi = {
-                                        let builder = BUILDER.lock().await;
-                                        builder.get_latest_open_interest()
-                                    };
-                                    
-                                    // Update the builder's tracked open interest
-                                    let mut builder = BUILDER.lock().await;
-                                    builder.update_open_interest(open_interest);
-                                    drop(builder); // Release lock early
-                                    
-                                    // Update the buffer and trigger recalculation if needed
-                                    let mut buffer = DATA.lock().await;
-                                    let mut needs_broadcast = false;
-                                    
-                                    // Update all recent items that don't have finalized OI yet
-                                    // (items from current candle period)
-                                    if let Some(current_interval) = buffer.data.iter().rev()
-                                        .filter_map(|opt| opt.as_ref())
-                                        .next()
-                                        .map(|item| item.candle_open_time) {
-                                        
-                                        for item_opt in buffer.data.iter_mut().rev() {
-                                            if let Some(item) = item_opt.as_mut() {
-                                                if item.candle_open_time == current_interval {
-                                                    let old_oi = item.imbalance.open_interest;
-                                                    item.imbalance.open_interest = open_interest;
-                                                    
-                                                    // Recalculate relative OI if it changed significantly
-                                                    if (old_oi - open_interest).abs() > 0.001 {
-                                                        needs_broadcast = true;
-                                                    }
-                                                } else {
-                                                    break; // Stop at previous candle
-                                                }
-                                            }
-                                        }
-                                    }
-                                    
-                                    // Send updates if OI changed significantly
-                                    if needs_broadcast {
-                                        send_relative_updates(&buffer).await;
-                                    }
-                                    
-                                    // Enhanced logging with change percentage
-                                    let change_pct = if prev_oi != 0.0 {
-                                        (open_interest - prev_oi) / prev_oi * 100.0
-                                    } else {
-                                        0.0
-                                    };
-                                    
-                                    if change_pct.abs() > 0.01 { // Log significant changes
-                                        println!(
-                                            "[OI] {} → {} BTC ({:+.3}%) at {}",
-                                            prev_oi, open_interest, change_pct, event_time
-                                        );
-                                    }
-                                }
-                                Err(e) => eprintln!(
-                                    "[PERP] Failed to parse open interest: {} | Data: {}",
-                                    e, data_field
-                                ),
-                            }
-                        }
+                        // Removed @openInterest handler - now using REST API polling
 
                         _ => {
                             println!("[PERP] Unknown stream type: {}", stream_type);
