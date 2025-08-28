@@ -9,8 +9,8 @@ ssh pi@192.168.68.111
 ### Update Application
 ```bash
 cd /mnt/ssd/trading-app
-sudo systemctl stop trading-collector
-ps aux | grep trading | grep -v grep
+ps aux | grep backend
+sudo kill pid
 bash ./scripts/prune_data.sh
 bash ./scripts/pi_update.sh
 ```

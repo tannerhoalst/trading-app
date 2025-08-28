@@ -37,13 +37,7 @@ struct PerpTrade {
     trade_time: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct OpenInterestUpdate {
-    #[serde(rename = "oi")]
-    open_interest: String,
-    #[serde(rename = "E")]
-    event_time: Option<u64>,
-}
+// OpenInterestUpdate struct removed - now using REST API polling for open interest
 
 #[derive(Debug)]
 struct Trade {
