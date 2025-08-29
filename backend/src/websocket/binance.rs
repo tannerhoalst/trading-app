@@ -668,23 +668,8 @@ async fn start_futures_trade_and_oi_stream() {
                                                 
                                                 use crate::websocket::outbound::WebSocketMessage;
                                                 
-                                                // Only send candle update for in-progress trades (raw values only)
-                                                let msg = WebSocketMessage::CandleUpdate {
-                                                    time: current_data.candle_open_time,
-                                                    open: current_data.candle.open,
-                                                    high: current_data.candle.high,
-                                                    low: current_data.candle.low,
-                                                    close: current_data.candle.close,
-                                                    volume: current_data.candle.volume,
-                                                    tape_speed: current_data.tape.number_of_trades,
-                                                };
-                                                
-                                                if let Ok(json) = serde_json::to_string(&msg) {
-                                                    let live_tx = LIVE_TX.lock().await;
-                                                    if let Some(tx) = live_tx.as_ref() {
-                                                        let _ = tx.send(json);
-                                                    }
-                                                }
+                                                // Send all updates for in-progress candle
+                                                broadcast_all_updates(&current_data).await;
                                             }
                                         }
                                     }
