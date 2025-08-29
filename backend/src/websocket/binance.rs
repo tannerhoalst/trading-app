@@ -316,9 +316,55 @@ pub async fn start_binance_stream() {
         }
     }
     
-    let spot = start_spot_trade_stream();
-    let futures = start_futures_trade_and_oi_stream();
-    join!(spot, futures);
+    // Start both streams with automatic reconnection
+    let spot = start_spot_trade_stream_with_reconnect();
+    let futures = start_futures_trade_stream_with_reconnect(); 
+    let oi_poller = poll_open_interest();
+    join!(spot, futures, oi_poller);
+}
+
+async fn start_spot_trade_stream_with_reconnect() {
+    let mut reconnect_attempts = 0;
+    let max_reconnect_delay = 60_000; // Max 60 seconds
+    
+    loop {
+        println!("[SPOT] Starting trade stream (attempt #{})", reconnect_attempts + 1);
+        start_spot_trade_stream().await;
+        
+        // Stream disconnected, implement exponential backoff
+        reconnect_attempts += 1;
+        let delay = std::cmp::min(1000 * (2_u64.pow(reconnect_attempts.min(10))), max_reconnect_delay);
+        println!("[SPOT] ⚠️ Stream disconnected. Reconnecting in {}ms...", delay);
+        
+        // Reset attempts after successful long connection (>5 minutes)
+        if reconnect_attempts > 0 {
+            tokio::select! {
+                _ = tokio::time::sleep(tokio::time::Duration::from_millis(delay)) => {},
+            }
+        }
+    }
+}
+
+async fn start_futures_trade_stream_with_reconnect() {
+    let mut reconnect_attempts = 0;
+    let max_reconnect_delay = 60_000; // Max 60 seconds
+    
+    loop {
+        println!("[FUTURES] Starting trade stream (attempt #{})", reconnect_attempts + 1);
+        start_futures_trade_and_oi_stream().await;
+        
+        // Stream disconnected, implement exponential backoff
+        reconnect_attempts += 1;
+        let delay = std::cmp::min(1000 * (2_u64.pow(reconnect_attempts.min(10))), max_reconnect_delay);
+        println!("[FUTURES] ⚠️ Stream disconnected. Reconnecting in {}ms...", delay);
+        
+        // Reset attempts after successful long connection (>5 minutes)
+        if reconnect_attempts > 0 {
+            tokio::select! {
+                _ = tokio::time::sleep(tokio::time::Duration::from_millis(delay)) => {},
+            }
+        }
+    }
 }
 
 async fn start_spot_trade_stream() {

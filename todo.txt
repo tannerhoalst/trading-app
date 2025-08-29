@@ -35,4 +35,13 @@ but if only 1 relative range needs to be re-calculated & rendered, this seems li
 
 do we need to change this on the backend, so that it only sends the updates for the specific range that needs updating?
 
-(ie, tape speed, perp imbalance, premium, etc)? or is this a frontend thing ?
+(ie, tape speed, perp imbalance, premium, etc)? a
+
+
+
+i think another issue may be with the perp imbalance being off?
+
+for example, it looks like the perp imbalance line has a few more datapoints in it / is slightly longer?
+
+im wondering if the perp imbalance indicator is somehow making changes to the perp imbalance (background colors) 
+when the open interst changes; or if its possible that the perp imbalance is making changes to the open intest values?

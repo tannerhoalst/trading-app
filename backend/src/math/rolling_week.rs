@@ -96,7 +96,8 @@ impl RollingWeeklyData {
                         / ((ts_max - ts_min) as f64)
                         * 100.0;
             } else {
-                item_opt.tape.relative_tape_speed = 0.0;
+                // When all values are the same, show 50% instead of 0
+                item_opt.tape.relative_tape_speed = 50.0;
             }
         }
     }

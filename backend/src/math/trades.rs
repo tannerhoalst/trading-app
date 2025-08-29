@@ -17,7 +17,7 @@ pub struct CandlestickBuilder {
     current_candle: Option<Candle>,
     current_interval_time: Option<u64>,
     previous_candles: Vec<Candle>,
-    current_trade_count: u64,
+    current_trade_count: u64,  // IMPORTANT: Only counts PERP trades, not spot trades (tape speed indicator)
     current_perp_volume_delta: f64,
     current_spot_volume_delta: f64,
     cumulative_perp_volume_delta: f64,
