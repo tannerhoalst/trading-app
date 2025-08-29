@@ -349,13 +349,13 @@
 						setTimeout(processNextChunk, 100);
 					}
 				} else if (payload.type === 'relative_ranges') {
-					// Update min/max ranges for local relative value calculation
-					console.log('[Relative Ranges] Received new min/max ranges');
+					// Update min/max ranges for future calculations only
+					// Backend already sends properly calculated relative values with each data point
+					// We only need these ranges for calculating relative values during real-time updates
+					console.log('[Relative Ranges] Updated ranges for future calculations');
 					relativeRanges = payload.ranges;
-					// Recalculate all existing data points with new ranges
-					recalculateAllIndicators();
-					// Then render the updated indicators
-					scheduleRender(['tapeSpeed', 'perpImbalance', 'premium']);
+					// Don't recalculate historical data - backend already did that
+					// Only new incoming data will use these ranges
 				} else if (payload.type === 'candle') {
 					// Handle real-time candle updates
 					const openMs = payload.time * 1000;
