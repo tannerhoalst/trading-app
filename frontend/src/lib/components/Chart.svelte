@@ -476,10 +476,15 @@
 					const openMs = payload.time * 1000;
 					const rawOI = payload.value;
 					
+					// Debug: Check what OI values we're getting
+					if (rawOI === 0 || rawOI === undefined) {
+						console.warn('[OI] Received zero or undefined OI:', rawOI, 'at time:', new Date(openMs));
+					}
+					
 					if (chartInstance) {
 						const perpPoint = {
 							time: openMs,
-							oi: calculateRelativeOI(rawOI),
+							oi: calculateRelativeOI(openMs, rawOI),
 							oi_actual: rawOI
 						};
 						
@@ -508,10 +513,13 @@
 					const openMs = payload.time * 1000;
 					const rawPremium = payload.value;
 					
+					// Debug: Check what premium values we're getting
+					console.log('[Premium] Received:', rawPremium, 'at time:', new Date(openMs));
+					
 					if (chartInstance) {
 						const premPoint = {
 							time: openMs,
-							raw: calculateRelativePremium(rawPremium),
+							raw: calculateRelativePremium(openMs, rawPremium),
 							premium_actual: rawPremium
 						};
 						
