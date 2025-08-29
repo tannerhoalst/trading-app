@@ -548,24 +548,33 @@ async fn start_futures_trade_and_oi_stream() {
                             let current_time = {
                                 let mut buffer = DATA.lock().await;
                                 
+                                // Calculate the current candle's open time (not the last item's time)
+                                let now = current_unix_time();
+                                let current_candle_start = (now / 60) * 60;
+                                
                                 // Update all items in current candle period
-                                let current_interval = if let Some(current_interval) = buffer.data.iter().rev()
+                                let current_interval = if let Some(last_item_time) = buffer.data.iter().rev()
                                     .filter_map(|opt| opt.as_ref())
                                     .next()
                                     .map(|item| item.candle_open_time) {
                                     
-                                    for item_opt in buffer.data.iter_mut().rev() {
-                                        if let Some(item) = item_opt.as_mut() {
-                                            if item.candle_open_time == current_interval {
-                                                item.imbalance.open_interest = oi;
-                                            } else {
-                                                break;
+                                    // If the last item is from the current candle, update it
+                                    // Otherwise, we'll broadcast the OI for the current (new) candle
+                                    if last_item_time == current_candle_start {
+                                        for item_opt in buffer.data.iter_mut().rev() {
+                                            if let Some(item) = item_opt.as_mut() {
+                                                if item.candle_open_time == current_candle_start {
+                                                    item.imbalance.open_interest = oi;
+                                                } else {
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
-                                    current_interval
+                                    // Always use current candle's start time for the broadcast
+                                    current_candle_start
                                 } else {
-                                    current_unix_time()
+                                    current_candle_start
                                 };
                                 
                                 // Get relative OI value after update
@@ -581,7 +590,7 @@ async fn start_futures_trade_and_oi_stream() {
                                 (current_interval, relative_oi)
                             };
                             
-                            // Broadcast OI update immediately
+                            // Broadcast OI update with candle's open time for proper grouping
                             broadcast_oi_update(current_time.0, oi).await;
                             
                             // Log the update
@@ -665,8 +674,6 @@ async fn start_futures_trade_and_oi_stream() {
                                             if let Some(mut current_data) = builder.get_current_candle_data() {
                                                 // Calculate relative values using buffer's min/max
                                                 current_data = buffer.calculate_relative_values(current_data);
-                                                
-                                                use crate::websocket::outbound::WebSocketMessage;
                                                 
                                                 // Send all updates for in-progress candle
                                                 broadcast_all_updates(&current_data).await;
