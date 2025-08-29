@@ -37,6 +37,15 @@
 		premium: { min: 0.998, max: 1.002 }
 	};
 	
+	// Store raw values for all indicators to enable recalculation when ranges change
+	// This fixes the "blocky" rendering issue by ensuring all data points use the same ranges
+	// Each entry has: { time, raw_value, ... }
+	let rawTapeSpeedData = [];
+	let rawOpenInterestData = [];  // For the OI line in perp imbalance panel
+	let rawPerpImbalanceData = [];  // For the background color in perp imbalance panel
+	let rawPremiumData = [];
+	const maxDataPoints = 10080; // Match the chart's max data points (1 week of minute data)
+	
 	// Batch rendering with requestAnimationFrame - selective rendering for performance
 	let renderFlags = {
 		chart: false,
@@ -111,6 +120,83 @@
 		return Math.max(0, Math.min(100, ((raw - min) / (max - min)) * 100));
 	}
 	
+	// Ensure raw data arrays don't exceed max data points
+	function trimRawDataIfNeeded() {
+		if (rawTapeSpeedData.length > maxDataPoints) {
+			rawTapeSpeedData = rawTapeSpeedData.slice(-maxDataPoints);
+		}
+		if (rawOpenInterestData.length > maxDataPoints) {
+			rawOpenInterestData = rawOpenInterestData.slice(-maxDataPoints);
+		}
+		if (rawPerpImbalanceData.length > maxDataPoints) {
+			rawPerpImbalanceData = rawPerpImbalanceData.slice(-maxDataPoints);
+		}
+		if (rawPremiumData.length > maxDataPoints) {
+			rawPremiumData = rawPremiumData.slice(-maxDataPoints);
+		}
+	}
+	
+	// Recalculate all relative values when ranges update
+	function recalculateAllIndicators() {
+		if (!chartInstance) return;
+		
+		console.log('[Recalculate] Recalculating all indicators with new ranges');
+		
+		// Recalculate tape speed data
+		const recalcTapeSpeed = rawTapeSpeedData.map(item => ({
+			time: item.time,
+			raw: calculateRelativeTapeSpeed(item.raw_value)
+		}));
+		if (recalcTapeSpeed.length > 0) {
+			chartInstance.setTapeSpeedData(recalcTapeSpeed);
+		}
+		
+		// Recalculate perp imbalance data (both OI line and imbalance background)
+		const recalcPerpImbalance = [];
+		for (let i = 0; i < Math.max(rawOpenInterestData.length, rawPerpImbalanceData.length); i++) {
+			const oiItem = rawOpenInterestData[i];
+			const imbItem = rawPerpImbalanceData[i];
+			
+			if (oiItem || imbItem) {
+				const point = {
+					time: oiItem?.time || imbItem?.time
+				};
+				
+				if (oiItem) {
+					point.oi = calculateRelativeOI(oiItem.raw_value);
+					point.oi_actual = oiItem.raw_value;
+				}
+				
+				if (imbItem) {
+					point.imb = calculateRelativeImbalance(imbItem.raw_value);
+					point.perp_delta = imbItem.perp_delta;
+					point.spot_delta = imbItem.spot_delta;
+				}
+				
+				recalcPerpImbalance.push(point);
+			}
+		}
+		if (recalcPerpImbalance.length > 0) {
+			chartInstance.setPerpImbalanceData(recalcPerpImbalance);
+		}
+		
+		// Recalculate premium data
+		const recalcPremium = rawPremiumData.map(item => ({
+			time: item.time,
+			raw: calculateRelativePremium(item.raw_value),
+			premium_actual: item.raw_value
+		}));
+		if (recalcPremium.length > 0) {
+			chartInstance.setPremiumData(recalcPremium);
+		}
+		
+		console.log('[Recalculate] Completed recalculation of', {
+			tapeSpeed: recalcTapeSpeed.length,
+			perpImbalance: recalcPerpImbalance.length,
+			premium: recalcPremium.length
+		});
+	}
+	
 	function initializeWebSocket() {
 		// Close any existing connection
 		if (socket) {
@@ -135,6 +221,12 @@
 				
 				// Check message type
 				if (payload.type === 'historical') {
+					// Clear raw data arrays for fresh historical load
+					rawTapeSpeedData = [];
+					rawOpenInterestData = [];
+					rawPerpImbalanceData = [];
+					rawPremiumData = [];
+					
 					// First, calculate min/max ranges from historical data
 					if (payload.data.length > 0) {
 						let tsMin = Infinity, tsMax = -Infinity;
@@ -195,6 +287,9 @@
 						processHistoricalCandle(historicalData, openMs);
 					}
 					
+					// Trim raw data arrays after loading historical data
+					trimRawDataIfNeeded();
+					
 					// Render immediately after initial batch
 					if (chartInstance) {
 						chartInstance.render();
@@ -234,6 +329,9 @@
 									setTimeout(processNextChunk, 10);
 								}
 							} else {
+								// Trim raw data arrays after loading all historical data
+								trimRawDataIfNeeded();
+								
 								// Final render after all data is loaded
 								if (chartInstance) {
 									chartInstance.render();
@@ -254,7 +352,9 @@
 					// Update min/max ranges for local relative value calculation
 					console.log('[Relative Ranges] Received new min/max ranges');
 					relativeRanges = payload.ranges;
-					// Need to redraw all indicators that use relative values
+					// Recalculate all existing data points with new ranges
+					recalculateAllIndicators();
+					// Then render the updated indicators
 					scheduleRender(['tapeSpeed', 'perpImbalance', 'premium']);
 				} else if (payload.type === 'candle') {
 					// Handle real-time candle updates
@@ -270,10 +370,13 @@
 						volume: payload.volume
 					};
 					
+					// Store raw tape speed value
+					const rawTapeSpeed = payload.tape_speed;
+					
 					// Update tape speed - calculate relative value locally
 					const tapePoint = {
 						time: openMs,
-						raw: calculateRelativeTapeSpeed(payload.tape_speed)
+						raw: calculateRelativeTapeSpeed(rawTapeSpeed)
 					};
 					
 					// Check if this is a new candle or update to existing
@@ -285,10 +388,23 @@
 							currentCandleHasOI = false;
 							currentCandleHasPremium = false;
 							currentCandleHasImbalance = false;
+							
+							// Store raw value for new candle
+							rawTapeSpeedData.push({
+								time: openMs,
+								raw_value: rawTapeSpeed
+							});
+							trimRawDataIfNeeded();
+							
 							chartInstance.newCandle(candlePoint);
 							chartInstance.newTapeSpeed(tapePoint);
 						} else {
-							// Update existing candle
+							// Update existing candle - update the raw value
+							const lastIndex = rawTapeSpeedData.length - 1;
+							if (lastIndex >= 0 && rawTapeSpeedData[lastIndex].time === openMs) {
+								rawTapeSpeedData[lastIndex].raw_value = rawTapeSpeed;
+							}
+							
 							chartInstance.updateCandle(candlePoint, null);
 							chartInstance.updateTapeSpeed(tapePoint);
 						}
@@ -298,24 +414,39 @@
 				} else if (payload.type === 'oi') {
 					// Handle open interest updates
 					const openMs = payload.time * 1000;
+					const rawOI = payload.value;
 					
 					if (chartInstance) {
 						const perpPoint = {
 							time: openMs,
-							oi: calculateRelativeOI(payload.value),
-							oi_actual: payload.value
+							oi: calculateRelativeOI(rawOI),
+							oi_actual: rawOI
 						};
 						
 						if (currentCandleTime !== payload.time) {
 							// New candle - add new point
 							currentCandleHasOI = true;
+							rawOpenInterestData.push({
+								time: openMs,
+								raw_value: rawOI
+							});
+							trimRawDataIfNeeded();
 							chartInstance.newPerpImbalance(perpPoint);
 						} else if (!currentCandleHasOI) {
 							// First OI for this candle
 							currentCandleHasOI = true;
+							rawOpenInterestData.push({
+								time: openMs,
+								raw_value: rawOI
+							});
+							trimRawDataIfNeeded();
 							chartInstance.newPerpImbalance(perpPoint);
 						} else {
 							// Update existing OI for this candle
+							const lastIndex = rawOpenInterestData.length - 1;
+							if (lastIndex >= 0 && rawOpenInterestData[lastIndex].time === openMs) {
+								rawOpenInterestData[lastIndex].raw_value = rawOI;
+							}
 							chartInstance.updatePerpImbalance(perpPoint);
 						}
 						// Only render perp imbalance panel
@@ -324,24 +455,39 @@
 				} else if (payload.type === 'premium') {
 					// Handle premium updates
 					const openMs = payload.time * 1000;
+					const rawPremium = payload.value;
 					
 					if (chartInstance) {
 						const premPoint = {
 							time: openMs,
-							raw: calculateRelativePremium(payload.value),
-							premium_actual: payload.value
+							raw: calculateRelativePremium(rawPremium),
+							premium_actual: rawPremium
 						};
 						
 						if (currentCandleTime !== payload.time) {
 							// New candle - add new point
 							currentCandleHasPremium = true;
+							rawPremiumData.push({
+								time: openMs,
+								raw_value: rawPremium
+							});
+							trimRawDataIfNeeded();
 							chartInstance.newPremium(premPoint);
 						} else if (!currentCandleHasPremium) {
 							// First premium for this candle
 							currentCandleHasPremium = true;
+							rawPremiumData.push({
+								time: openMs,
+								raw_value: rawPremium
+							});
+							trimRawDataIfNeeded();
 							chartInstance.newPremium(premPoint);
 						} else {
 							// Update existing premium for this candle
+							const lastIndex = rawPremiumData.length - 1;
+							if (lastIndex >= 0 && rawPremiumData[lastIndex].time === openMs) {
+								rawPremiumData[lastIndex].raw_value = rawPremium;
+							}
 							chartInstance.updatePremium(premPoint);
 						}
 						// Only render premium panel
@@ -350,11 +496,12 @@
 				} else if (payload.type === 'imbalance') {
 					// Handle perp imbalance updates
 					const openMs = payload.time * 1000;
+					const rawImbalance = payload.value;
 					
 					if (chartInstance) {
 						const imbPoint = {
 							time: openMs,
-							imb: calculateRelativeImbalance(payload.value),
+							imb: calculateRelativeImbalance(rawImbalance),
 							perp_delta: payload.perp_delta,
 							spot_delta: payload.spot_delta
 						};
@@ -363,13 +510,33 @@
 						if (currentCandleTime !== payload.time) {
 							// New candle - add new point
 							currentCandleHasImbalance = true;
+							rawPerpImbalanceData.push({
+								time: openMs,
+								raw_value: rawImbalance,
+								perp_delta: payload.perp_delta,
+								spot_delta: payload.spot_delta
+							});
+							trimRawDataIfNeeded();
 							chartInstance.newPerpImbalance(imbPoint);
 						} else if (!currentCandleHasImbalance) {
 							// First imbalance for this candle
 							currentCandleHasImbalance = true;
+							rawPerpImbalanceData.push({
+								time: openMs,
+								raw_value: rawImbalance,
+								perp_delta: payload.perp_delta,
+								spot_delta: payload.spot_delta
+							});
+							trimRawDataIfNeeded();
 							chartInstance.newPerpImbalance(imbPoint);
 						} else {
 							// Update existing imbalance for this candle
+							const lastIndex = rawPerpImbalanceData.length - 1;
+							if (lastIndex >= 0 && rawPerpImbalanceData[lastIndex].time === openMs) {
+								rawPerpImbalanceData[lastIndex].raw_value = rawImbalance;
+								rawPerpImbalanceData[lastIndex].perp_delta = payload.perp_delta;
+								rawPerpImbalanceData[lastIndex].spot_delta = payload.spot_delta;
+							}
 							chartInstance.updatePerpImbalance(imbPoint);
 						}
 						// Only render perp imbalance panel
@@ -422,6 +589,29 @@
 		if (!chartInstance) return;
 		
 		try {
+			// Store raw values for recalculation
+			rawTapeSpeedData.push({
+				time: openMs,
+				raw_value: t.tape.number_of_trades
+			});
+			
+			rawOpenInterestData.push({
+				time: openMs,
+				raw_value: t.imbalance.open_interest
+			});
+			
+			rawPerpImbalanceData.push({
+				time: openMs,
+				raw_value: t.imbalance.perp_imbalance,
+				perp_delta: t.imbalance.perp_delta || 0,
+				spot_delta: t.imbalance.spot_delta || 0
+			});
+			
+			rawPremiumData.push({
+				time: openMs,
+				raw_value: t.premium.premium
+			});
+			
 			// Prepare data points for historical candle
 			const candlePoint = {
 				time: openMs,
