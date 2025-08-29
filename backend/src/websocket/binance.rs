@@ -319,8 +319,7 @@ pub async fn start_binance_stream() {
     // Start both streams with automatic reconnection
     let spot = start_spot_trade_stream_with_reconnect();
     let futures = start_futures_trade_stream_with_reconnect(); 
-    let oi_poller = poll_open_interest();
-    join!(spot, futures, oi_poller);
+    join!(spot, futures);
 }
 
 async fn start_spot_trade_stream_with_reconnect() {
