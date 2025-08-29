@@ -413,13 +413,14 @@
 						invalidateRelativeCache();
 						relativeCache.lastRanges = { ...relativeRanges };
 						
-						// Only recalculate and render visible data
-						if (chartInstance) {
-							const viewport = chartInstance.getViewport(); // We'll need to add this method
-							if (viewport) {
-								updateVisibleIndicators(viewport.startTime, viewport.endTime);
-							}
-						}
+						// TODO: Only recalculate visible data when viewport methods are added to Chart.js
+						// For now, we just use the improved caching which still helps performance
+						// if (chartInstance && chartInstance.getViewport) {
+						// 	const viewport = chartInstance.getViewport();
+						// 	if (viewport) {
+						// 		updateVisibleIndicators(viewport.startTime, viewport.endTime);
+						// 	}
+						// }
 					}
 				} else if (payload.type === 'candle') {
 					// Handle real-time candle updates
@@ -676,19 +677,19 @@
 			// Calculate relative values locally from raw values
 			const tapePoint = {
 				time: openMs,
-				raw: calculateRelativeTapeSpeed(t.tape.number_of_trades)
+				raw: calculateRelativeTapeSpeed(openMs, t.tape.number_of_trades)
 			};
 
 			const perpPoint = {
 				time: openMs,
-				imb: calculateRelativeImbalance(t.imbalance.perp_imbalance),
-				oi: calculateRelativeOI(t.imbalance.open_interest),
+				imb: calculateRelativeImbalance(openMs, t.imbalance.perp_imbalance),
+				oi: calculateRelativeOI(openMs, t.imbalance.open_interest),
 				oi_actual: t.imbalance.open_interest // actual value for y-axis labels
 			};
 
 			const premPoint = {
 				time: openMs,
-				raw: calculateRelativePremium(t.premium.premium),
+				raw: calculateRelativePremium(openMs, t.premium.premium),
 				premium_actual: t.premium.premium // actual value for y-axis labels
 			};
 
