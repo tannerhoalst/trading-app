@@ -503,10 +503,7 @@
 							chartInstance.newPerpImbalance(perpPoint);
 						} else {
 							// Update existing OI for this candle
-							const lastIndex = rawOpenInterestData.length - 1;
-							if (lastIndex >= 0 && rawOpenInterestData[lastIndex].time === openMs) {
-								rawOpenInterestData[lastIndex].raw_value = rawOI;
-							}
+							rawIndicatorData.openInterest.set(openMs, rawOI);
 							chartInstance.updatePerpImbalance(perpPoint);
 						}
 						// Only render perp imbalance panel
@@ -538,10 +535,7 @@
 							chartInstance.newPremium(premPoint);
 						} else {
 							// Update existing premium for this candle
-							const lastIndex = rawPremiumData.length - 1;
-							if (lastIndex >= 0 && rawPremiumData[lastIndex].time === openMs) {
-								rawPremiumData[lastIndex].raw_value = rawPremium;
-							}
+							rawIndicatorData.premium.set(openMs, rawPremium);
 							chartInstance.updatePremium(premPoint);
 						}
 						// Only render premium panel
@@ -583,12 +577,11 @@
 							chartInstance.newPerpImbalance(imbPoint);
 						} else {
 							// Update existing imbalance for this candle
-							const lastIndex = rawPerpImbalanceData.length - 1;
-							if (lastIndex >= 0 && rawPerpImbalanceData[lastIndex].time === openMs) {
-								rawPerpImbalanceData[lastIndex].raw_value = rawImbalance;
-								rawPerpImbalanceData[lastIndex].perp_delta = payload.perp_delta;
-								rawPerpImbalanceData[lastIndex].spot_delta = payload.spot_delta;
-							}
+							const imbData = rawIndicatorData.perpImbalance.get(openMs) || {};
+							imbData.raw_value = rawImbalance;
+							imbData.perp_delta = payload.perp_delta;
+							imbData.spot_delta = payload.spot_delta;
+							rawIndicatorData.perpImbalance.set(openMs, imbData);
 							chartInstance.updatePerpImbalance(imbPoint);
 						}
 						// Only render perp imbalance panel
@@ -641,28 +634,15 @@
 		if (!chartInstance) return;
 		
 		try {
-			// Store raw values for recalculation
-			rawTapeSpeedData.push({
-				time: openMs,
-				raw_value: t.tape.number_of_trades
-			});
-			
-			rawOpenInterestData.push({
-				time: openMs,
-				raw_value: t.imbalance.open_interest
-			});
-			
-			rawPerpImbalanceData.push({
-				time: openMs,
+			// Store raw values in Maps for efficient lookup
+			rawIndicatorData.tapeSpeed.set(openMs, t.tape.number_of_trades);
+			rawIndicatorData.openInterest.set(openMs, t.imbalance.open_interest);
+			rawIndicatorData.perpImbalance.set(openMs, {
 				raw_value: t.imbalance.perp_imbalance,
 				perp_delta: t.imbalance.perp_delta || 0,
 				spot_delta: t.imbalance.spot_delta || 0
 			});
-			
-			rawPremiumData.push({
-				time: openMs,
-				raw_value: t.premium.premium
-			});
+			rawIndicatorData.premium.set(openMs, t.premium.premium);
 			
 			// Prepare data points for historical candle
 			const candlePoint = {
