@@ -456,20 +456,14 @@
 							currentCandleHasImbalance = false;
 							
 							// Store raw value for new candle
-							rawTapeSpeedData.push({
-								time: openMs,
-								raw_value: rawTapeSpeed
-							});
+							rawIndicatorData.tapeSpeed.set(openMs, rawTapeSpeed);
 							trimRawDataIfNeeded();
 							
 							chartInstance.newCandle(candlePoint);
 							chartInstance.newTapeSpeed(tapePoint);
 						} else {
 							// Update existing candle - update the raw value
-							const lastIndex = rawTapeSpeedData.length - 1;
-							if (lastIndex >= 0 && rawTapeSpeedData[lastIndex].time === openMs) {
-								rawTapeSpeedData[lastIndex].raw_value = rawTapeSpeed;
-							}
+							rawIndicatorData.tapeSpeed.set(openMs, rawTapeSpeed);
 							
 							chartInstance.updateCandle(candlePoint, null);
 							chartInstance.updateTapeSpeed(tapePoint);
