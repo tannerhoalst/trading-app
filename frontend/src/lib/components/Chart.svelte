@@ -1,6 +1,6 @@
 <script>
 	import { onMount, onDestroy } from 'svelte';
-	import { ChartCanvas } from '$lib/trading-charts/ChartCanvas.js';
+	import { ChartCanvasV2 } from '$lib/trading-charts/ChartCanvasV2.js';
 	import { OverlayCanvas } from '$lib/trading-charts/OverlayCanvas.js';
 	import ChartHeader from './ChartHeader.svelte';
 	import { getWebSocketUrl } from '$lib/config.js';
@@ -335,10 +335,9 @@
 						isLoading: totalPoints > initialBatch
 					};
 					
-					// Process initial batch immediately
-					for (const historicalData of initialData) {
-						const openMs = historicalData.candle_open_time * 1000;
-						processHistoricalCandle(historicalData, openMs);
+					// Load historical data using the new unified model
+					if (chartInstance) {
+						chartInstance.setHistoricalData(initialData);
 					}
 					
 					// Trim raw data arrays after loading historical data
@@ -359,9 +358,16 @@
 						const processNextChunk = () => {
 							const chunk = remainingData.slice(currentIndex, currentIndex + chunkSize);
 							
-							for (const historicalData of chunk) {
-								const openMs = historicalData.candle_open_time * 1000;
-								processHistoricalCandle(historicalData, openMs);
+							// Load additional historical data
+							if (chartInstance) {
+								// Append to existing data
+								for (const historicalData of chunk) {
+									const openMs = historicalData.candle_open_time * 1000;
+									chartInstance.dataSeries.addBar({
+										...historicalData,
+										time: openMs
+									});
+								}
 							}
 							
 							currentIndex += chunkSize;
@@ -767,20 +773,15 @@
 			const height = Math.floor(rect.height);
 			
 			try {
-				// Create chart & overlay with explicit dimensions
-				chartInstance = new ChartCanvas(chartCanvas, {
+				// Create chart with TradingView-like unified data model
+				chartInstance = new ChartCanvasV2(chartCanvas, {
 					initialWidth: width,
 					initialHeight: height,
-					candleOptions: {
-						width: 1 / (window.devicePixelRatio || 1),
-						gap: 0,
-						upColor: '#4bffb5', // Green
-						downColor: '#ff4976', // Red
-						wickUpColor: '#808080',
-						wickDownColor: '#808080',
-						borderUpColor: '#4bffb5',
-						borderDownColor: '#ff4976'
-					},
+					candleStyle: 'candles',  // Options: 'candles', 'hollow', 'bars', 'line'
+					candleUpColor: '#26a69a',  // Professional TradingView green
+					candleDownColor: '#ef5350',  // Professional TradingView red
+					wickUpColor: '#26a69a',
+					wickDownColor: '#ef5350',
 					rightMargin: 80, // Increased for better label visibility
 					tapeSpeedColor: '#FFFFFF',
 					tapeSpeedWidth: 1,
@@ -802,6 +803,27 @@
 				
 				// Force an initial render to make sure everything is initialized
 				chartInstance.render();
+				
+				// CRITICAL: Force multiple resizes to ensure all canvases are properly sized
+				// This mimics what happens when dev tools open
+				setTimeout(() => {
+					chartInstance.handleResize(width, height);
+					chartInstance.render();
+				}, 10);
+				
+				// Force another resize after a longer delay
+				setTimeout(() => {
+					const rect = chartContainer.getBoundingClientRect();
+					const w = Math.floor(rect.width);
+					const h = Math.floor(rect.height);
+					chartInstance.handleResize(w, h);
+					chartInstance.render();
+				}, 100);
+				
+				// And one more for good measure, matching typical browser rendering time
+				setTimeout(() => {
+					window.dispatchEvent(new Event('resize'));
+				}, 250);
 				
 				// 2) open websocket
 				initializeWebSocket();

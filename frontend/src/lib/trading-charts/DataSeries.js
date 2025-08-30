@@ -1,0 +1,315 @@
+/**
+ * DataSeries.js
+ * 
+ * Unified data management system like TradingView uses
+ * Single source of truth for all chart data (candles, indicators, etc.)
+ */
+
+export class DataSeries {
+  constructor(options = {}) {
+    this.maxLength = options.maxLength || 10080; // 1 week of minute data
+    
+    // Main data array - each element contains ALL data for that timestamp
+    // This is how TradingView does it - one array, each bar has all values
+    this.data = [];
+    
+    // Index by timestamp for fast lookups
+    this.timeIndex = new Map();
+    
+    // Track what fields exist in the data
+    this.fields = new Set(['time', 'open', 'high', 'low', 'close', 'volume']);
+    
+    // Callbacks for data updates
+    this.updateCallbacks = [];
+  }
+  
+  /**
+   * Add or update a bar with OHLCV data
+   */
+  addBar(bar) {
+    const time = bar.time || bar.openTime || bar.candle_open_time;
+    if (!time) return null;
+    
+    let index = this.timeIndex.get(time);
+    
+    if (index === undefined) {
+      // New bar
+      const newBar = {
+        time,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume || 0,
+        // Initialize indicator values as null
+        tapeSpeed: null,
+        openInterest: null,
+        perpImbalance: null,
+        premium: null,
+        vwap: null,
+        upperBand: null,
+        lowerBand: null
+      };
+      
+      this.data.push(newBar);
+      index = this.data.length - 1;
+      this.timeIndex.set(time, index);
+      
+      // Maintain max length
+      if (this.data.length > this.maxLength) {
+        const removed = this.data.shift();
+        this.timeIndex.delete(removed.time);
+        // Update all indices in the map
+        this.rebuildTimeIndex();
+      }
+      
+      this.notifyUpdate('newBar', index);
+      return index;
+    } else {
+      // Update existing bar
+      const existingBar = this.data[index];
+      existingBar.open = bar.open;
+      existingBar.high = bar.high;
+      existingBar.low = bar.low;
+      existingBar.close = bar.close;
+      existingBar.volume = bar.volume || existingBar.volume || 0;
+      
+      this.notifyUpdate('updateBar', index);
+      return index;
+    }
+  }
+  
+  /**
+   * Update indicator value for a specific bar
+   */
+  updateIndicator(time, indicatorName, value) {
+    const index = this.timeIndex.get(time);
+    if (index === undefined) {
+      // Create a placeholder bar if it doesn't exist
+      const newBar = {
+        time,
+        open: null,
+        high: null,
+        low: null,
+        close: null,
+        volume: 0,
+        [indicatorName]: value
+      };
+      
+      // Insert in correct chronological position
+      const insertIndex = this.findInsertIndex(time);
+      this.data.splice(insertIndex, 0, newBar);
+      this.rebuildTimeIndex();
+      
+      this.notifyUpdate('newIndicator', insertIndex);
+      return insertIndex;
+    }
+    
+    // Update existing bar
+    this.data[index][indicatorName] = value;
+    this.fields.add(indicatorName);
+    
+    this.notifyUpdate('updateIndicator', index);
+    return index;
+  }
+  
+  /**
+   * Batch update multiple indicators for a bar
+   */
+  updateIndicators(time, indicators) {
+    const index = this.timeIndex.get(time);
+    if (index === undefined) return null;
+    
+    const bar = this.data[index];
+    Object.assign(bar, indicators);
+    
+    // Track new fields
+    Object.keys(indicators).forEach(key => this.fields.add(key));
+    
+    this.notifyUpdate('updateIndicators', index);
+    return index;
+  }
+  
+  /**
+   * Get bar by index
+   */
+  getBar(index) {
+    return this.data[index] || null;
+  }
+  
+  /**
+   * Get bar by timestamp
+   */
+  getBarByTime(time) {
+    const index = this.timeIndex.get(time);
+    return index !== undefined ? this.data[index] : null;
+  }
+  
+  /**
+   * Get the last bar
+   */
+  getLastBar() {
+    return this.data[this.data.length - 1] || null;
+  }
+  
+  /**
+   * Get visible bars for a time range
+   */
+  getVisibleBars(startTime, endTime) {
+    if (!startTime || !endTime) return this.data;
+    
+    return this.data.filter(bar => 
+      bar.time >= startTime && bar.time <= endTime
+    );
+  }
+  
+  /**
+   * Get data for a specific indicator
+   */
+  getIndicatorData(indicatorName) {
+    return this.data
+      .filter(bar => bar[indicatorName] !== null && bar[indicatorName] !== undefined)
+      .map(bar => ({
+        time: bar.time,
+        value: bar[indicatorName]
+      }));
+  }
+  
+  /**
+   * Clear all data
+   */
+  clear() {
+    this.data = [];
+    this.timeIndex.clear();
+    this.notifyUpdate('clear', -1);
+  }
+  
+  /**
+   * Load historical data
+   */
+  loadHistoricalData(bars) {
+    this.clear();
+    
+    // Sort by time
+    bars.sort((a, b) => {
+      const timeA = a.time || a.candle_open_time || 0;
+      const timeB = b.time || b.candle_open_time || 0;
+      return timeA - timeB;
+    });
+    
+    // Add each bar
+    bars.forEach(bar => {
+      const time = bar.time || bar.candle_open_time || bar.candle?.time;
+      if (!time) return;
+      
+      const dataBar = {
+        time,
+        // OHLCV from candle
+        open: bar.candle?.open || bar.open,
+        high: bar.candle?.high || bar.high,
+        low: bar.candle?.low || bar.low,
+        close: bar.candle?.close || bar.close,
+        volume: bar.candle?.volume || bar.volume || 0,
+        // Indicators
+        tapeSpeed: bar.tape?.number_of_trades || bar.tape_speed || null,
+        openInterest: bar.imbalance?.open_interest || bar.open_interest || null,
+        perpImbalance: bar.imbalance?.perp_imbalance || bar.perp_imbalance || null,
+        premium: bar.premium?.premium || bar.premium || null,
+        // Bands
+        vwap: bar.bands?.vwap || null,
+        upperBand: bar.bands?.outer_upper || null,
+        lowerBand: bar.bands?.outer_lower || null,
+        innerUpperBand: bar.bands?.inner_upper || null,
+        innerLowerBand: bar.bands?.inner_lower || null
+      };
+      
+      this.data.push(dataBar);
+      this.timeIndex.set(time, this.data.length - 1);
+      
+      // Track fields
+      Object.keys(dataBar).forEach(key => {
+        if (dataBar[key] !== null) this.fields.add(key);
+      });
+    });
+    
+    // Trim to max length
+    if (this.data.length > this.maxLength) {
+      this.data = this.data.slice(-this.maxLength);
+      this.rebuildTimeIndex();
+    }
+    
+    this.notifyUpdate('loadHistorical', -1);
+  }
+  
+  /**
+   * Find correct insertion index for a timestamp
+   */
+  findInsertIndex(time) {
+    // Binary search for insertion point
+    let left = 0;
+    let right = this.data.length;
+    
+    while (left < right) {
+      const mid = Math.floor((left + right) / 2);
+      if (this.data[mid].time < time) {
+        left = mid + 1;
+      } else {
+        right = mid;
+      }
+    }
+    
+    return left;
+  }
+  
+  /**
+   * Rebuild time index after modifications
+   */
+  rebuildTimeIndex() {
+    this.timeIndex.clear();
+    this.data.forEach((bar, index) => {
+      this.timeIndex.set(bar.time, index);
+    });
+  }
+  
+  /**
+   * Register callback for data updates
+   */
+  onUpdate(callback) {
+    this.updateCallbacks.push(callback);
+    return () => {
+      const index = this.updateCallbacks.indexOf(callback);
+      if (index > -1) {
+        this.updateCallbacks.splice(index, 1);
+      }
+    };
+  }
+  
+  /**
+   * Notify listeners of updates
+   */
+  notifyUpdate(type, index) {
+    this.updateCallbacks.forEach(callback => {
+      callback(type, index, this);
+    });
+  }
+  
+  /**
+   * Get data length
+   */
+  get length() {
+    return this.data.length;
+  }
+  
+  /**
+   * Get time range
+   */
+  getTimeRange() {
+    if (this.data.length === 0) {
+      return { start: null, end: null };
+    }
+    return {
+      start: this.data[0].time,
+      end: this.data[this.data.length - 1].time
+    };
+  }
+}

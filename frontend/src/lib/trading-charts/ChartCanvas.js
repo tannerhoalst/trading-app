@@ -39,9 +39,14 @@ export class ChartCanvas {
 		// core chart objects
 		this.chart = new Chart({
 			data: (config.data || []).slice().sort((a, b) => a.time - b.time),
-			candleOptions: config.candleOptions,
+			candleStyle: config.candleStyle || 'candles',  // Professional candle styles
+			candleUpColor: config.candleUpColor || '#26a69a',  // TradingView green
+			candleDownColor: config.candleDownColor || '#ef5350',  // TradingView red
+			wickUpColor: config.wickUpColor || '#26a69a',
+			wickDownColor: config.wickDownColor || '#ef5350',
 			rightMargin: this.rightMargin,
-			maxDataPoints: config.maxDataPoints || 10080  // Pass through maxDataPoints config
+			maxDataPoints: config.maxDataPoints || 10080,  // Pass through maxDataPoints config
+			timeScale: this.timeScale  // Share the TimeScale
 		});
 		
 		// Use optimized indicators with Y-axis support
@@ -50,7 +55,8 @@ export class ChartCanvas {
 			lineColor: config.tapeSpeedColor || '#fff',
 			lineWidth: config.tapeSpeedWidth || 1,
 			rightMargin: this.rightMargin,
-			showYAxis: true
+			showYAxis: true,
+			maxDataPoints: config.maxDataPoints || 10080
 		});
 		
 		this.perpImbalance = new PerpImbalance({
@@ -59,7 +65,8 @@ export class ChartCanvas {
 			lineColor: config.imbalanceLineColor || '#fff',
 			lineWidth: config.imbalanceLineWidth || 1,
 			rightMargin: this.rightMargin,
-			showYAxis: true
+			showYAxis: true,
+			maxDataPoints: config.maxDataPoints || 10080
 		});
 		
 		this.premium = new Premium({
@@ -68,7 +75,8 @@ export class ChartCanvas {
 			downColor: config.premiumDownColor || '#196513',
 			candleWidth: config.premiumWidth || 1,
 			rightMargin: this.rightMargin,
-			showYAxis: true
+			showYAxis: true,
+			maxDataPoints: config.maxDataPoints || 10080
 		});
 
 		// Use explicit dimensions if provided, otherwise fall back to canvas client dimensions
@@ -164,7 +172,7 @@ export class ChartCanvas {
 	}
 
 	handleResize(width, height) {
-		this.width = width;
+			this.width = width;
 		this.height = height;
 
 		// Reset and apply scaling for high-DPR displays
@@ -174,6 +182,11 @@ export class ChartCanvas {
 
 		// Recalculate panel heights based on new canvas size
 		this._updatePanelHeights();
+
+		// Update TimeScale dimensions first
+		if (this.timeScale) {
+			this.timeScale.updateDimensions(this.width, this.rightMargin);
+		}
 
 		this.chart.updateDimensions(this.width, this.pricePanelHeight);
 		this._updateIndicatorDimensions();
@@ -202,13 +215,18 @@ export class ChartCanvas {
 			return;
 		}
 		
-		// Calculate total chart width - must match what Chart.js uses
-		const w = this.chart.candleOptions.width;
-		const gap = this.chart.candleOptions.gap;
-		const maxDataPoints = this.chart.maxDataPoints;
+		// Skip if chart or timeScale not ready
+		if (!this.chart || !this.timeScale) {
+			return;
+		}
+		
+		// Calculate total chart width using TimeScale
+		const barTotalWidth = this.timeScale.getBarTotalWidth();
+		const maxDataPoints = this.chart.maxDataPoints || 10080;
 		
 		// Use the same calculation as Chart.js updateDimensions
-		const totalWidth = Math.max(this.width * 2, maxDataPoints * (w + gap));
+		const calculatedWidth = maxDataPoints * barTotalWidth;
+		const totalWidth = Math.max(this.width * 2, calculatedWidth);
 		
 		// Update all indicator dimensions
 		if (this.tapeSpeed) {
@@ -307,10 +325,14 @@ export class ChartCanvas {
 	newCandle(c) {
 		if (!c || typeof c.time !== 'number') return;
 		this.chart.newCandle(c);
+		// Sync indicators' data arrays with chart data
+		this.syncIndicatorData();
 	}
 	updateCandle(c) {
 		if (!c || typeof c.time !== 'number') return;
 		this.chart.updateCandle(c);
+		// Sync indicators' data arrays with chart data
+		this.syncIndicatorData();
 	}
 	newBands(p) {
 		if (!p || typeof p.time !== 'number') return;
@@ -319,28 +341,43 @@ export class ChartCanvas {
 	newTapeSpeed(p) {
 		if (!p || typeof p.time !== 'number') return;
 		this.tapeSpeed.addNewPoint(p);
+		this.syncIndicatorData();
+		this.renderTapeSpeed();
 	}
 	updateTapeSpeed(p) {
 		if (!p || typeof p.time !== 'number') return;
 		this.tapeSpeed.updatePoint(p);
+		this.renderTapeSpeed();
 	}
 	newPerpImbalance(p) {
 		if (!p || typeof p.time !== 'number') return;
 		this.perpImbalance.addNewPoint(p);
+		this.renderPerpImbalance();
 	}
 	updatePerpImbalance(p) {
 		if (!p || typeof p.time !== 'number') return;
 		this.perpImbalance.updatePoint(p);
+		this.renderPerpImbalance();
 	}
 	newPremium(p) {
 		if (!p || typeof p.time !== 'number') return;
 		this.premium.addNewPoint(p);
+		this.renderPremium();
 	}
 	updatePremium(p) {
 		if (!p || typeof p.time !== 'number') return;
 		this.premium.updatePoint(p);
+		this.renderPremium();
 	}
 	
+	// Sync indicator data arrays with chart data for consistent positioning
+	syncIndicatorData() {
+		if (this.timeScale && this.chart) {
+			// Update TimeScale with chart's data
+			this.timeScale.setData(this.chart.data);
+		}
+	}
+
 	// Clean up resources
 	setBandsEnabled(enabled) {
 		if (this.chart) {
@@ -365,6 +402,9 @@ export class ChartCanvas {
 		if (this.premium) {
 			this.premium.dispose();
 		}
+		
+		// Clear TimeScale
+		this.timeScale = null;
 		
 		// Clear canvas references
 		this.canvas = null;

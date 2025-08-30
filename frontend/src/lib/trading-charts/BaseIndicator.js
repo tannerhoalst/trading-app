@@ -12,11 +12,9 @@ export class BaseIndicator {
    * @param {number} [options.lineWidth=1] - Default line width
    */
   constructor(options = {}) {
-    // Data storage - circular buffer (pre-allocated for proper circular buffering)
+    // Data storage - simple array (no circular buffer)
     this.maxDataPoints = options.maxDataPoints || 10080;
-    this.data = new Array(this.maxDataPoints);
-    this.head = 0;
-    this.size = 0;
+    this.data = [];
     this.lastMapping = null;
     
     // Canvas dimensions - initialize to undefined to detect uninitialized state
@@ -71,16 +69,7 @@ export class BaseIndicator {
    * Get the data ordered from oldest to newest
    */
   getOrderedData() {
-    const ordered = [];
-    const start = this.size < this.maxDataPoints ? 0 : this.head;
-    
-    for (let i = 0; i < this.size; i++) {
-      const index = (start + i) % this.maxDataPoints;
-      if (this.data[index]) {
-        ordered.push(this.data[index]);
-      }
-    }
-    return ordered;
+    return this.data.slice();
   }
 
   /**
@@ -92,6 +81,12 @@ export class BaseIndicator {
    * @param {number} dpr - Device pixel ratio
    */
   updateDimensions(totalChartWidth, visibleWidth, visibleHeight, dpr) {
+    // Guard against invalid dimensions
+    if (!totalChartWidth || !visibleWidth || !visibleHeight || !dpr || 
+        totalChartWidth <= 0 || visibleWidth <= 0 || visibleHeight <= 0) {
+      return;
+    }
+    
     this.initializeCanvases(); // Ensure canvases are created
     this.totalChartWidth = totalChartWidth;
     this.visibleWidth = visibleWidth;
@@ -119,7 +114,7 @@ export class BaseIndicator {
     this.initializeStaticBackground();
     
     // Re-render if we have data OR if a redraw was queued
-    if (this.size > 0 || this._needsFullRedraw) {
+    if (this.data.length > 0 || this._needsFullRedraw) {
       this.updatePixelMapFull();
       this._needsFullRedraw = false;
     }
@@ -148,37 +143,12 @@ export class BaseIndicator {
   }
 
   /**
-   * Shift the canvas left and draw a new point at the right edge
-   * 
-   * @param {Object} mapping - {x, y} coordinates of the new point
+   * No longer using pixel shifting - just redraw everything
+   * @deprecated
    */
   updatePixelMapNewPoint(mapping) {
-    const columnWidth = this.totalChartWidth / this.maxDataPoints;
-    
-    // Shift existing content left
-    this.dynamicCtx.drawImage(
-      this.dynamicCanvas,
-      columnWidth * this.dpr,
-      0,
-      (this.totalChartWidth - columnWidth) * this.dpr,
-      this.visibleHeight * this.dpr,
-      0,
-      0,
-      this.totalChartWidth - columnWidth,
-      this.visibleHeight
-    );
-    
-    // Clear the rightmost column
-    this.dynamicCtx.clearRect(
-      this.totalChartWidth - columnWidth,
-      0,
-      columnWidth,
-      this.visibleHeight
-    );
-    
-    // This method should be implemented by subclasses to draw their specific content
-    this.drawNewPoint(mapping);
-    this.lastMapping = mapping;
+    // Just trigger a full redraw instead of shifting
+    this.updatePixelMapFull();
   }
   
   /**
@@ -214,26 +184,26 @@ export class BaseIndicator {
   }
 
   /**
-   * Add a new data point to the circular buffer and update the visualization
+   * Add a new data point and update the visualization
    */
   addNewPoint(point) {
     if (!point || typeof point.time !== 'number') return;
     
-    // Add to pre-allocated circular buffer
-    if (this.size < this.maxDataPoints) {
-      // Buffer not full yet, add at the next position
-      this.data[this.size] = point;
-      this.size++;
-    } else {
-      // Buffer is full, overwrite oldest data
-      this.data[this.head] = point;
-      this.head = (this.head + 1) % this.maxDataPoints;
+    // Add to array, maintaining max size
+    this.data.push(point);
+    if (this.data.length > this.maxDataPoints) {
+      this.data.shift(); // Remove oldest
     }
 
     // Process and draw the point - implemented by subclasses
     // Only if canvases are initialized AND dimensions are properly set
     if (this.canvasesInitialized && this.dynamicCtx && this.dimensionsInitialized) {
-      this.processAndDrawNewPoint(point);
+      // If we're at max capacity, redraw everything since data shifted
+      if (this.data.length >= this.maxDataPoints) {
+        this.updatePixelMapFull();
+      } else {
+        this.processAndDrawNewPoint(point);
+      }
     } else {
       // Queue a full redraw for when dimensions are available
       this._needsFullRedraw = true;
@@ -256,13 +226,9 @@ export class BaseIndicator {
    * Update the last data point (for live updates)
    */
   updatePoint(point) {
-    if (this.size === 0 || !point || typeof point.time !== 'number') return;
+    if (this.data.length === 0 || !point || typeof point.time !== 'number') return;
     
-    const lastIndex = this.size < this.maxDataPoints
-      ? this.size - 1
-      : (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
-    
-    this.data[lastIndex] = point;
+    this.data[this.data.length - 1] = point;
     
     // Subclasses can decide whether to do a partial update or full redraw
     this.updatePixelMapFull();
@@ -274,10 +240,7 @@ export class BaseIndicator {
   updateData(dataArray = []) {
     if (!Array.isArray(dataArray)) return;
     
-    const slice = dataArray.slice(-this.maxDataPoints);
-    this.data = this.processDataArray(slice);
-    this.size = this.data.length;
-    this.head = 0;
+    this.data = this.processDataArray(dataArray.slice(-this.maxDataPoints));
     this.updatePixelMapFull();
   }
   
@@ -289,48 +252,53 @@ export class BaseIndicator {
   }
 
   /**
-   * Render the indicator to a destination canvas
+   * Render the indicator directly to the destination canvas
    */
   render(ctx, x, y, visibleWidth, visibleHeight, panTimeOffset = 0) {
-    // Initialize canvases if needed
-    if (!this.canvasesInitialized) {
-      this.initializeCanvases();
+    // Update dimensions if needed
+    if (!this.dimensionsInitialized || this.visibleWidth !== visibleWidth || this.visibleHeight !== visibleHeight) {
+      this.visibleWidth = visibleWidth;
+      this.visibleHeight = visibleHeight;
+      this.dimensionsInitialized = true;
     }
     
-    // Always render Y-axis background first to ensure full height coverage
+    // Save context state
     ctx.save();
+    
+    // Always render Y-axis background first
     ctx.fillStyle = '#0E1013';
     ctx.fillRect(x + visibleWidth - this.rightMargin, y, this.rightMargin, visibleHeight);
-    ctx.restore();
     
     // Fill the chart area background
-    ctx.save();
     ctx.fillStyle = '#000';
     ctx.fillRect(x, y, visibleWidth - this.rightMargin, visibleHeight);
     
-    // Draw the indicator content if we have data
-    if (this.size > 0 && this.dynamicCanvas && this.dynamicCanvas.width > 0) {
-      // Use panTimeOffset directly like the Chart does
-      const sx = panTimeOffset * this.dpr;
-      const sy = 0;
-      const sw = (visibleWidth - this.rightMargin) * this.dpr; // Exclude Y-axis width
-      const sh = visibleHeight * this.dpr;
-      
-      // Draw background (static elements)
-      if (this.backgroundCanvas) {
-        ctx.drawImage(this.backgroundCanvas, sx, sy, sw, sh, x, y, visibleWidth - this.rightMargin, visibleHeight);
-      }
-      
-      // Draw dynamic content
-      ctx.drawImage(this.dynamicCanvas, sx, sy, sw, sh, x, y, visibleWidth - this.rightMargin, visibleHeight);
+    // Set up clipping region for the chart area
+    ctx.beginPath();
+    ctx.rect(x, y, visibleWidth - this.rightMargin, visibleHeight);
+    ctx.clip();
+    
+    // Translate for the x, y position
+    ctx.translate(x, y);
+    
+    // Draw the indicator content directly if we have data
+    if (this.data.length > 0) {
+      this.renderDirect(ctx, visibleWidth - this.rightMargin, visibleHeight, panTimeOffset);
     }
     
     ctx.restore();
     
-    // Render Y-axis labels and current value on top of background
-    if (this.showYAxis && this.yAxis) {
+    // Render Y-axis labels on top
+    if (this.showYAxis && this.yAxis && this.data.length > 0) {
       this.renderYAxis(ctx, x + visibleWidth - this.rightMargin, y, this.rightMargin, visibleHeight);
     }
+  }
+  
+  /**
+   * Render directly to the canvas - to be implemented by subclasses
+   */
+  renderDirect(ctx, width, height, panTimeOffset) {
+    // Subclasses should override this to draw their content
   }
   
   /**
@@ -367,8 +335,6 @@ export class BaseIndicator {
     
     // Clear data
     this.data = [];
-    this.size = 0;
-    this.head = 0;
     this.lastMapping = null;
     this.canvasesInitialized = false;
   }

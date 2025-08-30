@@ -3,6 +3,7 @@ import { Candlestick } from './Candlestick.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from './DeviationBands.js';
 import { YAxis } from './YAxis.js';
+import { TimeScale } from './TimeScale.js';
 
 // Constants for magic numbers
 const PRICE_BUFFER_PERCENT = 0.02;
@@ -10,26 +11,33 @@ const PRICE_PADDING_PERCENT = 0.05;
 
 export class Chart {
 	constructor(config = {}) {
-		// Use the candleOptions passed in, with defaults if not provided
-		config.candleOptions = config.candleOptions || {};
-		if (config.candleOptions.width === undefined) {
-			config.candleOptions.width = 1 / (window.devicePixelRatio || 1);
-		}
-		if (config.candleOptions.gap === undefined) {
-			config.candleOptions.gap = 0;
-		}
-
-		this.maxDataPoints = config.maxDataPoints || 10080;
-		this.data = new Array(this.maxDataPoints);
-		this.head = 0;
-		this.size = 0;
-
-		this.candleOptions = config.candleOptions;
-		this.rightMargin = config.rightMargin || 80; // Increased for better label visibility
+		// Store DPR early and consistently
 		this.dpr = window.devicePixelRatio || 1;
-		this.padding = 5; // top+bottom
+		
+		this.maxDataPoints = config.maxDataPoints || 10080;
+		this.data = [];
 
-		this.candleRenderer = new Candlestick(this.candleOptions);
+		this.rightMargin = config.rightMargin || 80; // Increased for better label visibility
+		this.padding = 5; // top+bottom
+		
+		// Create TimeScale for coordinate mapping
+		this.timeScale = config.timeScale || new TimeScale({
+			width: 0, // Will be set in updateDimensions
+			rightMargin: this.rightMargin,
+			defaultVisibleBars: config.defaultVisibleBars || 200
+		});
+		this.timeScale.setData(this.data);
+
+		// Professional candlestick renderer with configurable styles
+		this.candleRenderer = new Candlestick({
+			style: config.candleStyle || 'candles',  // 'candles', 'hollow', 'bars', 'line'
+			upColor: config.candleUpColor || '#26a69a',
+			downColor: config.candleDownColor || '#ef5350',
+			wickUpColor: config.wickUpColor || '#26a69a',
+			wickDownColor: config.wickDownColor || '#ef5350',
+			pixelPerfect: true,
+			enableAntiAliasing: true
+		});
 		this.deviationBands = new DeviationBands({
 			lineColor: config.bandsLineColor,
 			lineWidth: config.bandsLineWidth
@@ -57,48 +65,49 @@ export class Chart {
 		this.height = 0;
 		
 		// Set initial canvas size to prevent rendering issues
-		const initialWidth = Math.max(1920, this.maxDataPoints * (this.candleOptions.width + this.candleOptions.gap));
-		this.offscreenCanvas.width = initialWidth * this.dpr;
+		// We'll use a reasonable default that will be updated in updateDimensions
+		const assumedVisibleWidth = 1920;
+		this.offscreenCanvas.width = assumedVisibleWidth * 2 * this.dpr;
 		this.offscreenCanvas.height = 500 * this.dpr; // Default height
 		this.offscreenCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		this.initializedRange = false;
 	}
 
-	// push one more candle+bands into the circular buffer
+	// push one more candle+bands into the array
 	pushData(candle, bands) {
-		this.data[this.head] = { candle, bands };
-		this.head = (this.head + 1) % this.maxDataPoints;
-		if (this.size < this.maxDataPoints) this.size++;
-		
+		// Ensure candle has a time property
+		const dataPoint = { 
+			candle, 
+			bands,
+			time: candle.time || candle.openTime || Date.now()
+		};
+		this.data.push(dataPoint);
+		if (this.data.length > this.maxDataPoints) {
+			this.data.shift(); // Remove oldest
+		}
+		// Update TimeScale with new data
+		this.timeScale.setData(this.data);
 	}
 
-	getIndex(i) {
-		return (this.head - this.size + i + this.maxDataPoints) % this.maxDataPoints;
-	}
-	
 	getData(i) {
-		if (i < 0 || i >= this.size) return null;
-		return this.data[this.getIndex(i)];
+		if (i < 0 || i >= this.data.length) return null;
+		return this.data[i];
 	}
 
 	getOrderedData() {
-		const out = [];
-		for (let i = 0; i < this.size; i++) {
-			out.push(this.data[this.getIndex(i)]);
-		}
-		return out;
+		return this.data.slice();
 	}
 
 	updateDimensions(visibleWidth, visibleHeight) {
 		this.width = visibleWidth;
 		this.height = visibleHeight;
 
-		const w = this.candleOptions.width;
-		const gap = this.candleOptions.gap;
+		// Update TimeScale dimensions
+		this.timeScale.updateDimensions(visibleWidth, this.rightMargin);
 		
-		// Ensure we have enough width to cover the full canvas plus margin
-		// We multiply by at least 2 to ensure we have enough for panning
-		const totalW = Math.max(visibleWidth * 2, this.maxDataPoints * (w + gap));
+		// Calculate canvas width based on total data points and bar width
+		const barTotalWidth = this.timeScale.getBarTotalWidth();
+		const totalW = Math.max(visibleWidth * 2, this.data.length * barTotalWidth);
 
 		this.offscreenCanvas.width = totalW * this.dpr;
 		this.offscreenCanvas.height = (this.height + 2 * this.padding) * this.dpr;
@@ -107,18 +116,16 @@ export class Chart {
 		if (this.scalingEngine) {
 			this.scalingEngine.updateDimensions(visibleWidth, visibleHeight);
 		}
-		if (this.size > 0 && this.initializedRange) {
+		if (this.data.length > 0 && this.initializedRange) {
 			this.updatePixelMapFull();
 		}
 	}
 
 	updatePixelMapFull() {
-		if (this.size === 0 || !this.scalingEngine) return;
+		if (this.data.length === 0 || !this.scalingEngine) return;
 
 		const ordered = this.getOrderedData();
-		const w = this.candleOptions.width;
-		const gap = this.candleOptions.gap;
-		const deviceCol = (w + gap) * this.dpr;
+		const barWidth = this.timeScale.getBarWidth();
 
 		// clear
 		this.offscreenCtx.clearRect(0, 0, this.offscreenCanvas.width, this.offscreenCanvas.height);
@@ -129,13 +136,26 @@ export class Chart {
 			return Math.round(raw * this.dpr) / this.dpr;
 		};
 
-		// draw candles
-		ordered.forEach((entry, i) => {
-			const bar = entry.candle;
-			const xLeftDevice = Math.round(i * deviceCol);
-			const xCenter = xLeftDevice / this.dpr + w / 2;
-			this.candleRenderer.render(this.offscreenCtx, xCenter, bar, yMapper, w);
-		});
+		// Get visible range for viewport culling
+		const visibleRange = {
+			startTime: this.timeScale.timeRange.start,
+			endTime: this.timeScale.timeRange.end
+		};
+
+		// Use batch rendering with viewport culling for better performance
+		const candleData = ordered.map(entry => ({
+			...entry.candle,
+			time: entry.time || entry.candle.time || entry.candle.openTime
+		}));
+		
+		// Render all visible candles in batch
+		this.candleRenderer.renderBatch(
+			this.offscreenCtx,
+			candleData,
+			this.timeScale,
+			yMapper,
+			visibleRange
+		);
 
 		// gather all band‐points for render
 		const bandPoints = [];
@@ -149,12 +169,9 @@ export class Chart {
 		});
 		if (bandPoints.length === 0) return;
 
-		// x‐mapper: map each band‐point's time back to its candle index
+		// x‐mapper: use TimeScale for time-based positioning
 		const xMapper = (time) => {
-			const idx = ordered.findIndex((e) => e.candle.time === time);
-			if (idx < 0) return 0;
-			const xLeftDevice = Math.round(idx * deviceCol);
-			return xLeftDevice / this.dpr + w / 2;
+			return this.timeScale.timeToX(time);
 		};
 
 		// draw VWAP & inner/outer bands (only if enabled)
@@ -170,9 +187,9 @@ export class Chart {
 	}
 
 	updatePixelMapNewCandle(candle, bands) {
-		const w = this.candleOptions.width;
-		const gap = this.candleOptions.gap;
-		const deviceCol = (w + gap) * this.dpr;
+		const barWidth = this.timeScale.getBarWidth();
+		const barTotalWidth = this.timeScale.getBarTotalWidth();
+		const deviceCol = barTotalWidth * this.dpr;
 		const slotW = deviceCol;
 		const fullW = this.offscreenCanvas.width;
 		const fullH = this.offscreenCanvas.height;
@@ -234,21 +251,26 @@ export class Chart {
 			this.scalingEngine.updatePriceRange(min - pad, max + pad);
 		}
 
-		if (this.size < this.maxDataPoints) {
+		// Always do full redraw when buffer is at capacity
+		// since we're shifting data
+		if (this.data.length >= this.maxDataPoints) {
 			this.updatePixelMapFull();
 		} else {
-			this.updatePixelMapNewCandle(candle, bands);
+			this.updatePixelMapFull();
 		}
 	}
 
 	updateCandle(candle, bands) {
 		if (!this.initializedRange) return;
-		const lastIdx =
-			this.size < this.maxDataPoints
-				? this.size - 1
-				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+		const lastIdx = this.data.length - 1;
 
-		this.data[lastIdx] = { candle, bands };
+		this.data[lastIdx] = { 
+			candle, 
+			bands,
+			time: candle.time || candle.openTime || Date.now()
+		};
+		// Update TimeScale
+		this.timeScale.setData(this.data);
 		
 		// Optimized: only redraw the last candle instead of full redraw
 		this.updateLastCandle(candle, bands);
@@ -260,29 +282,33 @@ export class Chart {
 	updateLastCandle(candle, bands) {
 		if (!this.scalingEngine) return;
 		
-		const w = this.candleOptions.width;
-		const gap = this.candleOptions.gap;
-		const deviceCol = (w + gap) * this.dpr;
+		const barWidth = this.timeScale.getBarWidth();
+		const barTotalWidth = this.timeScale.getBarTotalWidth();
+		const deviceCol = barTotalWidth * this.dpr;
 		
-		// Calculate position of last candle
-		const xLeftDevice = this.size < this.maxDataPoints
-			? (this.size - 1) * deviceCol
-			: (this.maxDataPoints - 1) * deviceCol;
-		const xCenter = xLeftDevice / this.dpr + w / 2;
+		// Calculate position of last candle using TimeScale
+		const xCenter = this.timeScale.indexToX(this.data.length - 1);
+		if (xCenter === null) return;
+		const xLeftDevice = (xCenter - barWidth / 2) * this.dpr;
 		
-		// Clear only the area where the last candle is
-		const clearWidth = deviceCol;
-		const clearX = xLeftDevice;
+		// Clear a slightly larger area to account for wicks and anti-aliasing
+		const clearPadding = 2;
+		const clearWidth = deviceCol + clearPadding * 2;
+		const clearX = xLeftDevice - clearPadding;
 		this.offscreenCtx.clearRect(clearX, 0, clearWidth, this.offscreenCanvas.height);
 		
-		// Create y-mapper
+		// Create y-mapper with pixel-perfect rounding
 		const yMapper = (price) => {
 			const raw = this.scalingEngine.priceToY(price) + this.padding;
 			return Math.round(raw * this.dpr) / this.dpr;
 		};
 		
-		// Redraw just the last candle
-		this.candleRenderer.render(this.offscreenCtx, xCenter, candle, yMapper, w);
+		// Redraw just the last candle with professional rendering
+		const candleWithTime = {
+			...candle,
+			time: candle.time || candle.openTime || Date.now()
+		};
+		this.candleRenderer.render(this.offscreenCtx, xCenter, candleWithTime, yMapper, barWidth);
 		
 		// If bands are enabled and provided, redraw them for the last candle
 		if (this.bandsEnabled && bands) {
@@ -324,10 +350,7 @@ export class Chart {
 	 */
 	newBands(bands) {
 		if (!this.initializedRange) return;
-		const lastIdx =
-			this.size < this.maxDataPoints
-				? this.size - 1
-				: (this.head + this.maxDataPoints - 1) % this.maxDataPoints;
+		const lastIdx = this.data.length - 1;
 
 		// normalize to array
 		const arr = Array.isArray(bands) ? bands : [bands];
@@ -368,8 +391,7 @@ export class Chart {
 
 	updateData(data) {
 		// reset state
-		this.size = 0;
-		this.head = 0;
+		this.data = [];
 
 		// add all candles one‐by‐one
 		for (const candle of data) this.newCandle(candle);
@@ -383,7 +405,7 @@ export class Chart {
 		ctx.restore();
 		
 		// Skip chart rendering if no data
-		if (this.size === 0 || !this.scalingEngine) {
+		if (this.data.length === 0 || !this.scalingEngine) {
 			return;
 		}
 
@@ -429,8 +451,8 @@ export class Chart {
 		this.yAxis.updateRange(bottomPrice, topPrice);
 		
 		// Get current price from last candle
-		if (this.size > 0) {
-			const lastData = this.getData(this.size - 1);
+		if (this.data.length > 0) {
+			const lastData = this.getData(this.data.length - 1);
 			if (lastData && lastData.candle) {
 				this.yAxis.setCurrentValue(lastData.candle.close);
 			}
@@ -445,6 +467,14 @@ export class Chart {
 		});
 	}
 	
+	// Set candle rendering style
+	setCandleStyle(style) {
+		if (this.candleRenderer) {
+			this.candleRenderer.setStyle(style);
+			this.updatePixelMapFull();
+		}
+	}
+	
 	// Clean up resources
 	dispose() {
 		// Clear offscreen canvas
@@ -455,10 +485,13 @@ export class Chart {
 			this.offscreenCtx = null;
 		}
 		
+		// Clear candle renderer cache
+		if (this.candleRenderer) {
+			this.candleRenderer.clearCache();
+		}
+		
 		// Clear data
 		this.data = [];
-		this.size = 0;
-		this.head = 0;
 		
 		// Clear references
 		this.candleRenderer = null;

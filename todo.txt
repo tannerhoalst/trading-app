@@ -5,6 +5,7 @@ and the perp imbalance is all one color, so something is not working.
 
 but i noticed another thing as well. i posioned the crosshair around the x value in the page
 where it seems like to the left the candles are lower quality, than what it looks like on the right
+i also noticed, that it seems like the tape speed stops plotting to the right of this 
 
 not sure if this issue is related or not
 
