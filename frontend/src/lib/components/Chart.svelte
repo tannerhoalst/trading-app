@@ -488,11 +488,17 @@
 						};
 						
 						if (currentCandleTime !== payload.time) {
-							// New candle - add new point
-							currentCandleHasOI = true;
+							// OI update for a different candle - only process if it's not a future candle
+							// (i.e., only if we've already seen a candle update for this time)
+							if (currentCandleTime && payload.time > currentCandleTime) {
+								// This is a future candle - ignore the OI update until we get the candle
+								console.log('[OI] Ignoring future OI update:', payload.time, '> current:', currentCandleTime);
+								return;
+							}
+							// This is likely an old/historical candle - update it
 							rawIndicatorData.openInterest.set(openMs, rawOI);
 							trimRawDataIfNeeded();
-							chartInstance.newPerpImbalance(perpPoint);
+							chartInstance.updatePerpImbalance(perpPoint);
 						} else if (!currentCandleHasOI) {
 							// First OI for this candle
 							currentCandleHasOI = true;
@@ -755,9 +761,16 @@
 		const initTimer = setTimeout(() => {
 			handleResize();
 			
+			// Get the actual dimensions after resize
+			const rect = chartContainer.getBoundingClientRect();
+			const width = Math.floor(rect.width);
+			const height = Math.floor(rect.height);
+			
 			try {
-				// Create chart & overlay
+				// Create chart & overlay with explicit dimensions
 				chartInstance = new ChartCanvas(chartCanvas, {
+					initialWidth: width,
+					initialHeight: height,
 					candleOptions: {
 						width: 1 / (window.devicePixelRatio || 1),
 						gap: 0,
@@ -783,6 +796,9 @@
 				// Initialize with disabled states for better performance
 				overlayInstance.setEnabled(crosshairEnabled); // false by default
 				chartInstance.setBandsEnabled(deviationBandsEnabled); // false by default
+				
+				// Force a proper resize after chart creation to ensure transforms are set
+				chartInstance.handleResize(width, height);
 				
 				// Force an initial render to make sure everything is initialized
 				chartInstance.render();

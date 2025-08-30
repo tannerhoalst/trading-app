@@ -19,12 +19,13 @@ export class BaseIndicator {
     this.size = 0;
     this.lastMapping = null;
     
-    // Canvas dimensions
-    this.totalChartWidth = 0;
-    this.visibleWidth = 0;
-    this.visibleHeight = 0;
+    // Canvas dimensions - initialize to undefined to detect uninitialized state
+    this.totalChartWidth = undefined;
+    this.visibleWidth = undefined;
+    this.visibleHeight = undefined;
     this.padding = options.padding !== undefined ? options.padding : 5;
     this.dpr = 1; // Initial value, will be updated
+    this.dimensionsInitialized = false;
     
     // Y-axis
     this.rightMargin = options.rightMargin || 80; // Increased for better label visibility
@@ -53,7 +54,7 @@ export class BaseIndicator {
   initializeCanvases() {
     if (this.canvasesInitialized) return;
     
-    this.dpr = window.devicePixelRatio || 1;
+    // Don't set DPR here - use the one passed to updateDimensions
     this.dynamicCanvas = document.createElement('canvas');
     this.dynamicCtx = this.dynamicCanvas.getContext('2d');
     this.backgroundCanvas = document.createElement('canvas');
@@ -96,6 +97,7 @@ export class BaseIndicator {
     this.visibleWidth = visibleWidth;
     this.visibleHeight = visibleHeight;
     this.dpr = dpr;
+    this.dimensionsInitialized = true;
 
     // Make sure total width is at least twice the visible width for proper panning
     const minTotalWidth = Math.max(totalChartWidth, visibleWidth * 2);
@@ -103,18 +105,23 @@ export class BaseIndicator {
     // Resize canvases to device pixels
     this.dynamicCanvas.width = minTotalWidth * dpr;
     this.dynamicCanvas.height = visibleHeight * dpr;
+    // Don't use resetTransform as it can cause issues
     this.dynamicCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.dynamicCtx.imageSmoothingEnabled = false;
 
     this.backgroundCanvas.width = minTotalWidth * dpr;
     this.backgroundCanvas.height = visibleHeight * dpr;
+    // Don't use resetTransform as it can cause issues
     this.backgroundCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.backgroundCtx.imageSmoothingEnabled = false;
 
     // Draw static background (like midlines)
     this.initializeStaticBackground();
     
-    // Re-render if we have data
-    if (this.size > 0) {
+    // Re-render if we have data OR if a redraw was queued
+    if (this.size > 0 || this._needsFullRedraw) {
       this.updatePixelMapFull();
+      this._needsFullRedraw = false;
     }
   }
 
@@ -182,10 +189,27 @@ export class BaseIndicator {
   }
   
   /**
+   * Ensure transform is set correctly for drawing operations
+   */
+  _ensureCanvasTransform(ctx) {
+    if (!ctx) return;
+    // Always set the transform to be safe
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+  }
+  
+  /**
    * Redraw the entire indicator
    * Should be implemented by subclasses
    */
   updatePixelMapFull() {
+    // Don't try to render if dimensions aren't set
+    if (!this.dimensionsInitialized || !this.totalChartWidth || !this.visibleHeight || !this.dynamicCtx) {
+      return;
+    }
+    // Ensure transforms before drawing
+    this._ensureCanvasTransform(this.dynamicCtx);
+    this._ensureCanvasTransform(this.backgroundCtx);
     // Implement in subclass
   }
 
@@ -207,9 +231,12 @@ export class BaseIndicator {
     }
 
     // Process and draw the point - implemented by subclasses
-    // Only if canvases are initialized
-    if (this.canvasesInitialized && this.dynamicCtx) {
+    // Only if canvases are initialized AND dimensions are properly set
+    if (this.canvasesInitialized && this.dynamicCtx && this.dimensionsInitialized) {
       this.processAndDrawNewPoint(point);
+    } else {
+      // Queue a full redraw for when dimensions are available
+      this._needsFullRedraw = true;
     }
   }
   
@@ -217,6 +244,11 @@ export class BaseIndicator {
    * Process a new point and draw it - to be implemented by subclasses
    */
   processAndDrawNewPoint(_point) {
+    // Ensure transform is maintained when drawing
+    if (this.dynamicCtx) {
+      this.dynamicCtx.save();
+      this.dynamicCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    }
     // Implement in subclass
   }
 

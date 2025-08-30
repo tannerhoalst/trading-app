@@ -18,6 +18,13 @@ export class ChartCanvas {
 		this.dpr = window.devicePixelRatio || 1;
 		this.rightMargin = config.rightMargin ?? 80; // Increased for better label visibility
 		
+		// Track expected transform state
+		this._transformValid = false;
+		
+		// Use explicit dimensions if provided
+		this.initialWidth = config.initialWidth;
+		this.initialHeight = config.initialHeight;
+		
 		// Panel ratios
 		this.pricePanelRatio = PRICE_PANEL_RATIO;
 		this.indicatorPanelRatio = INDICATOR_PANEL_RATIO;
@@ -64,9 +71,19 @@ export class ChartCanvas {
 			showYAxis: true
 		});
 
-		this.handleResize(this.canvas.clientWidth, this.canvas.clientHeight);
+		// Use explicit dimensions if provided, otherwise fall back to canvas client dimensions
+		const width = this.initialWidth || this.canvas.clientWidth;
+		const height = this.initialHeight || this.canvas.clientHeight;
+		this.handleResize(width, height);
 	}
 
+	// Ensure transform is correct before any rendering operation
+	_ensureTransform() {
+		// Always set the transform to be safe - this is very fast
+		this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+		this.ctx.imageSmoothingEnabled = false;
+	}
+	
 	// allow external code to trigger redraw
 	render() {
 		this._renderAll();
@@ -75,6 +92,7 @@ export class ChartCanvas {
 	// Selective rendering methods for performance
 	renderChart() {
 		// Only render the main price chart
+		this._ensureTransform();
 		this.ctx.save();
 		this.ctx.beginPath();
 		this.ctx.rect(0, 0, this.width, this.pricePanelHeight);
@@ -94,6 +112,7 @@ export class ChartCanvas {
 	renderTapeSpeed() {
 		// Only render tape speed panel
 		const y = this.pricePanelHeight + 1;
+		this._ensureTransform();
 		this.ctx.save();
 		this.ctx.beginPath();
 		this.ctx.rect(0, y, this.width, this.indicatorPanelHeight);
@@ -111,6 +130,7 @@ export class ChartCanvas {
 	renderPerpImbalance() {
 		// Only render perp imbalance panel
 		const y = this.pricePanelHeight + 1 + this.indicatorPanelHeight + 1;
+		this._ensureTransform();
 		this.ctx.save();
 		this.ctx.beginPath();
 		this.ctx.rect(0, y, this.width, this.imbalancePanelHeight);
@@ -128,6 +148,7 @@ export class ChartCanvas {
 	renderPremium() {
 		// Only render premium panel
 		const y = this.pricePanelHeight + 1 + this.indicatorPanelHeight + 1 + this.imbalancePanelHeight + 1;
+		this._ensureTransform();
 		this.ctx.save();
 		this.ctx.beginPath();
 		this.ctx.rect(0, y, this.width, this.premiumPanelHeight);
@@ -146,9 +167,10 @@ export class ChartCanvas {
 		this.width = width;
 		this.height = height;
 
-		// Apply scaling for high-DPR displays
+		// Reset and apply scaling for high-DPR displays
 		this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		this.ctx.imageSmoothingEnabled = false;
+		this._transformValid = true;
 
 		// Recalculate panel heights based on new canvas size
 		this._updatePanelHeights();
@@ -175,22 +197,40 @@ export class ChartCanvas {
 	}
 
 	_updateIndicatorDimensions() {
-		// Calculate total chart width (ensuring it's at least 2x visible width for panning)
-		const totalWidth = this.chart.offscreenCanvas && this.chart.offscreenCanvas.width > 0
-			? Math.max(this.chart.offscreenCanvas.width / this.dpr, this.width * 2)
-			: this.width * 2;
+		// Ensure we have valid dimensions
+		if (!this.width || !this.indicatorPanelHeight || !this.dpr) {
+			return;
+		}
 		
-		this.tapeSpeed.updateDimensions(totalWidth, this.width, this.indicatorPanelHeight, this.dpr);
-		this.perpImbalance.updateDimensions(
-			totalWidth,
-			this.width,
-			this.imbalancePanelHeight,
-			this.dpr
-		);
-		this.premium.updateDimensions(totalWidth, this.width, this.premiumPanelHeight, this.dpr);
+		// Calculate total chart width - must match what Chart.js uses
+		const w = this.chart.candleOptions.width;
+		const gap = this.chart.candleOptions.gap;
+		const maxDataPoints = this.chart.maxDataPoints;
+		
+		// Use the same calculation as Chart.js updateDimensions
+		const totalWidth = Math.max(this.width * 2, maxDataPoints * (w + gap));
+		
+		// Update all indicator dimensions
+		if (this.tapeSpeed) {
+			this.tapeSpeed.updateDimensions(totalWidth, this.width, this.indicatorPanelHeight, this.dpr);
+		}
+		if (this.perpImbalance) {
+			this.perpImbalance.updateDimensions(
+				totalWidth,
+				this.width,
+				this.imbalancePanelHeight,
+				this.dpr
+			);
+		}
+		if (this.premium) {
+			this.premium.updateDimensions(totalWidth, this.width, this.premiumPanelHeight, this.dpr);
+		}
 	}
 
 	_renderAll() {
+		// Ensure transform is correct
+		this._ensureTransform();
+		
 		// clear & fill background
 		this.ctx.clearRect(0, 0, this.width, this.height);
 		this.ctx.fillStyle = '#000';

@@ -40,7 +40,11 @@ export class TapeSpeed extends BaseIndicator {
    * Redraw the entire indicator
    */
   updatePixelMapFull() {
-    if (!this.dynamicCtx || this.visibleHeight <= 0) return;
+    // Call parent implementation which checks dimensions
+    super.updatePixelMapFull();
+    
+    // Extra safety check
+    if (!this.dynamicCtx || !this.totalChartWidth || this.visibleHeight <= 0) return;
     
     const ordered = this.getOrderedData();
     const columnWidth = this.totalChartWidth / this.maxDataPoints;
@@ -130,6 +134,9 @@ export class TapeSpeed extends BaseIndicator {
    * Process a new data point and draw it
    */
   processAndDrawNewPoint(point) {
+    // Extra safety check
+    if (!this.totalChartWidth || !this.visibleHeight) return;
+    
     const value = point[this.valueKey] || 0;
     
     // Check if we need to rescale

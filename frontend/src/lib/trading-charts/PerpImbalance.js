@@ -66,10 +66,15 @@ export class PerpImbalance extends BaseIndicator {
    * Redraw the entire indicator
    */
   updatePixelMapFull() {
+    // Call parent implementation which checks dimensions
+    super.updatePixelMapFull();
+    
+    // Extra safety check
+    if (!this.totalChartWidth || !this.visibleHeight) return;
+    
     const ordered = this.getOrderedData();
     const columnWidth = this.totalChartWidth / this.maxDataPoints;
     
-
     // Clear canvas
     this.dynamicCtx.clearRect(0, 0, this.totalChartWidth, this.visibleHeight);
 
@@ -136,6 +141,9 @@ export class PerpImbalance extends BaseIndicator {
    * Process a new data point and draw it
    */
   processAndDrawNewPoint(point) {
+    // Extra safety check
+    if (!this.totalChartWidth || !this.visibleHeight) return;
+    
     const imb = point[this.imbKey] || 0;
     const oi = point[this.oiKey] || 0;
     const columnWidth = this.totalChartWidth / this.maxDataPoints;

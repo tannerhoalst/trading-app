@@ -1,47 +1,15 @@
-can you help me implement this:
+ok so ive been running the backend collecting dat for around a day. and it still seems messed up.
 
-The issue was that when the backend sends relative range updates, the frontend was updating the ranges but NOT
-  recalculating the existing data points with the new ranges. This caused:
+here is a photo of the of the site when it first loads. as you can see the tape speed is blocky
+and the perp imbalance is all one color, so something is not working.
 
-  1. Old data points kept their relative values calculated with the old ranges
-  2. New data points used the new ranges for calculation
-  3. This created discontinuities where the same raw value would map to different relative values, causing the
-  "blocky" appearance
+but i noticed another thing as well. i posioned the crosshair around the x value in the page
+where it seems like to the left the candles are lower quality, than what it looks like on the right
 
-  The fix:
-  1. Store actual raw values alongside relative values (raw_actual, imb_actual, etc.)
-  2. When ranges update, recalculate all existing data points using the stored raw values and new ranges
-  3. Then re-render with the consistently recalculated data
+not sure if this issue is related or not
 
-  This ensures all data points use the same ranges, eliminating the visual artifacts. The indicators should now
-  display as smooth lines instead of blocky segments.
+Screenshot 2025-08-30 at 12.26.27 AM
 
-  please dont make any mistakes. also im already running the frontend in another terminal. 
+and here is a photo of what the site looks like after i open and close the console.
 
-
-
-
-
-
-
-so i think one problem with our current example, is we have this:
-
-					// Recalculate all existing data points with new ranges
-					recalculateAllIndicators();
-					// Then render the updated indicators
-
-where it is recalculating ALL the indicators . 
-but if only 1 relative range needs to be re-calculated & rendered, this seems like it may be unnecessary calculations
-
-do we need to change this on the backend, so that it only sends the updates for the specific range that needs updating?
-
-(ie, tape speed, perp imbalance, premium, etc)? a
-
-
-
-i think another issue may be with the perp imbalance being off?
-
-for example, it looks like the perp imbalance line has a few more datapoints in it / is slightly longer?
-
-im wondering if the perp imbalance indicator is somehow making changes to the perp imbalance (background colors) 
-when the open interst changes; or if its possible that the perp imbalance is making changes to the open intest values?
+Screenshot 2025-08-30 at 12.25.28 AM

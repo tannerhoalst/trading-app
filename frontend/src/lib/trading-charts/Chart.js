@@ -10,10 +10,14 @@ const PRICE_PADDING_PERCENT = 0.05;
 
 export class Chart {
 	constructor(config = {}) {
-		// 1px‐wide candles, no gap
+		// Use the candleOptions passed in, with defaults if not provided
 		config.candleOptions = config.candleOptions || {};
-		config.candleOptions.width = 1;
-		config.candleOptions.gap = 0;
+		if (config.candleOptions.width === undefined) {
+			config.candleOptions.width = 1 / (window.devicePixelRatio || 1);
+		}
+		if (config.candleOptions.gap === undefined) {
+			config.candleOptions.gap = 0;
+		}
 
 		this.maxDataPoints = config.maxDataPoints || 10080;
 		this.data = new Array(this.maxDataPoints);
@@ -48,8 +52,15 @@ export class Chart {
 		this.offscreenCtx.imageSmoothingEnabled = false;
 		this.offscreenCanvas.style.imageRendering = 'pixelated';
 
+		// Initialize with default dimensions - will be updated in updateDimensions
 		this.width = 0;
 		this.height = 0;
+		
+		// Set initial canvas size to prevent rendering issues
+		const initialWidth = Math.max(1920, this.maxDataPoints * (this.candleOptions.width + this.candleOptions.gap));
+		this.offscreenCanvas.width = initialWidth * this.dpr;
+		this.offscreenCanvas.height = 500 * this.dpr; // Default height
+		this.offscreenCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		this.initializedRange = false;
 	}
 
