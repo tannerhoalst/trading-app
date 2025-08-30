@@ -424,18 +424,21 @@
 					}
 				} else if (payload.type === 'oi') {
 					// Handle open interest updates
-					const openMs = payload.time * 1000;
+					// Check if time is in seconds or milliseconds
+					const isMilliseconds = payload.time > 1000000000000; // Unix ms timestamps are > 1 trillion
+					const openMs = isMilliseconds ? payload.time : payload.time * 1000;
+					const openSeconds = isMilliseconds ? Math.floor(payload.time / 1000) : payload.time;
 					const rawOI = payload.value;
 					
 					// Store raw value for relative calculations
 					rawIndicatorData.openInterest.set(openMs, rawOI);
 					
 					if (chartInstance) {
-						if (currentCandleTime !== payload.time) {
+						if (currentCandleTime !== openSeconds) {
 							// OI update for a different candle - only process if it's not a future candle
-							if (currentCandleTime && payload.time > currentCandleTime) {
+							if (currentCandleTime && openSeconds > currentCandleTime) {
 								// This is a future candle - ignore the OI update until we get the candle
-								console.log('[OI] Ignoring future OI update:', payload.time, '> current:', currentCandleTime);
+								console.log('[OI] Ignoring future OI update:', openSeconds, '> current:', currentCandleTime);
 								return;
 							}
 						}
@@ -446,8 +449,8 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Update indicator value
-						chartInstance.updateIndicator(openMs, 'openInterest', calculateRelativeOI(openMs, rawOI));
+						// Update indicator value with actual OI
+						chartInstance.updateIndicator(openMs, 'openInterest', rawOI);
 					}
 				} else if (payload.type === 'premium') {
 					// Handle premium updates
@@ -464,8 +467,8 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Update indicator value
-						chartInstance.updateIndicator(openMs, 'premium', calculateRelativePremium(openMs, rawPremium));
+						// Update indicator value with actual decimal
+						chartInstance.updateIndicator(openMs, 'premium', rawPremium);
 					}
 				} else if (payload.type === 'imbalance') {
 					// Handle perp imbalance updates
@@ -486,8 +489,8 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Update indicator value
-						chartInstance.updateIndicator(openMs, 'perpImbalance', calculateRelativeImbalance(rawImbalance));
+						// Update indicator value with actual imbalance
+						chartInstance.updateIndicator(openMs, 'perpImbalance', rawImbalance);
 					}
 				} else if (payload.type === 'bands') {
 					// Handle deviation bands updates

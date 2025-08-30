@@ -322,12 +322,20 @@ export class ChartRenderer {
       const minPrice = this.priceScale.minValue;
       const maxPrice = this.priceScale.maxValue;
       this.yAxis.updateRange(minPrice, maxPrice);
+      
+      // Set current price for the highlighted box
+      const lastBar = this.dataSeries.getLastBar();
+      if (lastBar && lastBar.close) {
+        this.yAxis.setCurrentValue(lastBar.close);
+      }
+      
       // YAxis render expects: ctx, x, y, width, height, options
       // We want the axis on the right side
       const axisX = width - this.rightMargin;
       this.yAxis.render(this.ctx, axisX, y, this.rightMargin, height, {
         showGrid: true,
         gridWidth: width - this.rightMargin,
+        showCurrentValue: true,
         formatOptions: { isPrice: true }
       });
     }

@@ -40,11 +40,17 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     ctx.rect(x, y, chartWidth, height);
     ctx.clip();
     
-    // Get data
-    const data = this.dataSeries.data;
+    // Get visible data from TimeScale
+    const visibleData = this.timeScale.getVisibleData();
+    if (!visibleData || !visibleData.data || visibleData.data.length === 0) {
+      ctx.restore();
+      return;
+    }
+    
+    const { data, startIndex } = visibleData;
     const barWidth = this.timeScale.getBarWidth();
     
-    // First pass: find min/max for scaling
+    // First pass: find min/max for scaling from visible data
     let imbMin = Infinity, imbMax = -Infinity;
     let oiMin = Infinity, oiMax = -Infinity;
     
@@ -59,27 +65,44 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
       }
     }
     
+    // Handle case where no data
+    if (imbMin === Infinity) imbMin = -50;
+    if (imbMax === -Infinity) imbMax = 50;
+    if (oiMin === Infinity) oiMin = 0;
+    if (oiMax === -Infinity) oiMax = 100;
+    
     // Calculate max absolute imbalance for symmetric scaling
     const maxAbsImb = Math.max(Math.abs(imbMin), Math.abs(imbMax));
     
-    // Render imbalance as background colors
+    // Render imbalance as background colors for visible bars
     for (let i = 0; i < data.length; i++) {
       const bar = data[i];
       if (bar.perpImbalance === null || bar.perpImbalance === undefined) continue;
       
-      const xPos = this.timeScale.indexToX(i);
-      if (xPos === null) continue;
+      const actualIndex = startIndex + i;
+      const xPos = this.timeScale.indexToX(actualIndex);
+      if (xPos === null || xPos === undefined) continue;
       
-      // Calculate relative imbalance (-1 to 1)
-      const relImb = maxAbsImb === 0 ? 0 : bar.perpImbalance / maxAbsImb;
+      // Use actual imbalance value directly
+      const imbalanceValue = bar.perpImbalance;
       
-      // Color based on imbalance
-      const color = this.getImbalanceColor(relImb);
+      // Normalize imbalance to -1 to 1 range
+      const maxAbsValue = Math.max(Math.abs(imbMin), Math.abs(imbMax));
+      const normalizedImbalance = maxAbsValue === 0 ? 0 : imbalanceValue / maxAbsValue;
+      
+      // Square the normalized value for opacity (keeping sign for color)
+      const opacity = normalizedImbalance * normalizedImbalance;
+      
+      // Color based on sign, opacity based on squared value
+      const color = imbalanceValue >= 0 ? 
+        `rgba(0, 188, 212, ${opacity})` :  // Cyan for positive (long heavy)
+        `rgba(255, 82, 82, ${opacity})`;    // Red for negative (short heavy)
+      
       ctx.fillStyle = color;
       ctx.fillRect(xPos - barWidth/2, y, barWidth, height);
     }
     
-    // Render OI line
+    // Render OI line for visible data
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -89,8 +112,9 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
       const bar = data[i];
       if (bar.openInterest === null || bar.openInterest === undefined) continue;
       
-      const xPos = this.timeScale.indexToX(i);
-      if (xPos === null) continue;
+      const actualIndex = startIndex + i;
+      const xPos = this.timeScale.indexToX(actualIndex);
+      if (xPos === null || xPos === undefined) continue;
       
       // Calculate relative OI (0-100)
       const relOI = oiMax <= oiMin ? 50 : ((bar.openInterest - oiMin) / (oiMax - oiMin)) * 100;
@@ -103,7 +127,11 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
         ctx.lineTo(xPos, yPos);
       }
     }
-    ctx.stroke();
+    
+    // Only stroke if we have points
+    if (!firstPoint) {
+      ctx.stroke();
+    }
     
     ctx.restore();
     
@@ -114,32 +142,38 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
   }
   
   /**
-   * Get color based on imbalance value
-   */
-  getImbalanceColor(relImb) {
-    // relImb is -1 to 1, convert to 0-100
-    const imb = (relImb + 1) * 50;
-    
-    if (imb > 50) {
-      // Long heavy (green spectrum)
-      const intensity = (imb - 50) / 50;
-      const green = Math.floor(100 + intensity * 155);
-      return `rgb(0, ${green}, 0)`;
-    } else {
-      // Short heavy (red spectrum)  
-      const intensity = (50 - imb) / 50;
-      const red = Math.floor(100 + intensity * 155);
-      return `rgb(${red}, 0, 0)`;
-    }
-  }
-  
-  /**
-   * Render Y-axis with OI values
+   * Render Y-axis with actual OI values
    */
   renderYAxis(ctx, x, y, width, height, oiMin, oiMax) {
     // Background
     ctx.fillStyle = '#0E1013';
     ctx.fillRect(x, y, width, height);
+    
+    // Get the last bar to show actual OI values
+    const lastBar = this.dataSeries.getLastBar();
+    const hasData = lastBar && lastBar.openInterest !== null && lastBar.openInterest !== undefined;
+    
+    if (!hasData) return;
+    
+    // Get raw OI values from data
+    const visibleData = this.timeScale.getVisibleData();
+    if (!visibleData || !visibleData.data) return;
+    
+    // Find actual min/max OI values (not relative)
+    let actualOiMin = Infinity;
+    let actualOiMax = -Infinity;
+    
+    for (const bar of visibleData.data) {
+      if (bar.openInterest !== null && bar.openInterest !== undefined) {
+        // These should be actual OI values, not relative
+        const rawOI = bar.openInterest;
+        if (rawOI < actualOiMin) actualOiMin = rawOI;
+        if (rawOI > actualOiMax) actualOiMax = rawOI;
+      }
+    }
+    
+    // If no valid range, return
+    if (actualOiMin === Infinity || actualOiMax === -Infinity) return;
     
     // Labels for OI
     ctx.fillStyle = '#666';
@@ -149,24 +183,31 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     
     const steps = 5;
     for (let i = 0; i <= steps; i++) {
-      const oiValue = oiMin + (oiMax - oiMin) * (i / steps);
+      const oiValue = actualOiMin + (actualOiMax - actualOiMin) * (i / steps);
       const yPos = y + height * (1 - i / steps);
       
-      // Format OI value
-      const text = oiValue >= 1000000 ? 
-        (oiValue / 1000000).toFixed(1) + 'M' :
-        oiValue >= 1000 ?
-        (oiValue / 1000).toFixed(0) + 'K' :
-        Math.round(oiValue).toString();
+      // Format OI value - show actual numbers
+      let text;
+      if (oiValue >= 1000000000) {
+        text = (oiValue / 1000000000).toFixed(2) + 'B';
+      } else if (oiValue >= 1000000) {
+        text = (oiValue / 1000000).toFixed(1) + 'M';
+      } else if (oiValue >= 1000) {
+        text = (oiValue / 1000).toFixed(0) + 'K';
+      } else {
+        text = Math.round(oiValue).toString();
+      }
       
       ctx.fillText(text, x + width - 5, yPos);
     }
     
     // Current OI value box
-    const lastBar = this.dataSeries.getLastBar();
-    if (lastBar && lastBar.openInterest !== null) {
-      const relOI = oiMax <= oiMin ? 50 : ((lastBar.openInterest - oiMin) / (oiMax - oiMin)) * 100;
-      const currentY = y + height * (1 - relOI / 100);
+    const currentBar = this.dataSeries.getLastBar();
+    if (currentBar && currentBar.openInterest !== null && actualOiMin !== Infinity && actualOiMax !== -Infinity) {
+      // Calculate Y position based on actual OI range
+      const oiRange = actualOiMax - actualOiMin;
+      const relativePos = oiRange === 0 ? 0.5 : (currentBar.openInterest - actualOiMin) / oiRange;
+      const currentY = y + height * (1 - relativePos);
       
       ctx.fillStyle = '#4bffb5';
       ctx.fillRect(x, currentY - 10, width, 20);
@@ -176,11 +217,13 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       
-      const currentText = lastBar.openInterest >= 1000000 ?
-        (lastBar.openInterest / 1000000).toFixed(2) + 'M' :
-        lastBar.openInterest >= 1000 ?
-        (lastBar.openInterest / 1000).toFixed(1) + 'K' :
-        Math.round(lastBar.openInterest).toString();
+      const currentText = currentBar.openInterest >= 1000000000 ?
+        (currentBar.openInterest / 1000000000).toFixed(2) + 'B' :
+        currentBar.openInterest >= 1000000 ?
+        (currentBar.openInterest / 1000000).toFixed(2) + 'M' :
+        currentBar.openInterest >= 1000 ?
+        (currentBar.openInterest / 1000).toFixed(1) + 'K' :
+        Math.round(currentBar.openInterest).toString();
       
       ctx.fillText(currentText, x + width - 5, currentY);
     }

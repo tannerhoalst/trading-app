@@ -41,32 +41,53 @@ export class PremiumIndicator extends IndicatorRenderer {
     ctx.rect(x, y, chartWidth, height);
     ctx.clip();
     
-    // Get data
-    const data = this.dataSeries.data;
+    // Get visible data from TimeScale
+    const visibleData = this.timeScale.getVisibleData();
+    if (!visibleData || !visibleData.data || visibleData.data.length === 0) {
+      ctx.restore();
+      return;
+    }
+    
+    const { data, startIndex } = visibleData;
     const barWidth = this.timeScale.getBarWidth();
     const midY = y + height / 2;
     
-    // Find min/max premium for scaling
+    // Find min/max premium for scaling from visible data
     let minPremium = Infinity;
     let maxPremium = -Infinity;
     
     for (const bar of data) {
       if (bar.premium !== null && bar.premium !== undefined) {
-        if (bar.premium < minPremium) minPremium = bar.premium;
-        if (bar.premium > maxPremium) maxPremium = bar.premium;
+        // Check if these are actual decimal values (around 1.0) or percentages
+        const premiumValue = bar.premium;
+        if (premiumValue < minPremium) minPremium = premiumValue;
+        if (premiumValue > maxPremium) maxPremium = premiumValue;
       }
+    }
+    
+    // If no valid data or values look like percentages (0-100), use defaults
+    if (minPremium === Infinity || maxPremium === -Infinity) {
+      minPremium = 0.998;
+      maxPremium = 1.002;
+    } else if (minPremium > 10 || maxPremium > 10) {
+      // Values are likely stored as 0-100, convert to decimal
+      // This shouldn't happen if we're storing actual values
+      console.warn('Premium values appear to be percentages, not decimals');
+      minPremium = 0.998;
+      maxPremium = 1.002;
     }
     
     // Calculate max deviation from 1.0
     const maxDeviation = Math.max(Math.abs(minPremium - 1.0), Math.abs(maxPremium - 1.0));
     
-    // Render premium bars
+    // Render premium bars for visible data
     for (let i = 0; i < data.length; i++) {
       const bar = data[i];
       if (bar.premium === null || bar.premium === undefined) continue;
       
-      const xPos = this.timeScale.indexToX(i);
-      if (xPos === null) continue;
+      const actualIndex = startIndex + i;
+      const xPos = this.timeScale.indexToX(actualIndex);
+      if (xPos === null || xPos === undefined) continue;
       
       // Calculate deviation from 1.0
       const deviation = bar.premium - 1.0;
@@ -105,23 +126,34 @@ export class PremiumIndicator extends IndicatorRenderer {
   }
   
   /**
-   * Render Y-axis with premium percentage
+   * Render Y-axis with actual premium decimal values
    */
   renderYAxis(ctx, x, y, width, height) {
     // Background
     ctx.fillStyle = '#0E1013';
     ctx.fillRect(x, y, width, height);
     
-    // Get current data range
-    const data = this.dataSeries.data;
-    let minPremium = 0.998;
-    let maxPremium = 1.002;
+    // Get visible data from TimeScale
+    const visibleData = this.timeScale.getVisibleData();
+    if (!visibleData || !visibleData.data) return;
     
-    for (const bar of data) {
+    // Get actual premium values from visible data
+    let minPremium = Infinity;
+    let maxPremium = -Infinity;
+    
+    for (const bar of visibleData.data) {
       if (bar.premium !== null && bar.premium !== undefined) {
-        if (bar.premium < minPremium) minPremium = bar.premium;
-        if (bar.premium > maxPremium) maxPremium = bar.premium;
+        // Get actual premium values (should be like 0.9999, 1.0001, etc)
+        const rawPremium = bar.premium;
+        if (rawPremium < minPremium) minPremium = rawPremium;
+        if (rawPremium > maxPremium) maxPremium = rawPremium;
       }
+    }
+    
+    // If no data, use defaults centered around 1.0
+    if (minPremium === Infinity || maxPremium === -Infinity) {
+      minPremium = 0.998;
+      maxPremium = 1.002;
     }
     
     // Labels
@@ -130,14 +162,14 @@ export class PremiumIndicator extends IndicatorRenderer {
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     
-    // Show as percentage deviation from 1.0
+    // Show actual decimal values
     const steps = 5;
     for (let i = 0; i <= steps; i++) {
       const value = minPremium + (maxPremium - minPremium) * (i / steps);
-      const percentage = ((value - 1.0) * 100).toFixed(3);
       const yPos = y + height * (1 - i / steps);
       
-      const text = percentage >= 0 ? `+${percentage}%` : `${percentage}%`;
+      // Format to show full decimal precision (like 0.999919 or 1.000101)
+      const text = value.toFixed(6);
       ctx.fillText(text, x + width - 5, yPos);
     }
     
@@ -162,12 +194,12 @@ export class PremiumIndicator extends IndicatorRenderer {
       ctx.fillRect(x, currentY - 10, width, 20);
       
       ctx.fillStyle = '#000';
-      ctx.font = 'bold 11px monospace';
+      ctx.font = 'bold 10px monospace';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
       
-      const percentage = ((lastBar.premium - 1.0) * 100).toFixed(3);
-      const text = percentage >= 0 ? `+${percentage}%` : `${percentage}%`;
+      // Show actual decimal value
+      const text = lastBar.premium.toFixed(6);
       ctx.fillText(text, x + width - 5, currentY);
     }
   }
