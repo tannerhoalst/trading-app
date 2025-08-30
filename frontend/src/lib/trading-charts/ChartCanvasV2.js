@@ -11,7 +11,10 @@ import { DataSeries } from './DataSeries.js';
 import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
 import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
-import { PRICE_PANEL_RATIO, INDICATOR_PANEL_RATIO } from './PixelMapper.js';
+
+// Panel ratio constants (from PixelMapper.js)
+const PRICE_PANEL_RATIO = 0.70; // 70% of available height
+const INDICATOR_PANEL_RATIO = 0.10; // 10% for each indicator
 
 export class ChartCanvasV2 {
   constructor(canvas, config = {}) {
@@ -99,8 +102,14 @@ export class ChartCanvasV2 {
    * Handle data series updates
    */
   handleDataUpdate(type, index) {
-    // Update TimeScale with new data
+    // Update data references - critical for proper rendering
     this.timeScale.setData(this.dataSeries.data);
+    this.chart.data = this.dataSeries.data;
+    
+    // Update chart's internal TimeScale data as well
+    if (this.chart.timeScale) {
+      this.chart.timeScale.setData(this.dataSeries.data);
+    }
     
     // Render on next frame
     requestAnimationFrame(() => this.render());

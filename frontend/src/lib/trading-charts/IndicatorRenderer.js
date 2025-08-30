@@ -100,9 +100,20 @@ export class IndicatorRenderer {
    * Get visible bars from data series
    */
   getVisibleBars() {
-    const data = this.dataSeries.data;
-    const result = [];
+    if (!this.timeScale || !this.dataSeries) {
+      return [];
+    }
     
+    // Get visible data from TimeScale
+    const visibleData = this.timeScale.getVisibleData();
+    if (!visibleData || !visibleData.data || visibleData.data.length === 0) {
+      return [];
+    }
+    
+    const result = [];
+    const { data, startIndex } = visibleData;
+    
+    // Process only visible bars
     for (let i = 0; i < data.length; i++) {
       const bar = data[i];
       const value = bar[this.field];
@@ -110,11 +121,13 @@ export class IndicatorRenderer {
       // Skip bars without this indicator value
       if (value === null || value === undefined) continue;
       
-      // Check if bar is visible
-      const xPos = this.timeScale.indexToX(i);
-      if (xPos !== null) {
+      // Calculate X position for visible bar
+      const actualIndex = startIndex + i;
+      const xPos = this.timeScale.indexToX(actualIndex);
+      
+      if (xPos !== null && xPos !== undefined) {
         result.push({
-          index: i,
+          index: actualIndex,
           time: bar.time,
           value: value,
           x: xPos

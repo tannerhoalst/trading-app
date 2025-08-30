@@ -21,9 +21,9 @@ export function getWebSocketUrl() {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const host = window.location.hostname;
         
-        // If accessing from localhost, connect to localhost backend
+        // If accessing from localhost, connect to the Raspberry Pi
         if (host === 'localhost' || host === '127.0.0.1') {
-            return 'ws://127.0.0.1:3001/ws';
+            return 'ws://192.168.68.111:3001/ws';
         }
         
         // Otherwise, assume we're accessing the Pi directly
@@ -31,7 +31,7 @@ export function getWebSocketUrl() {
     }
     
     // Default fallback (for SSR)
-    return 'ws://crypto-pi.local:3001/ws';
+    return 'ws://192.168.68.111:3001/ws';
 }
 
 export function getApiUrl() {

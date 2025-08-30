@@ -315,14 +315,24 @@ export class TimeScale {
    * Get the visible data range
    */
   getVisibleData() {
-    if (this.data.length === 0) return [];
+    if (this.data.length === 0) {
+      return {
+        data: [],
+        startIndex: 0,
+        endIndex: 0
+      };
+    }
     
     // Add some buffer for smooth scrolling
     const bufferBars = 10;
     const startIdx = Math.max(0, this.visibleStartIndex - bufferBars);
     const endIdx = Math.min(this.data.length - 1, this.visibleEndIndex + bufferBars);
     
-    return this.data.slice(startIdx, endIdx + 1);
+    return {
+      data: this.data.slice(startIdx, endIdx + 1),
+      startIndex: startIdx,
+      endIndex: endIdx
+    };
   }
   
   /**

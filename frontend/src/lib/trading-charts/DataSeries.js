@@ -33,7 +33,7 @@ export class DataSeries {
     let index = this.timeIndex.get(time);
     
     if (index === undefined) {
-      // New bar
+      // New bar - preserve all indicator values from the input bar
       const newBar = {
         time,
         open: bar.open,
@@ -41,19 +41,28 @@ export class DataSeries {
         low: bar.low,
         close: bar.close,
         volume: bar.volume || 0,
-        // Initialize indicator values as null
-        tapeSpeed: null,
-        openInterest: null,
-        perpImbalance: null,
-        premium: null,
-        vwap: null,
-        upperBand: null,
-        lowerBand: null
+        // Preserve indicator values if they exist, otherwise null
+        tapeSpeed: bar.tapeSpeed !== undefined ? bar.tapeSpeed : null,
+        openInterest: bar.openInterest !== undefined ? bar.openInterest : null,
+        perpImbalance: bar.perpImbalance !== undefined ? bar.perpImbalance : null,
+        premium: bar.premium !== undefined ? bar.premium : null,
+        vwap: bar.vwap !== undefined ? bar.vwap : null,
+        upperBand: bar.upperBand !== undefined ? bar.upperBand : null,
+        lowerBand: bar.lowerBand !== undefined ? bar.lowerBand : null,
+        innerUpperBand: bar.innerUpperBand !== undefined ? bar.innerUpperBand : null,
+        innerLowerBand: bar.innerLowerBand !== undefined ? bar.innerLowerBand : null
       };
       
       this.data.push(newBar);
       index = this.data.length - 1;
       this.timeIndex.set(time, index);
+      
+      // Track fields that have values
+      Object.keys(newBar).forEach(key => {
+        if (newBar[key] !== null && newBar[key] !== undefined) {
+          this.fields.add(key);
+        }
+      });
       
       // Maintain max length
       if (this.data.length > this.maxLength) {
@@ -73,6 +82,17 @@ export class DataSeries {
       existingBar.low = bar.low;
       existingBar.close = bar.close;
       existingBar.volume = bar.volume || existingBar.volume || 0;
+      
+      // Update indicator values if provided
+      if (bar.tapeSpeed !== undefined) existingBar.tapeSpeed = bar.tapeSpeed;
+      if (bar.openInterest !== undefined) existingBar.openInterest = bar.openInterest;
+      if (bar.perpImbalance !== undefined) existingBar.perpImbalance = bar.perpImbalance;
+      if (bar.premium !== undefined) existingBar.premium = bar.premium;
+      if (bar.vwap !== undefined) existingBar.vwap = bar.vwap;
+      if (bar.upperBand !== undefined) existingBar.upperBand = bar.upperBand;
+      if (bar.lowerBand !== undefined) existingBar.lowerBand = bar.lowerBand;
+      if (bar.innerUpperBand !== undefined) existingBar.innerUpperBand = bar.innerUpperBand;
+      if (bar.innerLowerBand !== undefined) existingBar.innerLowerBand = bar.innerLowerBand;
       
       this.notifyUpdate('updateBar', index);
       return index;

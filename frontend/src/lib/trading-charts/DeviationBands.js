@@ -1,5 +1,4 @@
 // DeviationBands.js
-import { Line } from './Line.js';
 
 export class DeviationBands {
 	/**
@@ -10,10 +9,26 @@ export class DeviationBands {
 	constructor(options = {}) {
 		this.lineColor = options.lineColor || '#FF0000';
 		this.lineWidth = options.lineWidth || 1;
-		this.lineRenderer = new Line({
-			lineColor: this.lineColor,
-			lineWidth: this.lineWidth
-		});
+	}
+	
+	/**
+	 * Renders a line on the canvas
+	 */
+	renderLine(ctx, points) {
+		if (points.length < 2) return;
+		
+		ctx.save();
+		ctx.strokeStyle = this.lineColor;
+		ctx.lineWidth = this.lineWidth;
+		ctx.beginPath();
+		
+		ctx.moveTo(points[0].x, points[0].y);
+		for (let i = 1; i < points.length; i++) {
+			ctx.lineTo(points[i].x, points[i].y);
+		}
+		
+		ctx.stroke();
+		ctx.restore();
 	}
 
 	/**
@@ -46,11 +61,17 @@ export class DeviationBands {
 			.filter(b => b.inner_lower && b.inner_lower > 0 && !isNaN(b.inner_lower))
 			.map((b) => ({ time: b.time, value: b.inner_lower }));
 
+		// Convert points to canvas coordinates and render
+		const convertPoints = (points) => points.map(p => ({
+			x: xMapper(p.time),
+			y: yMapper(p.value)
+		}));
+		
 		// Only render if we have valid points
-		if (vwapPoints.length > 0) this.lineRenderer.render(ctx, vwapPoints, xMapper, yMapper);
-		if (outerUpperPoints.length > 0) this.lineRenderer.render(ctx, outerUpperPoints, xMapper, yMapper);
-		if (outerLowerPoints.length > 0) this.lineRenderer.render(ctx, outerLowerPoints, xMapper, yMapper);
-		if (innerUpperPoints.length > 0) this.lineRenderer.render(ctx, innerUpperPoints, xMapper, yMapper);
-		if (innerLowerPoints.length > 0) this.lineRenderer.render(ctx, innerLowerPoints, xMapper, yMapper);
+		if (vwapPoints.length > 0) this.renderLine(ctx, convertPoints(vwapPoints));
+		if (outerUpperPoints.length > 0) this.renderLine(ctx, convertPoints(outerUpperPoints));
+		if (outerLowerPoints.length > 0) this.renderLine(ctx, convertPoints(outerLowerPoints));
+		if (innerUpperPoints.length > 0) this.renderLine(ctx, convertPoints(innerUpperPoints));
+		if (innerLowerPoints.length > 0) this.renderLine(ctx, convertPoints(innerLowerPoints));
 	}
 }

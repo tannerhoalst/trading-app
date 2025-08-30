@@ -121,4 +121,22 @@ export class ScalingEngine {
 		this.width = totalWidth - this.rightMargin;
 		this.height = height;
 	}
+	
+	/**
+	 * Get minimum value (with padding applied)
+	 */
+	get minValue() {
+		const span = this.maxPrice - this.minPrice;
+		const pad = span * this.priceMargin;
+		return this.minPrice - pad;
+	}
+	
+	/**
+	 * Get maximum value (with padding applied)
+	 */
+	get maxValue() {
+		const span = this.maxPrice - this.minPrice;
+		const pad = span * this.priceMargin;
+		return this.maxPrice + pad;
+	}
 }

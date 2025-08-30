@@ -25,6 +25,9 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
    * Calculate relative value from raw tape speed
    */
   calculateRelativeValue(rawValue, min, max) {
+    if (rawValue === null || rawValue === undefined || isNaN(rawValue)) return 50;
+    if (min === null || min === undefined || isNaN(min)) return 50;
+    if (max === null || max === undefined || isNaN(max)) return 50;
     if (max <= min) return 50;
     return Math.max(0, Math.min(100, ((rawValue - min) / (max - min)) * 100));
   }
@@ -33,10 +36,18 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
    * Override getVisibleBars to process tape speed values
    */
   getVisibleBars() {
-    const data = this.dataSeries.data;
+    if (!this.timeScale || !this.dataSeries) return [];
+    
+    // Get visible data from TimeScale
+    const visibleData = this.timeScale.getVisibleData();
+    if (!visibleData || !visibleData.data || visibleData.data.length === 0) {
+      return [];
+    }
+    
+    const { data, startIndex } = visibleData;
     const result = [];
     
-    // First pass: get min/max for relative calculation
+    // First pass: get min/max for relative calculation from visible data only
     let min = Infinity;
     let max = -Infinity;
     
@@ -55,13 +66,15 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
       
       if (rawValue === null || rawValue === undefined) continue;
       
-      const xPos = this.timeScale.indexToX(i);
-      if (xPos !== null) {
+      const actualIndex = startIndex + i;
+      const xPos = this.timeScale.indexToX(actualIndex);
+      
+      if (xPos !== null && xPos !== undefined) {
         // Calculate relative value (0-100 scale)
         const relativeValue = this.calculateRelativeValue(rawValue, min, max);
         
         result.push({
-          index: i,
+          index: actualIndex,
           time: bar.time,
           value: relativeValue,
           rawValue: rawValue,
@@ -89,8 +102,16 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
     let rawMin = Infinity;
     let rawMax = -Infinity;
     for (const bar of visibleBars) {
-      if (bar.rawValue < rawMin) rawMin = bar.rawValue;
-      if (bar.rawValue > rawMax) rawMax = bar.rawValue;
+      if (bar.rawValue !== null && bar.rawValue !== undefined && !isNaN(bar.rawValue)) {
+        if (bar.rawValue < rawMin) rawMin = bar.rawValue;
+        if (bar.rawValue > rawMax) rawMax = bar.rawValue;
+      }
+    }
+    
+    // If no valid data, use defaults
+    if (rawMin === Infinity || rawMax === -Infinity || isNaN(rawMin) || isNaN(rawMax)) {
+      rawMin = 0;
+      rawMax = 100;
     }
     
     // Labels
@@ -103,7 +124,10 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
     for (let i = 0; i <= steps; i++) {
       const rawValue = rawMin + (rawMax - rawMin) * (i / steps);
       const yPos = y + height * (1 - i / steps);
-      ctx.fillText(Math.round(rawValue).toString(), x + width - 5, yPos);
+      
+      // Format the value - avoid showing NaN
+      const displayValue = isNaN(rawValue) ? '0' : Math.round(rawValue).toString();
+      ctx.fillText(displayValue, x + width - 5, yPos);
     }
     
     // Current value box
