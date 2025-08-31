@@ -1,0 +1,64 @@
+# Trading Backend Configuration
+# Copy this file to config.toml and adjust values as needed
+
+[server]
+host = "0.0.0.0"
+port = 3000
+ws_port = 3001
+max_connections = 100
+connection_timeout_secs = 30
+request_timeout_secs = 10
+
+[binance]
+spot_ws_url = "wss://stream.binance.com:9443/ws/btcusdt@trade"
+futures_ws_url = "wss://fstream.binance.com/stream?streams=btcusdt@trade"
+api_base_url = "https://fapi.binance.com"
+reconnect_delay_ms = 500
+max_reconnect_delay_ms = 30000
+heartbeat_interval_secs = 60
+# Set these via environment variables for security:
+# BINANCE_API_KEY=your_key
+# BINANCE_API_SECRET=your_secret
+
+[storage]
+data_dir = "trade_data"
+compression_enabled = true
+compression_level = 6  # 0-9, higher = better compression but slower
+buffer_size = 1000  # Trades to buffer before flushing
+flush_interval_secs = 30
+use_binary_format = true  # Binary format is more efficient
+archive_after_days = 7  # Move to compressed archive after N days
+cleanup_after_days = 30  # Delete old archives after N days
+
+[performance]
+channel_buffer_size = 1000
+max_buffer_size = 10080  # 7 days of 1-minute candles
+worker_threads = 2  # For CPU-bound tasks
+async_runtime_threads = 4  # Tokio runtime threads
+enable_profiling = false
+memory_limit_mb = 200  # Raspberry Pi constraint
+
+[monitoring]
+metrics_enabled = true
+metrics_port = 9090  # Prometheus metrics endpoint
+health_check_interval_secs = 60
+log_level = "info"  # trace, debug, info, warn, error
+log_format = "compact"  # json, pretty, compact
+enable_jaeger = false
+jaeger_endpoint = "http://localhost:14268/api/traces"
+
+[trading]
+candle_interval_secs = 60  # 1-minute candles
+volatility_window = 100  # Last N trades for volatility calculation
+vwap_session_start_utc = "13:30"  # New York opening time
+deviation_band_multiplier = 2.5
+book_balance_range_pct = 5.0  # Order book depth percentage
+spot_pressure_constant = 1.0  # 'c' value in k = c/σ formula
+
+# Environment variable overrides (for Docker/Kubernetes):
+# TRADING_PORT - Override server.port
+# TRADING_WS_PORT - Override server.ws_port
+# TRADING_DATA_DIR - Override storage.data_dir
+# TRADING_LOG_LEVEL - Override monitoring.log_level
+# BINANCE_API_KEY - Set Binance API key
+# BINANCE_API_SECRET - Set Binance API secret

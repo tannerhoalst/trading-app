@@ -14,18 +14,18 @@ pub struct CurrentRanges {
 }
 
 /// RollingWeeklyData maintains a circular buffer of trading data for the last week.
-/// 
+///
 /// # Architecture
 /// - Uses a circular buffer with 10,080 slots (7 days * 24 hours * 60 minutes)
 /// - Maintains segment trees for O(log n) min/max queries on key metrics
 /// - Automatically recalculates relative values when extremes change
-/// 
+///
 /// # Relative Value Calculations
 /// - `relative_tape_speed`: 0-100 scale, (value - min) / (max - min) * 100
 /// - `relative_perp_imbalance`: -1 to 1 scale, preserves sign, normalized by max absolute value
 /// - `relative_open_interest`: 0-100 scale, (value - min) / (max - min) * 100
 /// - `relative_premium`: 0-100 scale, (value - min) / (max - min) * 100
-/// 
+///
 /// # Important Behaviors
 /// - When pushing data with same candle_open_time, updates in-place instead of creating duplicate
 /// - Returns true from push() when relative values need recalculation (extremes changed)
@@ -116,7 +116,7 @@ impl RollingWeeklyData {
     }
 
     /// Push a new data point into the buffer.
-    /// 
+    ///
     /// Returns `true` if relative values were recalculated (extremes changed),
     /// which signals that relative updates should be broadcast to frontend.
     pub fn push(&mut self, mut item: TotalData) -> bool {
@@ -132,7 +132,7 @@ impl RollingWeeklyData {
                 }
             }
         }
-        
+
         let capacity = self.data.len();
         let index = (self.start_index + self.len) % capacity;
 
@@ -146,11 +146,14 @@ impl RollingWeeklyData {
             let (_, oi_min_idx_old) = self.open_interest_tree.query_min();
             let (_, premium_max_idx_old) = self.premium_tree.query_max();
             let (_, premium_min_idx_old) = self.premium_tree.query_min();
-            
-            index == perp_max_idx_old ||
-            index == tape_max_idx_old || index == tape_min_idx_old ||
-            index == oi_max_idx_old || index == oi_min_idx_old ||
-            index == premium_max_idx_old || index == premium_min_idx_old
+
+            index == perp_max_idx_old
+                || index == tape_max_idx_old
+                || index == tape_min_idx_old
+                || index == oi_max_idx_old
+                || index == oi_min_idx_old
+                || index == premium_max_idx_old
+                || index == premium_min_idx_old
         } else {
             false
         };
@@ -257,7 +260,7 @@ impl RollingWeeklyData {
         } else {
             self.start_index = (self.start_index + 1) % capacity;
         }
-        
+
         recalculated
     }
 
@@ -265,9 +268,9 @@ impl RollingWeeklyData {
         if self.len == 0 {
             return;
         }
-        
+
         let idx = (self.start_index + self.len - 1) % self.data.len();
-        
+
         // Calculate premium
         let perp_price = item.candle.close;
         let spot_price = item.candle.spot_close;
@@ -276,7 +279,7 @@ impl RollingWeeklyData {
         } else {
             0.0
         };
-        
+
         // Update relative values
         let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
         item.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
@@ -285,7 +288,7 @@ impl RollingWeeklyData {
         } else {
             0.0
         };
-        
+
         let (oi_min, _) = self.open_interest_tree.query_min();
         let (oi_max, _) = self.open_interest_tree.query_max();
         if oi_max > oi_min {
@@ -295,7 +298,7 @@ impl RollingWeeklyData {
         } else {
             item.imbalance.relative_open_interest = 50.0; // Default to middle if no range
         }
-        
+
         let (ts_min, _) = self.tape_speed_tree.query_min();
         let (ts_max, _) = self.tape_speed_tree.query_max();
         if ts_max > ts_min {
@@ -306,7 +309,7 @@ impl RollingWeeklyData {
         } else {
             item.tape.relative_tape_speed = 0.0;
         }
-        
+
         let (pmin, _) = self.premium_tree.query_min();
         let (pmax, _) = self.premium_tree.query_max();
         if pmax > pmin {
@@ -314,15 +317,14 @@ impl RollingWeeklyData {
         } else {
             item.premium.relative_premium = 0.0;
         }
-        
+
         // Update the data
         self.data[idx] = Some(item.clone());
-        
+
         // Update segment trees
         self.perp_imbalance_tree
             .update(idx, item.imbalance.perp_imbalance.abs());
-        self.tape_speed_tree
-            .update(idx, item.tape.number_of_trades);
+        self.tape_speed_tree.update(idx, item.tape.number_of_trades);
         self.open_interest_tree
             .update(idx, item.imbalance.open_interest);
         self.premium_tree.update(idx, item.premium.premium);
@@ -336,7 +338,7 @@ impl RollingWeeklyData {
         let (perp_max, _) = self.perp_imbalance_tree.query_max();
         let (premium_min, _) = self.premium_tree.query_min();
         let (premium_max, _) = self.premium_tree.query_max();
-        
+
         CurrentRanges {
             tape_speed_min: 0, // Always 0 for tape speed
             tape_speed_max: ts_max,
@@ -347,7 +349,7 @@ impl RollingWeeklyData {
             premium_max,
         }
     }
-    
+
     /// Calculate relative values for a given TotalData without modifying the buffer
     pub fn calculate_relative_values(&self, mut item: TotalData) -> TotalData {
         // Calculate relative perp imbalance
@@ -362,7 +364,7 @@ impl RollingWeeklyData {
         let (oi_min, _) = self.open_interest_tree.query_min();
         let (oi_max, _) = self.open_interest_tree.query_max();
         if oi_max > oi_min {
-            item.imbalance.relative_open_interest = 
+            item.imbalance.relative_open_interest =
                 (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
         } else {
             item.imbalance.relative_open_interest = 50.0;
@@ -371,16 +373,16 @@ impl RollingWeeklyData {
         // Calculate relative tape speed - consider current value in calculation
         let (ts_min, _) = self.tape_speed_tree.query_min();
         let (ts_max, _) = self.tape_speed_tree.query_max();
-        
+
         // Include current value in min/max calculation for better real-time response
         let effective_min = ts_min.min(item.tape.number_of_trades);
         let effective_max = ts_max.max(item.tape.number_of_trades);
-        
+
         if effective_max > effective_min {
-            item.tape.relative_tape_speed = ((item.tape.number_of_trades.saturating_sub(effective_min))
-                as f64)
-                / ((effective_max - effective_min) as f64)
-                * 100.0;
+            item.tape.relative_tape_speed =
+                ((item.tape.number_of_trades.saturating_sub(effective_min)) as f64)
+                    / ((effective_max - effective_min) as f64)
+                    * 100.0;
         } else {
             // If all values are the same, show 50% instead of 0
             item.tape.relative_tape_speed = 50.0;
@@ -389,13 +391,14 @@ impl RollingWeeklyData {
         // Calculate relative premium
         let (pmin, _) = self.premium_tree.query_min();
         let (pmax, _) = self.premium_tree.query_max();
-        
+
         // Include current value in min/max calculation
         let effective_pmin = pmin.min(item.premium.premium);
         let effective_pmax = pmax.max(item.premium.premium);
-        
+
         if effective_pmax > effective_pmin {
-            item.premium.relative_premium = (item.premium.premium - effective_pmin) / (effective_pmax - effective_pmin) * 100.0;
+            item.premium.relative_premium =
+                (item.premium.premium - effective_pmin) / (effective_pmax - effective_pmin) * 100.0;
         } else {
             item.premium.relative_premium = 50.0;
         }
@@ -413,15 +416,15 @@ impl RollingWeeklyData {
         }
         result
     }
-    
+
     /// Get all unique candles from the buffer, deduplicated by candle_open_time.
     /// Used when sending historical data to newly connected frontend clients.
     pub fn get_deduplicated_candles(&self) -> Vec<TotalData> {
         use std::collections::BTreeMap;
-        
+
         // Use BTreeMap to maintain order and deduplicate by candle_open_time
         let mut candles: BTreeMap<u64, TotalData> = BTreeMap::new();
-        
+
         for i in 0..self.len {
             let idx = (self.start_index + i) % self.data.len();
             if let Some(data) = &self.data[idx] {
@@ -429,7 +432,7 @@ impl RollingWeeklyData {
                 candles.insert(data.candle_open_time, data.clone());
             }
         }
-        
+
         // Return values in order (BTreeMap maintains sorted order)
         candles.into_values().collect()
     }

@@ -1,15 +1,15 @@
 use crate::math::rolling_week::RollingWeeklyData;
 use axum::{
-    Router,
-    extract::State,
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
+    extract::State,
     response::IntoResponse,
     routing::get,
+    Router,
 };
 use serde::Serialize;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{broadcast, Mutex};
 use tracing::{error, info};
 
 /// Payload for relative value range updates.
@@ -52,32 +52,32 @@ pub enum WebSocketMessage {
         low: f64,
         close: f64,
         volume: f64,
-        tape_speed: u64,           // Raw trade count
+        tape_speed: u64, // Raw trade count
     },
-    
+
     /// Sent when open interest changes (raw value only)
     #[serde(rename = "oi")]
     OpenInterestUpdate {
         time: u64,
-        value: f64,         // Actual BTC value
+        value: f64, // Actual BTC value
     },
-    
+
     /// Sent when premium changes (raw value only)
     #[serde(rename = "premium")]
     PremiumUpdate {
         time: u64,
-        value: f64,         // Actual premium ratio
+        value: f64, // Actual premium ratio
     },
-    
+
     /// Sent when perp imbalance changes (raw values only)
     #[serde(rename = "imbalance")]
     ImbalanceUpdate {
         time: u64,
-        value: f64,         // Actual imbalance value
-        perp_delta: f64,    // Current candle perp volume delta
-        spot_delta: f64,    // Current candle spot volume delta
+        value: f64,      // Actual imbalance value
+        perp_delta: f64, // Current candle perp volume delta
+        spot_delta: f64, // Current candle spot volume delta
     },
-    
+
     /// Sent when deviation bands update (on candle close)
     #[serde(rename = "bands")]
     BandsUpdate {
@@ -98,7 +98,7 @@ pub struct AppState {
 }
 
 /// Runs the WebSocket server that broadcasts data to frontend clients.
-/// 
+///
 /// # Architecture
 /// - Maintains two broadcast channels: one for live data, one for relative updates
 /// - Sends historical data (deduplicated candles) to newly connected clients
@@ -128,12 +128,12 @@ async fn handle_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl 
 }
 
 /// Handles individual WebSocket client connections.
-/// 
+///
 /// # Connection Flow
 /// 1. Send all historical candles (deduplicated) on initial connection
 /// 2. Subscribe to both live data and relative update channels
 /// 3. Forward all broadcasts to client until disconnection
-/// 
+///
 /// # Message Types
 /// - `historical`: Initial batch of unique candles from buffer
 /// - `relative_update`: Bulk update of relative values when extremes change
@@ -145,17 +145,20 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
     // Send deduplicated historical candles first
     {
         let buf = state.buffer.lock().await;
-        
+
         // Debug: Check buffer state
         println!("Buffer stats: size={}, len={}", buf.data.len(), buf.len);
         let all_data = buf.get_all_data();
         println!("Total data points in buffer: {}", all_data.len());
-        
+
         let historical_data = buf.get_deduplicated_candles();
-        
-        info!("Sending {} unique candles to new client (from {} total points)", 
-              historical_data.len(), all_data.len());
-        
+
+        info!(
+            "Sending {} unique candles to new client (from {} total points)",
+            historical_data.len(),
+            all_data.len()
+        );
+
         // Create a special message type to indicate historical data batch
         #[derive(Debug, Serialize)]
         struct HistoricalPayload {
@@ -163,13 +166,13 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
             data: Vec<crate::math::types::TotalData>,
             count: usize,
         }
-        
+
         let historical_payload = HistoricalPayload {
             r#type: "historical".to_string(),
             data: historical_data.clone(),
             count: historical_data.len(),
         };
-        
+
         if let Ok(json) = serde_json::to_string(&historical_payload) {
             if let Err(e) = socket.send(Message::Text(json.into())).await {
                 error!("Failed to send historical data: {}", e);

@@ -82,12 +82,12 @@ pub static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
 pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
     Lazy::new(|| Arc::new(Mutex::new(RollingWeeklyData::new())));
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
-pub static STORAGE: Lazy<Mutex<DataStorage>> = 
+pub static STORAGE: Lazy<Mutex<DataStorage>> =
     Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
-static RELATIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = 
+static RELATIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
     Lazy::new(|| tokio::sync::Mutex::new(None));
-    
-static LIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> = 
+
+static LIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
     Lazy::new(|| tokio::sync::Mutex::new(None));
 
 // Rate limiting for broadcasts (to prevent overwhelming frontend)
@@ -116,7 +116,7 @@ fn current_unix_time() -> u64 {
 /// Broadcasts complete updates for all indicators when data changes
 async fn broadcast_all_updates(total_data: &TotalData) {
     use crate::websocket::outbound::WebSocketMessage;
-    
+
     let live_tx = LIVE_TX.lock().await;
     if let Some(tx) = live_tx.as_ref() {
         // Send candle update
@@ -129,21 +129,21 @@ async fn broadcast_all_updates(total_data: &TotalData) {
             volume: total_data.candle.volume,
             tape_speed: total_data.tape.number_of_trades,
         };
-        
+
         if let Ok(json) = serde_json::to_string(&candle_msg) {
             let _ = tx.send(json);
         }
-        
+
         // Send premium update
         let premium_msg = WebSocketMessage::PremiumUpdate {
             time: total_data.candle_open_time,
             value: total_data.premium.premium,
         };
-        
+
         if let Ok(json) = serde_json::to_string(&premium_msg) {
             let _ = tx.send(json);
         }
-        
+
         // Send imbalance update
         let imbalance_msg = WebSocketMessage::ImbalanceUpdate {
             time: total_data.candle_open_time,
@@ -151,11 +151,11 @@ async fn broadcast_all_updates(total_data: &TotalData) {
             perp_delta: total_data.imbalance.perp_volume_delta,
             spot_delta: total_data.imbalance.spot_volume_delta,
         };
-        
+
         if let Ok(json) = serde_json::to_string(&imbalance_msg) {
             let _ = tx.send(json);
         }
-        
+
         // Send bands update (only on candle completion when bands are calculated)
         if total_data.bands.vwap != 0.0 {
             let bands_msg = WebSocketMessage::BandsUpdate {
@@ -166,12 +166,12 @@ async fn broadcast_all_updates(total_data: &TotalData) {
                 inner_upper: total_data.bands.inner_upper,
                 inner_lower: total_data.bands.inner_lower,
             };
-            
+
             if let Ok(json) = serde_json::to_string(&bands_msg) {
                 let _ = tx.send(json);
             }
         }
-        
+
         // OI is sent separately via broadcast_oi_update when it changes
     }
 }
@@ -179,12 +179,9 @@ async fn broadcast_all_updates(total_data: &TotalData) {
 /// Broadcasts an open interest update
 async fn broadcast_oi_update(time: u64, value: f64) {
     use crate::websocket::outbound::WebSocketMessage;
-    
-    let msg = WebSocketMessage::OpenInterestUpdate {
-        time,
-        value,
-    };
-    
+
+    let msg = WebSocketMessage::OpenInterestUpdate { time, value };
+
     if let Ok(json) = serde_json::to_string(&msg) {
         let live_tx = LIVE_TX.lock().await;
         if let Some(tx) = live_tx.as_ref() {
@@ -196,11 +193,13 @@ async fn broadcast_oi_update(time: u64, value: f64) {
 /// Broadcasts relative value ranges to all connected frontend clients.
 /// Called when min/max extremes change, allowing frontend to recalculate relative values locally.
 async fn send_relative_ranges(buffer: &tokio::sync::MutexGuard<'_, RollingWeeklyData>) {
-    use crate::websocket::outbound::{RelativeRangesPayload, RelativeRanges, RangeValues, AbsoluteRange};
-    
+    use crate::websocket::outbound::{
+        AbsoluteRange, RangeValues, RelativeRanges, RelativeRangesPayload,
+    };
+
     // Get the current min/max values from the buffer's segment trees
     let ranges = buffer.get_current_ranges();
-    
+
     let payload = RelativeRangesPayload {
         r#type: "relative_ranges".to_string(),
         ranges: RelativeRanges {
@@ -221,7 +220,7 @@ async fn send_relative_ranges(buffer: &tokio::sync::MutexGuard<'_, RollingWeekly
             },
         },
     };
-    
+
     if let Ok(json) = serde_json::to_string(&payload) {
         let relative_tx = RELATIVE_TX.lock().await;
         if let Some(tx) = relative_tx.as_ref() {
@@ -237,28 +236,29 @@ async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error 
         #[serde(rename = "openInterest")]
         open_interest: String,
     }
-    
+
     let url = "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT";
     let client = reqwest::Client::new();
-    let response = client.get(url)
+    let response = client
+        .get(url)
         .timeout(Duration::from_secs(5))
         .send()
         .await?;
-    
+
     let data: OpenInterestResponse = response.json().await?;
     let oi = data.open_interest.parse::<f64>().unwrap_or(0.0);
     Ok(oi)
 }
 
 /// Main entry point for Binance data collection.
-/// 
+///
 /// # Startup Sequence
 /// 1. Fetches current open interest from REST API
 /// 2. Loads last 24 hours of stored trades from disk
 /// 3. Replays historical trades to rebuild candles
 /// 4. Connects to Binance WebSocket streams (spot & futures)
 /// 5. Processes live trades and broadcasts to frontend
-/// 
+///
 /// # Data Processing
 /// - Spot trades: Update price and volume, stored to disk
 /// - Futures trades: Update perp metrics and tape speed
@@ -281,20 +281,20 @@ pub async fn start_binance_stream() {
             }
         }
     }
-    
+
     // Load recent data on startup (24 hours to ensure we have enough candles)
     {
         let storage = STORAGE.lock().await;
         // Try to load last 24 hours, fallback to today only if that fails
         let trades = match storage.load_recent_data(24) {
             Ok(trades) if !trades.is_empty() => trades,
-            _ => storage.load_today_data().unwrap_or_else(|_| Vec::new())
+            _ => storage.load_today_data().unwrap_or_else(|_| Vec::new()),
         };
-        
+
         if !trades.is_empty() {
             println!("🔄 Replaying {} trades from stored data", trades.len());
             drop(storage); // Release lock before processing
-            
+
             // Process trades in batches to build candles
             for trade in trades {
                 // Feed historical trades into the builder
@@ -302,39 +302,48 @@ pub async fn start_binance_stream() {
                 if let Some(total_data) = builder.process_trade(
                     trade.price,
                     trade.quantity,
-                    !trade.is_buyer_maker,  // is_buy is opposite of is_buyer_maker
+                    !trade.is_buyer_maker, // is_buy is opposite of is_buyer_maker
                     trade.timestamp,
-                    TradeType::Spot
+                    TradeType::Spot,
                 ) {
                     // Push completed candles to the buffer
                     let mut buffer = DATA.lock().await;
                     buffer.push(total_data);
                 }
             }
-            
+
             println!("✅ Historical data loaded into buffer");
         }
     }
-    
+
     // Start both streams with automatic reconnection
     let spot = start_spot_trade_stream_with_reconnect();
-    let futures = start_futures_trade_stream_with_reconnect(); 
+    let futures = start_futures_trade_stream_with_reconnect();
     join!(spot, futures);
 }
 
 async fn start_spot_trade_stream_with_reconnect() {
     let mut reconnect_attempts = 0;
     let max_reconnect_delay = 60_000; // Max 60 seconds
-    
+
     loop {
-        println!("[SPOT] Starting trade stream (attempt #{})", reconnect_attempts + 1);
+        println!(
+            "[SPOT] Starting trade stream (attempt #{})",
+            reconnect_attempts + 1
+        );
         start_spot_trade_stream().await;
-        
+
         // Stream disconnected, implement exponential backoff
         reconnect_attempts += 1;
-        let delay = std::cmp::min(1000 * (2_u64.pow(reconnect_attempts.min(10))), max_reconnect_delay);
-        println!("[SPOT] ⚠️ Stream disconnected. Reconnecting in {}ms...", delay);
-        
+        let delay = std::cmp::min(
+            1000 * (2_u64.pow(reconnect_attempts.min(10))),
+            max_reconnect_delay,
+        );
+        println!(
+            "[SPOT] ⚠️ Stream disconnected. Reconnecting in {}ms...",
+            delay
+        );
+
         // Reset attempts after successful long connection (>5 minutes)
         if reconnect_attempts > 0 {
             tokio::select! {
@@ -347,16 +356,25 @@ async fn start_spot_trade_stream_with_reconnect() {
 async fn start_futures_trade_stream_with_reconnect() {
     let mut reconnect_attempts = 0;
     let max_reconnect_delay = 60_000; // Max 60 seconds
-    
+
     loop {
-        println!("[FUTURES] Starting trade stream (attempt #{})", reconnect_attempts + 1);
+        println!(
+            "[FUTURES] Starting trade stream (attempt #{})",
+            reconnect_attempts + 1
+        );
         start_futures_trade_and_oi_stream().await;
-        
+
         // Stream disconnected, implement exponential backoff
         reconnect_attempts += 1;
-        let delay = std::cmp::min(1000 * (2_u64.pow(reconnect_attempts.min(10))), max_reconnect_delay);
-        println!("[FUTURES] ⚠️ Stream disconnected. Reconnecting in {}ms...", delay);
-        
+        let delay = std::cmp::min(
+            1000 * (2_u64.pow(reconnect_attempts.min(10))),
+            max_reconnect_delay,
+        );
+        println!(
+            "[FUTURES] ⚠️ Stream disconnected. Reconnecting in {}ms...",
+            delay
+        );
+
         // Reset attempts after successful long connection (>5 minutes)
         if reconnect_attempts > 0 {
             tokio::select! {
@@ -443,12 +461,12 @@ async fn start_spot_trade_stream() {
                             // Update the spot close.
                             total_data.candle.spot_close = trade.price;
                             let recalculated = buffer.push(total_data.clone());
-                            
+
                             // If relative values were recalculated, send update to frontend
                             if recalculated {
                                 send_relative_ranges(&buffer).await;
                             }
-                            
+
                             // Log using current_time field
                             println!(
                                 "[SPOT] Pushed new TotalData for current_time={} with spot_close={}",
@@ -536,28 +554,31 @@ async fn start_futures_trade_and_oi_stream() {
                             let builder = BUILDER.lock().await;
                             builder.get_latest_open_interest()
                         };
-                        
+
                         // Only update if value has changed
                         if (oi - prev_oi).abs() > 0.001 {
                             {
                                 let mut builder = BUILDER.lock().await;
                                 builder.update_open_interest(oi);
                             }
-                            
+
                             // Update the buffer with new OI value
                             let current_time = {
                                 let mut buffer = DATA.lock().await;
-                                
+
                                 // Calculate the current candle's open time (not the last item's time)
                                 let now = current_unix_time();
                                 let current_candle_start = (now / 60) * 60;
-                                
+
                                 // Update all items in current candle period
-                                let current_interval = if let Some(last_item_time) = buffer.data.iter().rev()
+                                let current_interval = if let Some(last_item_time) = buffer
+                                    .data
+                                    .iter()
+                                    .rev()
                                     .filter_map(|opt| opt.as_ref())
                                     .next()
-                                    .map(|item| item.candle_open_time) {
-                                    
+                                    .map(|item| item.candle_open_time)
+                                {
                                     // If the last item is from the current candle, update it
                                     // Otherwise, we'll broadcast the OI for the current (new) candle
                                     if last_item_time == current_candle_start {
@@ -576,34 +597,34 @@ async fn start_futures_trade_and_oi_stream() {
                                 } else {
                                     current_candle_start
                                 };
-                                
+
                                 // Get relative OI value after update
-                                let relative_oi = buffer.data.iter().rev()
+                                let relative_oi = buffer
+                                    .data
+                                    .iter()
+                                    .rev()
                                     .filter_map(|opt| opt.as_ref())
                                     .next()
                                     .map(|item| item.imbalance.relative_open_interest)
                                     .unwrap_or(50.0);
-                                    
+
                                 // Send relative updates if needed
                                 send_relative_ranges(&buffer).await;
-                                
+
                                 (current_interval, relative_oi)
                             };
-                            
+
                             // Broadcast OI update with candle's open time for proper grouping
                             broadcast_oi_update(current_time.0, oi).await;
-                            
+
                             // Log the update
                             let change_pct = if prev_oi != 0.0 {
                                 (oi - prev_oi) / prev_oi * 100.0
                             } else {
                                 0.0
                             };
-                            
-                            println!(
-                                "[OI API] {} → {} BTC ({:+.3}%)",
-                                prev_oi, oi, change_pct
-                            );
+
+                            println!("[OI API] {} → {} BTC ({:+.3}%)", prev_oi, oi, change_pct);
                         }
                     }
                     Err(e) => {
@@ -633,7 +654,7 @@ async fn start_futures_trade_and_oi_stream() {
                                     // Update builder state with the new trade.
                                     let mut builder = BUILDER.lock().await;
                                     let mut buffer = DATA.lock().await;
-                                    
+
                                     if let Some(mut total_data) = builder.process_trade(
                                         trade.price,
                                         trade.quantity,
@@ -648,15 +669,15 @@ async fn start_futures_trade_and_oi_stream() {
                                         };
                                         total_data.candle.spot_close = spot_price;
                                         let recalculated = buffer.push(total_data.clone());
-                                        
+
                                         // Immediately broadcast all updates for completed candle
                                         broadcast_all_updates(&total_data).await;
-                                        
+
                                         // If relative values were recalculated, send update to frontend
                                         if recalculated {
                                             send_relative_ranges(&buffer).await;
                                         }
-                                        
+
                                         println!(
                                             "[PERP TRADE] Pushed new TotalData for current_time={} with {} trades",
                                             total_data.current_time, total_data.tape.number_of_trades
@@ -665,16 +686,19 @@ async fn start_futures_trade_and_oi_stream() {
                                         // Trade updated current candle - broadcast with rate limiting
                                         let now = current_unix_time();
                                         let mut last_broadcast = LAST_BROADCAST_TIME.lock().await;
-                                        
+
                                         // Only broadcast if enough time has passed
                                         if now - *last_broadcast >= MIN_BROADCAST_INTERVAL_MS {
                                             *last_broadcast = now;
-                                            
+
                                             // Get the current in-progress candle from builder, not buffer!
-                                            if let Some(mut current_data) = builder.get_current_candle_data() {
+                                            if let Some(mut current_data) =
+                                                builder.get_current_candle_data()
+                                            {
                                                 // Calculate relative values using buffer's min/max
-                                                current_data = buffer.calculate_relative_values(current_data);
-                                                
+                                                current_data =
+                                                    buffer.calculate_relative_values(current_data);
+
                                                 // Send all updates for in-progress candle
                                                 broadcast_all_updates(&current_data).await;
                                             }
@@ -689,7 +713,6 @@ async fn start_futures_trade_and_oi_stream() {
                         }
 
                         // Removed @openInterest handler - now using REST API polling
-
                         _ => {
                             println!("[PERP] Unknown stream type: {}", stream_type);
                         }

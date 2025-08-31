@@ -255,9 +255,9 @@
 								close: historicalData.candle.close,
 								volume: historicalData.candle.volume,
 								tapeSpeed: calculateRelativeTapeSpeed(openMs, historicalData.tape.number_of_trades),
-								openInterest: calculateRelativeOI(openMs, historicalData.imbalance.open_interest),
-								perpImbalance: calculateRelativeImbalance(historicalData.imbalance.perp_imbalance),
-								premium: calculateRelativePremium(openMs, historicalData.premium.premium),
+								openInterest: historicalData.imbalance.open_interest || 0,  // Default to 0 if missing
+								perpImbalance: historicalData.imbalance.perp_imbalance || 0,  // Default to 0 if missing
+								premium: historicalData.premium.premium || 1,  // Default to 1 if missing
 								// Bands data
 								vwap: historicalData.bands?.vwap,
 								upperBand: historicalData.bands?.outer_upper,
@@ -305,7 +305,7 @@
 									});
 									rawIndicatorData.premium.set(openMs, historicalData.premium.premium);
 									
-									// Add to chart with calculated relative values
+									// Add to chart with raw values (indicators will handle their own scaling)
 									chartInstance.addData({
 										time: openMs,
 										open: historicalData.candle.open,
@@ -314,9 +314,9 @@
 										close: historicalData.candle.close,
 										volume: historicalData.candle.volume,
 										tapeSpeed: calculateRelativeTapeSpeed(openMs, historicalData.tape.number_of_trades),
-										openInterest: calculateRelativeOI(openMs, historicalData.imbalance.open_interest),
-										perpImbalance: calculateRelativeImbalance(historicalData.imbalance.perp_imbalance),
-										premium: calculateRelativePremium(openMs, historicalData.premium.premium),
+										openInterest: historicalData.imbalance.open_interest,  // Raw OI value
+										perpImbalance: historicalData.imbalance.perp_imbalance,  // Raw imbalance value
+										premium: historicalData.premium.premium,  // Raw premium value
 										// Bands data
 										vwap: historicalData.bands?.vwap,
 										upperBand: historicalData.bands?.outer_upper,
@@ -622,8 +622,13 @@
 				// Initialize with disabled states for better performance
 				overlayInstance.setEnabled(crosshairEnabled); // false by default
 				
-				// Initial render
+				// Initial render - render immediately to show empty chart structure
 				chartInstance.render();
+				
+				// Force another render after a tiny delay to ensure all components are ready
+				setTimeout(() => {
+					chartInstance.render();
+				}, 50);
 				
 				// Force resize after DOM settles
 				setTimeout(() => {

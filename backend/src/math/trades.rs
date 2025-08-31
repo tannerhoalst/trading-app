@@ -1,5 +1,6 @@
 use crate::math::types::{
-    Candle, DeviationBand, PerpImbalance, PremiumIndex, TapeSpeed, TotalData,
+    BookBalance, Candle, DeviationBand, LiquidationDelta, PerpImbalance, PremiumIndex,
+    SpotPressure, TapeSpeed, TotalData,
 };
 use std::time::Duration;
 
@@ -17,17 +18,17 @@ pub struct CandlestickBuilder {
     current_candle: Option<Candle>,
     current_interval_time: Option<u64>,
     previous_candles: Vec<Candle>,
-    current_trade_count: u64,  // IMPORTANT: Only counts PERP trades, not spot trades (tape speed indicator)
+    current_trade_count: u64, // IMPORTANT: Only counts PERP trades, not spot trades (tape speed indicator)
     current_perp_volume_delta: f64,
     current_spot_volume_delta: f64,
     cumulative_perp_volume_delta: f64,
     cumulative_spot_volume_delta: f64,
     latest_spot_price: f64,
-    latest_open_interest: f64,  // Current open interest value
+    latest_open_interest: f64,           // Current open interest value
     open_interest_at_candle_start: f64,  // OI at start of current candle
-    last_open_interest_update_time: u64,  // Timestamp of last OI update
+    last_open_interest_update_time: u64, // Timestamp of last OI update
     interval: Duration,
-    last_computed_bands: DeviationBand,  // Cache the last computed bands
+    last_computed_bands: DeviationBand, // Cache the last computed bands
 }
 
 #[derive(Debug)]
@@ -40,10 +41,12 @@ impl CandlestickBuilder {
     pub fn get_latest_open_interest(&self) -> f64 {
         self.latest_open_interest
     }
-    
+
     /// Get the current in-progress candle as TotalData (for real-time updates)
     pub fn get_current_candle_data(&self) -> Option<TotalData> {
-        if let (Some(candle), Some(interval_time)) = (&self.current_candle, self.current_interval_time) {
+        if let (Some(candle), Some(interval_time)) =
+            (&self.current_candle, self.current_interval_time)
+        {
             Some(TotalData {
                 candle_open_time: interval_time,
                 current_time: current_unix_time(),
@@ -54,7 +57,8 @@ impl CandlestickBuilder {
                     relative_tape_speed: 0.0, // Will be calculated by buffer
                 },
                 imbalance: PerpImbalance {
-                    perp_imbalance: self.cumulative_perp_volume_delta - self.cumulative_spot_volume_delta,
+                    perp_imbalance: self.cumulative_perp_volume_delta
+                        - self.cumulative_spot_volume_delta,
                     relative_perp_imbalance: 0.0, // Will be calculated by buffer
                     open_interest: self.latest_open_interest,
                     relative_open_interest: 0.0, // Will be calculated by buffer
@@ -69,6 +73,9 @@ impl CandlestickBuilder {
                     },
                     relative_premium: 0.0, // Will be calculated by buffer
                 },
+                spot_pressure: SpotPressure::default(),
+                book_balance: BookBalance::default(),
+                liquidations: LiquidationDelta::default(),
                 cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                 cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
             })
@@ -76,24 +83,24 @@ impl CandlestickBuilder {
             None
         }
     }
-    
+
     pub fn update_open_interest(&mut self, open_interest: f64) {
         let now = current_unix_time();
-        
+
         // Log significant changes (> 0.01% change)
         let change_pct = if self.latest_open_interest != 0.0 {
             ((open_interest - self.latest_open_interest) / self.latest_open_interest * 100.0).abs()
         } else {
             100.0
         };
-        
+
         if change_pct > 0.01 {
             println!(
                 "[OI UPDATE] {} -> {} BTC ({:.3}% change) at {}",
                 self.latest_open_interest, open_interest, change_pct, now
             );
         }
-        
+
         // Update tracking
         self.latest_open_interest = open_interest;
         self.last_open_interest_update_time = now;
@@ -190,7 +197,7 @@ impl CandlestickBuilder {
                 let now = current_unix_time();
 
                 // Compute deviation bands including the just-finalized candle (only on candle completion)
-                self.last_computed_bands = 
+                self.last_computed_bands =
                     super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
                 let bands = self.last_computed_bands.clone();
                 let tape = TapeSpeed {
@@ -219,12 +226,12 @@ impl CandlestickBuilder {
                 // Start new candle
                 self.current_interval_time = Some(interval_start);
                 self.current_trade_count = 0; // New candle starts with 0 trades
-                
+
                 // Count the current trade if it's a Perp trade
                 if let TradeType::Perp = trade_type {
                     self.current_trade_count += 1;
                 }
-                
+
                 self.current_perp_volume_delta = if let TradeType::Perp = trade_type {
                     if is_buy {
                         price * quantity
@@ -267,6 +274,9 @@ impl CandlestickBuilder {
                     tape,
                     imbalance,
                     premium,
+                    spot_pressure: SpotPressure::default(),
+                    book_balance: BookBalance::default(),
+                    liquidations: LiquidationDelta::default(),
                     cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
                 })
@@ -276,14 +286,14 @@ impl CandlestickBuilder {
                 self.current_interval_time = Some(interval_start);
                 // Capture open interest at the start of the first candle
                 self.open_interest_at_candle_start = self.latest_open_interest;
-                
+
                 self.current_trade_count = 0; // New candle starts with 0 trades
-                
+
                 // Count the current trade if it's a Perp trade
                 if let TradeType::Perp = trade_type {
                     self.current_trade_count += 1;
                 }
-                
+
                 let perp_delta = if let TradeType::Perp = trade_type {
                     if is_buy {
                         price * quantity
@@ -325,5 +335,4 @@ impl CandlestickBuilder {
             }
         }
     }
-
 }

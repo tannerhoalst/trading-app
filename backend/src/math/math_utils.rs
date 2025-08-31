@@ -42,10 +42,7 @@ where
             };
             2 * size
         ];
-        Self {
-            size,
-            tree,
-        }
+        Self { size, tree }
     }
 
     pub fn update(&mut self, pos: usize, value: T) {

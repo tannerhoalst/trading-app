@@ -1,0 +1,360 @@
+#![allow(dead_code)]
+
+use futures_util::{SinkExt, StreamExt};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::sync::RwLock;
+use tokio::time::{sleep, timeout, Instant};
+use tokio_tungstenite::{
+    connect_async, tungstenite::protocol::Message, MaybeTlsStream, WebSocketStream,
+};
+use tracing::{debug, error, info, warn};
+
+use super::historical::HistoricalDataFetcher;
+use crate::storage::StoredTrade;
+
+/// Tracks the state of a WebSocket connection
+#[derive(Debug, Clone)]
+pub struct ConnectionState {
+    /// Last successfully received trade timestamp
+    pub last_trade_timestamp: u64,
+    /// Connection start time
+    pub connected_at: Instant,
+    /// Number of reconnection attempts
+    pub reconnect_attempts: u32,
+    /// Total trades processed in this session
+    pub trades_processed: u64,
+    /// Whether we're currently filling a gap
+    pub filling_gap: bool,
+}
+
+impl ConnectionState {
+    pub fn new() -> Self {
+        Self {
+            last_trade_timestamp: 0,
+            connected_at: Instant::now(),
+            reconnect_attempts: 0,
+            trades_processed: 0,
+            filling_gap: false,
+        }
+    }
+
+    /// Resets the state for a new connection
+    pub fn reset_for_reconnect(&mut self) {
+        self.connected_at = Instant::now();
+        self.trades_processed = 0;
+        self.filling_gap = false;
+    }
+
+    /// Updates the last trade timestamp
+    pub fn update_last_trade(&mut self, timestamp: u64) {
+        if timestamp > self.last_trade_timestamp {
+            self.last_trade_timestamp = timestamp;
+        }
+        self.trades_processed += 1;
+    }
+
+    /// Calculates connection uptime in seconds
+    pub fn uptime_seconds(&self) -> u64 {
+        self.connected_at.elapsed().as_secs()
+    }
+}
+
+/// Configuration for reconnection behavior
+#[derive(Debug, Clone)]
+pub struct ReconnectionConfig {
+    /// Initial delay before first reconnection attempt (ms)
+    pub initial_delay_ms: u64,
+    /// Maximum delay between reconnection attempts (ms)
+    pub max_delay_ms: u64,
+    /// Factor by which to multiply delay on each attempt
+    pub backoff_factor: f64,
+    /// Reset attempt counter after this many seconds of stable connection
+    pub reset_after_seconds: u64,
+    /// Maximum time to wait for a connection to establish (seconds)
+    pub connection_timeout_seconds: u64,
+    /// Interval for sending ping messages (seconds)
+    pub ping_interval_seconds: u64,
+    /// Timeout for receiving pong response (seconds)
+    pub pong_timeout_seconds: u64,
+}
+
+impl Default for ReconnectionConfig {
+    fn default() -> Self {
+        Self {
+            initial_delay_ms: 1000,
+            max_delay_ms: 60000,
+            backoff_factor: 2.0,
+            reset_after_seconds: 300, // 5 minutes
+            connection_timeout_seconds: 30,
+            ping_interval_seconds: 30,
+            pong_timeout_seconds: 10,
+        }
+    }
+}
+
+/// Manages WebSocket connections with automatic reconnection and data continuity
+pub struct ConnectionManager {
+    /// WebSocket URL
+    url: String,
+    /// Connection state
+    state: Arc<RwLock<ConnectionState>>,
+    /// Reconnection configuration
+    config: ReconnectionConfig,
+    /// Historical data fetcher
+    historical_fetcher: Arc<HistoricalDataFetcher>,
+    /// Name for logging
+    name: String,
+}
+
+impl ConnectionManager {
+    /// Creates a new connection manager
+    pub fn new(url: impl Into<String>, name: impl Into<String>, symbol: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            state: Arc::new(RwLock::new(ConnectionState::new())),
+            config: ReconnectionConfig::default(),
+            historical_fetcher: Arc::new(HistoricalDataFetcher::new(symbol)),
+            name: name.into(),
+        }
+    }
+
+    /// Creates a new connection manager with custom configuration
+    pub fn with_config(
+        url: impl Into<String>,
+        name: impl Into<String>,
+        symbol: impl Into<String>,
+        config: ReconnectionConfig,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            state: Arc::new(RwLock::new(ConnectionState::new())),
+            config,
+            historical_fetcher: Arc::new(HistoricalDataFetcher::new(symbol)),
+            name: name.into(),
+        }
+    }
+
+    /// Establishes a WebSocket connection with timeout
+    pub async fn connect(
+        &self,
+    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        info!("[{}] Attempting to connect to {}", self.name, self.url);
+
+        let connect_future = connect_async(&self.url);
+        let (ws_stream, _) = timeout(
+            Duration::from_secs(self.config.connection_timeout_seconds),
+            connect_future,
+        )
+        .await
+        .map_err(|_| {
+            format!(
+                "Connection timeout after {} seconds",
+                self.config.connection_timeout_seconds
+            )
+        })?
+        .map_err(|e| format!("Connection failed: {}", e))?;
+
+        info!("[{}] Successfully connected", self.name);
+        Ok(ws_stream)
+    }
+
+    /// Calculates the reconnection delay based on attempt number
+    fn calculate_delay(&self, attempts: u32) -> u64 {
+        let delay = (self.config.initial_delay_ms as f64
+            * self.config.backoff_factor.powi(attempts as i32)) as u64;
+        delay.min(self.config.max_delay_ms)
+    }
+
+    /// Fills data gap using historical API
+    pub async fn fill_gap(
+        &self,
+        from_timestamp: u64,
+        to_timestamp: u64,
+    ) -> Result<Vec<StoredTrade>, Box<dyn std::error::Error + Send + Sync>> {
+        let gap_duration = to_timestamp - from_timestamp;
+
+        if gap_duration == 0 {
+            return Ok(Vec::new());
+        }
+
+        info!(
+            "[{}] Filling data gap: {} ms ({:.1} seconds)",
+            self.name,
+            gap_duration,
+            gap_duration as f64 / 1000.0
+        );
+
+        // Mark that we're filling a gap
+        {
+            let mut state = self.state.write().await;
+            state.filling_gap = true;
+        }
+
+        let result = if gap_duration < 300000 {
+            // Less than 5 minutes
+            // For small gaps, use recent trades endpoint
+            let trades = self.historical_fetcher.fetch_recent_trades().await?;
+            // Filter to only trades in our gap window
+            Ok(trades
+                .into_iter()
+                .filter(|t| t.timestamp > from_timestamp && t.timestamp <= to_timestamp)
+                .collect())
+        } else {
+            // For larger gaps, use historical range endpoint
+            self.historical_fetcher
+                .fetch_trades_range(from_timestamp, to_timestamp)
+                .await
+        };
+
+        // Clear gap filling flag
+        {
+            let mut state = self.state.write().await;
+            state.filling_gap = false;
+        }
+
+        match &result {
+            Ok(trades) => info!("[{}] Gap filled with {} trades", self.name, trades.len()),
+            Err(e) => error!("[{}] Failed to fill gap: {}", self.name, e),
+        }
+
+        result
+    }
+
+    /// Handles reconnection after disconnect
+    pub async fn handle_reconnection(
+        &self,
+    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let mut state = self.state.write().await;
+        state.reconnect_attempts += 1;
+
+        let delay = self.calculate_delay(state.reconnect_attempts);
+        let last_timestamp = state.last_trade_timestamp;
+
+        warn!(
+            "[{}] Reconnection attempt #{} in {} ms. Last trade: {}",
+            self.name, state.reconnect_attempts, delay, last_timestamp
+        );
+
+        // Wait before reconnecting
+        drop(state); // Release lock during sleep
+        sleep(Duration::from_millis(delay)).await;
+
+        // Attempt to reconnect
+        let ws_stream = self.connect().await?;
+
+        // Check for data gap
+        let current_time = current_unix_time();
+        let gap = if last_timestamp > 0 {
+            current_time.saturating_sub(last_timestamp)
+        } else {
+            0
+        };
+
+        if gap > 5000 {
+            // More than 5 seconds gap
+            info!(
+                "[{}] Detected data gap of {} ms, fetching historical data",
+                self.name, gap
+            );
+
+            // Fill the gap
+            match self.fill_gap(last_timestamp, current_time).await {
+                Ok(trades) => {
+                    info!(
+                        "[{}] Successfully filled gap with {} trades",
+                        self.name,
+                        trades.len()
+                    );
+                    // The caller should process these trades
+                    // Store them for processing after reconnection
+                    // This would be handled by the stream processor
+                }
+                Err(e) => {
+                    error!("[{}] Failed to fill data gap: {}", self.name, e);
+                    // Continue anyway, we'll have a gap but at least we're connected
+                }
+            }
+        }
+
+        // Reset state for new connection
+        let mut state = self.state.write().await;
+        state.reset_for_reconnect();
+
+        // Reset attempt counter if we've been stable for long enough
+        if state.uptime_seconds() > self.config.reset_after_seconds {
+            state.reconnect_attempts = 0;
+            info!(
+                "[{}] Stable connection achieved, reset reconnect counter",
+                self.name
+            );
+        }
+
+        Ok(ws_stream)
+    }
+
+    /// Gets the current connection state
+    pub async fn get_state(&self) -> ConnectionState {
+        self.state.read().await.clone()
+    }
+
+    /// Updates the last trade timestamp
+    pub async fn update_last_trade(&self, timestamp: u64) {
+        let mut state = self.state.write().await;
+        state.update_last_trade(timestamp);
+    }
+
+    /// Monitors connection health and initiates reconnection if needed
+    pub async fn monitor_health(
+        &self,
+        ws_stream: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+    ) -> bool {
+        // Send ping to check connection
+        let ping_data = vec![0u8; 8]; // Simple ping payload
+        if let Err(e) = ws_stream.send(Message::Ping(ping_data.into())).await {
+            error!("[{}] Failed to send ping: {}", self.name, e);
+            return false;
+        }
+
+        // Wait for pong with timeout
+        let pong_future = async {
+            while let Some(msg) = ws_stream.next().await {
+                match msg {
+                    Ok(Message::Pong(_)) => return true,
+                    Ok(Message::Close(_)) => return false,
+                    Err(_) => return false,
+                    _ => continue,
+                }
+            }
+            false
+        };
+
+        match timeout(
+            Duration::from_secs(self.config.pong_timeout_seconds),
+            pong_future,
+        )
+        .await
+        {
+            Ok(true) => {
+                debug!("[{}] Connection healthy (received pong)", self.name);
+                true
+            }
+            _ => {
+                warn!("[{}] Connection unhealthy (no pong received)", self.name);
+                false
+            }
+        }
+    }
+}
+
+/// Helper function to get current Unix timestamp in milliseconds
+fn current_unix_time() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}

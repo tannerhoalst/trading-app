@@ -25,7 +25,7 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
    * Calculate relative value from raw tape speed
    */
   calculateRelativeValue(rawValue, min, max) {
-    if (rawValue === null || rawValue === undefined || isNaN(rawValue)) return 50;
+    if (rawValue === null || rawValue === undefined || isNaN(rawValue)) return null;
     if (min === null || min === undefined || isNaN(min)) return 50;
     if (max === null || max === undefined || isNaN(max)) return 50;
     if (max <= min) return 50;
@@ -59,12 +59,16 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
       }
     }
     
+    // Handle case where no valid data found
+    if (min === Infinity || max === -Infinity) {
+      min = 0;
+      max = 100;
+    }
+    
     // Second pass: create visible bars with relative values
     for (let i = 0; i < data.length; i++) {
       const bar = data[i];
       const rawValue = bar[this.field];
-      
-      if (rawValue === null || rawValue === undefined) continue;
       
       const actualIndex = startIndex + i;
       const xPos = this.timeScale.indexToX(actualIndex);
@@ -73,13 +77,16 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
         // Calculate relative value (0-100 scale)
         const relativeValue = this.calculateRelativeValue(rawValue, min, max);
         
-        result.push({
-          index: actualIndex,
-          time: bar.time,
-          value: relativeValue,
-          rawValue: rawValue,
-          x: xPos
-        });
+        // Only add to result if we have a valid value or position
+        if (relativeValue !== null) {
+          result.push({
+            index: actualIndex,
+            time: bar.time,
+            value: relativeValue,
+            rawValue: rawValue,
+            x: xPos
+          });
+        }
       }
     }
     

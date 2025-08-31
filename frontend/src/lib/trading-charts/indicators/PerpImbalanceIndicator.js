@@ -23,16 +23,21 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
    * Custom render for imbalance background and OI line
    */
   render(ctx, x, y, width, height) {
+    // Always clear the background first
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x, y, width, height);
+    
     if (!this.dataSeries || !this.timeScale || this.dataSeries.length === 0) {
+      // Draw empty panel with axis
+      if (this.showYAxis) {
+        const chartWidth = width - this.yAxisWidth;
+        this.renderEmptyYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height);
+      }
       return;
     }
     
     // Save context
     ctx.save();
-    
-    // Clear background
-    ctx.fillStyle = '#000';
-    ctx.fillRect(x, y, width, height);
     
     // Set up clipping
     const chartWidth = width - (this.showYAxis ? this.yAxisWidth : 0);
@@ -65,41 +70,52 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
       }
     }
     
-    // Handle case where no data
-    if (imbMin === Infinity) imbMin = -50;
-    if (imbMax === -Infinity) imbMax = 50;
-    if (oiMin === Infinity) oiMin = 0;
-    if (oiMax === -Infinity) oiMax = 100;
+    // Handle case where no data - use reasonable defaults
+    if (imbMin === Infinity || imbMax === -Infinity) {
+      imbMin = -1000000;
+      imbMax = 1000000;
+    }
+    if (oiMin === Infinity || oiMax === -Infinity) {
+      oiMin = 89000;
+      oiMax = 90000;
+    }
     
     // Calculate max absolute imbalance for symmetric scaling
     const maxAbsImb = Math.max(Math.abs(imbMin), Math.abs(imbMax));
     
-    // Render imbalance as background colors for visible bars
+    // Render imbalance as background colors for ALL visible bars
+    // First, render a default background for bars without data
     for (let i = 0; i < data.length; i++) {
       const bar = data[i];
-      if (bar.perpImbalance === null || bar.perpImbalance === undefined) continue;
-      
       const actualIndex = startIndex + i;
       const xPos = this.timeScale.indexToX(actualIndex);
       if (xPos === null || xPos === undefined) continue;
       
-      // Use actual imbalance value directly
-      const imbalanceValue = bar.perpImbalance;
-      
-      // Normalize imbalance to -1 to 1 range
-      const maxAbsValue = Math.max(Math.abs(imbMin), Math.abs(imbMax));
-      const normalizedImbalance = maxAbsValue === 0 ? 0 : imbalanceValue / maxAbsValue;
-      
-      // Square the normalized value for opacity (keeping sign for color)
-      const opacity = normalizedImbalance * normalizedImbalance;
-      
-      // Color based on sign, opacity based on squared value
-      const color = imbalanceValue >= 0 ? 
-        `rgba(0, 188, 212, ${opacity})` :  // Cyan for positive (long heavy)
-        `rgba(255, 82, 82, ${opacity})`;    // Red for negative (short heavy)
-      
-      ctx.fillStyle = color;
-      ctx.fillRect(xPos - barWidth/2, y, barWidth, height);
+      // Check if this bar has imbalance data
+      if (bar.perpImbalance === null || bar.perpImbalance === undefined || isNaN(bar.perpImbalance)) {
+        // Render neutral background for bars without data
+        ctx.fillStyle = 'rgba(128, 128, 128, 0.05)';
+        ctx.fillRect(xPos - barWidth/2, y, barWidth, height);
+      } else {
+        // Use actual imbalance value
+        const imbalanceValue = bar.perpImbalance;
+        
+        // Normalize imbalance to -1 to 1 range
+        const maxAbsValue = Math.max(Math.abs(imbMin), Math.abs(imbMax));
+        const normalizedImbalance = maxAbsValue === 0 ? 0 : imbalanceValue / maxAbsValue;
+        
+        // Calculate opacity - use absolute value and square for better visibility
+        const absNormalized = Math.abs(normalizedImbalance);
+        const opacity = Math.min(0.8, absNormalized * absNormalized * 0.8 + 0.1); // Min 0.1, max 0.8
+        
+        // Color based on sign, opacity based on squared value
+        const color = imbalanceValue >= 0 ? 
+          `rgba(0, 188, 212, ${opacity})` :  // Cyan for positive (long heavy)
+          `rgba(255, 82, 82, ${opacity})`;    // Red for negative (short heavy)
+        
+        ctx.fillStyle = color;
+        ctx.fillRect(xPos - barWidth/2, y, barWidth, height);
+      }
     }
     
     // Render OI line for visible data
@@ -108,9 +124,10 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     ctx.beginPath();
     
     let firstPoint = true;
+    let lastValidY = null;
     for (let i = 0; i < data.length; i++) {
       const bar = data[i];
-      if (bar.openInterest === null || bar.openInterest === undefined) continue;
+      if (bar.openInterest === null || bar.openInterest === undefined || isNaN(bar.openInterest)) continue;
       
       const actualIndex = startIndex + i;
       const xPos = this.timeScale.indexToX(actualIndex);
@@ -226,6 +243,37 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
         Math.round(currentBar.openInterest).toString();
       
       ctx.fillText(currentText, x + width - 5, currentY);
+    }
+  }
+  
+  /**
+   * Render empty Y-axis when no data
+   */
+  renderEmptyYAxis(ctx, x, y, width, height) {
+    // Background
+    ctx.fillStyle = '#0E1013';
+    ctx.fillRect(x, y, width, height);
+    
+    // Labels
+    ctx.fillStyle = '#666';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    
+    // Show default scale
+    const steps = 5;
+    const defaultMin = 89000;
+    const defaultMax = 90000;
+    
+    for (let i = 0; i <= steps; i++) {
+      const oiValue = defaultMin + (defaultMax - defaultMin) * (i / steps);
+      const yPos = y + height * (1 - i / steps);
+      
+      const text = oiValue >= 1000000 ? 
+        (oiValue / 1000000).toFixed(1) + 'M' :
+        (oiValue / 1000).toFixed(0) + 'K';
+      
+      ctx.fillText(text, x + width - 5, yPos);
     }
   }
 }

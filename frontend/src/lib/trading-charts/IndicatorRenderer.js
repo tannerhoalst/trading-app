@@ -43,16 +43,21 @@ export class IndicatorRenderer {
    * Render the indicator
    */
   render(ctx, x, y, width, height) {
+    // Always clear background first
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x, y, width, height);
+    
     if (!this.dataSeries || !this.timeScale || this.dataSeries.length === 0) {
+      // Still render empty Y-axis if enabled
+      if (this.showYAxis) {
+        const chartWidth = width - this.yAxisWidth;
+        this.renderEmptyYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height);
+      }
       return;
     }
     
     // Save context
     ctx.save();
-    
-    // Clear background
-    ctx.fillStyle = '#000';
-    ctx.fillRect(x, y, width, height);
     
     // Set up clipping
     const chartWidth = width - (this.showYAxis ? this.yAxisWidth : 0);
@@ -328,6 +333,29 @@ export class IndicatorRenderer {
       
       const currentText = lastBar.value.toFixed(2);
       ctx.fillText(currentText, x + width - 5, currentY);
+    }
+  }
+  
+  /**
+   * Render empty Y-axis when no data
+   */
+  renderEmptyYAxis(ctx, x, y, width, height) {
+    // Background
+    ctx.fillStyle = '#0E1013';
+    ctx.fillRect(x, y, width, height);
+    
+    // Labels
+    ctx.fillStyle = '#666';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    
+    // Show default scale
+    const steps = 5;
+    for (let i = 0; i <= steps; i++) {
+      const value = this.minValue + (this.maxValue - this.minValue) * (i / steps);
+      const yPos = y + height * (1 - i / steps);
+      ctx.fillText(value.toFixed(0), x + width - 5, yPos);
     }
   }
 }

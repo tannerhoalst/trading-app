@@ -24,16 +24,21 @@ export class PremiumIndicator extends IndicatorRenderer {
    * Custom render for premium histogram
    */
   render(ctx, x, y, width, height) {
+    // Always clear background first
+    ctx.fillStyle = '#000';
+    ctx.fillRect(x, y, width, height);
+    
     if (!this.dataSeries || !this.timeScale || this.dataSeries.length === 0) {
+      // Draw empty panel with axis
+      if (this.showYAxis) {
+        const chartWidth = width - this.yAxisWidth;
+        this.renderEmptyYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height);
+      }
       return;
     }
     
     // Save context
     ctx.save();
-    
-    // Clear background
-    ctx.fillStyle = '#000';
-    ctx.fillRect(x, y, width, height);
     
     // Set up clipping
     const chartWidth = width - (this.showYAxis ? this.yAxisWidth : 0);
@@ -202,5 +207,41 @@ export class PremiumIndicator extends IndicatorRenderer {
       const text = lastBar.premium.toFixed(6);
       ctx.fillText(text, x + width - 5, currentY);
     }
+  }
+  
+  /**
+   * Render empty Y-axis when no data
+   */
+  renderEmptyYAxis(ctx, x, y, width, height) {
+    // Background
+    ctx.fillStyle = '#0E1013';
+    ctx.fillRect(x, y, width, height);
+    
+    // Labels
+    ctx.fillStyle = '#666';
+    ctx.font = '10px monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    
+    // Show default scale centered around 1.0
+    const steps = 5;
+    const minPremium = 0.998;
+    const maxPremium = 1.002;
+    
+    for (let i = 0; i <= steps; i++) {
+      const value = minPremium + (maxPremium - minPremium) * (i / steps);
+      const yPos = y + height * (1 - i / steps);
+      const text = value.toFixed(6);
+      ctx.fillText(text, x + width - 5, yPos);
+    }
+    
+    // Draw 0% line
+    const zeroY = y + height / 2;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, zeroY);
+    ctx.lineTo(x + 10, zeroY);
+    ctx.stroke();
   }
 }

@@ -237,10 +237,8 @@ export class ChartRenderer {
     this.ctx.fillStyle = '#000';
     this.ctx.fillRect(0, 0, this.width, this.height);
     
-    // Skip if no data
-    if (!this.dataSeries || this.dataSeries.length === 0) {
-      return;
-    }
+    // Always render all panels even if no data (shows empty structure)
+    // This ensures backgrounds and axes are visible immediately
     
     let currentY = 0;
     
@@ -248,15 +246,15 @@ export class ChartRenderer {
     this.renderPricePanel(0, currentY);
     currentY += this.pricePanelHeight;
     
-    // 2. Render tape speed indicator
+    // 2. Render tape speed indicator (always render panel)
     this.renderIndicatorPanel('tapeSpeed', 0, currentY);
     currentY += this.indicatorPanelHeight;
     
-    // 3. Render perp imbalance indicator
+    // 3. Render perp imbalance indicator (always render panel)
     this.renderIndicatorPanel('perpImbalance', 0, currentY);
     currentY += this.indicatorPanelHeight;
     
-    // 4. Render premium indicator
+    // 4. Render premium indicator (always render panel)
     this.renderIndicatorPanel('premium', 0, currentY);
   }
   
@@ -276,7 +274,17 @@ export class ChartRenderer {
     // Get visible data
     const visibleBars = this.getVisibleBars();
     if (visibleBars.length === 0) {
+      // Still draw empty panel with axes
+      this.ctx.fillStyle = '#000';
+      this.ctx.fillRect(x, y, width, height);
+      
+      // Draw empty Y-axis
+      const axisX = width - this.rightMargin;
+      this.ctx.fillStyle = '#0E1013';
+      this.ctx.fillRect(axisX, y, this.rightMargin, height);
+      
       this.ctx.restore();
+      this.drawSeparator(x, y + height, width);
       return;
     }
     
