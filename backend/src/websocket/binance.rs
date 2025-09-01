@@ -9,6 +9,7 @@ use tracing::{debug, error, info, warn};
 
 // === Connection Management ===
 use super::connection_manager::{ConnectionManager, ReconnectionConfig, current_unix_time};
+use super::outbound::WebSocketMessage;
 
 // === MATH MODULES ===
 use crate::math::rolling_week::RollingWeeklyData;
@@ -240,6 +241,26 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
                     let mut buffer = DATA.lock().await;
                     check_buffer_overflow(buffer.len()).await?;
                     let _ = buffer.push(total_data);
+                } else {
+                    // Spot trade updated existing candle, broadcast premium update
+                    // Get current candle data which includes updated spot price
+                    if let Some(mut current_data) = builder.get_current_candle_data() {
+                        let buffer = DATA.lock().await;
+                        current_data = buffer.calculate_relative_values(current_data);
+                        
+                        // Only send premium update to avoid flooding
+                        let premium_msg = WebSocketMessage::PremiumUpdate {
+                            time: current_data.candle_open_time,
+                            value: current_data.premium.premium,
+                        };
+                        
+                        let live_tx = LIVE_TX.lock().await;
+                        if let Some(tx) = live_tx.as_ref() {
+                            if let Ok(json) = serde_json::to_string(&premium_msg) {
+                                let _ = tx.send(json);
+                            }
+                        }
+                    }
                 }
             }
             
@@ -295,6 +316,26 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
             
             let _ = buffer.push(total_data);
             processed += 1;
+        } else {
+            // Spot trade updated existing candle, broadcast premium update
+            // Get current candle data which includes updated spot price
+            if let Some(mut current_data) = builder.get_current_candle_data() {
+                let buffer = DATA.lock().await;
+                current_data = buffer.calculate_relative_values(current_data);
+                
+                // Only send premium update to avoid flooding
+                let premium_msg = WebSocketMessage::PremiumUpdate {
+                    time: current_data.candle_open_time,
+                    value: current_data.premium.premium,
+                };
+                
+                let live_tx = LIVE_TX.lock().await;
+                if let Some(tx) = live_tx.as_ref() {
+                    if let Ok(json) = serde_json::to_string(&premium_msg) {
+                        let _ = tx.send(json);
+                    }
+                }
+            }
         }
     }
     
@@ -745,6 +786,25 @@ async fn start_enhanced_spot_stream() {
                                                 "[SPOT] Pushed new TotalData for current_time={} with spot_close={}",
                                                 total_data.current_time, total_data.candle.spot_close
                                             );
+                                        } else {
+                                            // Spot trade updated existing candle, broadcast premium update
+                                            // Get current candle data which includes updated spot price
+                                            if let Some(mut current_data) = builder.get_current_candle_data() {
+                                                current_data = buffer.calculate_relative_values(current_data);
+                                                
+                                                // Only send premium update to avoid flooding
+                                                let premium_msg = WebSocketMessage::PremiumUpdate {
+                                                    time: current_data.candle_open_time,
+                                                    value: current_data.premium.premium,
+                                                };
+                                                
+                                                let live_tx = LIVE_TX.lock().await;
+                                                if let Some(tx) = live_tx.as_ref() {
+                                                    if let Ok(json) = serde_json::to_string(&premium_msg) {
+                                                        let _ = tx.send(json);
+                                                    }
+                                                }
+                                            }
                                         }
                                         
                                         // Record trade processing metrics  
