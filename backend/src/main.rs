@@ -436,7 +436,7 @@ async fn main() -> Result<()> {
 
             let app = Router::new()
                 .nest("/api", router::create_api_router_with_metrics(metrics_collector, api_breaker))
-                .nest("/", health::health_routes(health_manager));
+                .merge(health::health_routes(health_manager));
 
             let addr = format!("{}:{}", server_config.host, server_config.port);
             let listener = tokio::net::TcpListener::bind(&addr)
