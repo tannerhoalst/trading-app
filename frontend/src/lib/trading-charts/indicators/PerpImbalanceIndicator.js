@@ -119,6 +119,21 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
       }
     }
     
+    // Also include the current/latest bar to ensure it's always in range
+    const currentBar = this.dataSeries.getLastBar();
+    if (currentBar && currentBar.openInterest !== null && currentBar.openInterest !== undefined && currentBar.openInterest > 0) {
+      if (currentBar.openInterest < oiMin || oiMin === Infinity) oiMin = currentBar.openInterest;
+      if (currentBar.openInterest > oiMax || oiMax === -Infinity) oiMax = currentBar.openInterest;
+    }
+    
+    // Add some padding to the OI range (5% on each side) for better visibility
+    if (oiMin !== Infinity && oiMax !== -Infinity) {
+      const oiRange = oiMax - oiMin;
+      const padding = oiRange * 0.05 || oiMax * 0.01; // 5% padding or 1% of max if range is 0
+      oiMin = Math.max(0, oiMin - padding);
+      oiMax = oiMax + padding;
+    }
+    
     // Handle case where no data
     if (imbMin === Infinity || imbMax === -Infinity) {
       imbMin = -1000000;
@@ -240,7 +255,9 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     const currentBar = this.dataSeries.getLastBar();
     let currentY = null;
     if (currentBar && currentBar.openInterest !== null && currentBar.openInterest !== undefined && currentBar.openInterest > 0) {
-      const currentRelPos = (currentBar.openInterest - actualOiMin) / (actualOiMax - actualOiMin);
+      // Ensure current OI is within the range (it should be after our min/max calculation)
+      const clampedOI = Math.max(actualOiMin, Math.min(actualOiMax, currentBar.openInterest));
+      const currentRelPos = (clampedOI - actualOiMin) / (actualOiMax - actualOiMin);
       currentY = y + height * (1 - currentRelPos);
     }
     
@@ -288,8 +305,10 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     // Current OI value box - draw AFTER tick labels so it appears on top
     if (currentBar && currentBar.openInterest !== null && currentBar.openInterest !== undefined && currentBar.openInterest > 0) {
       // Calculate Y position based on actual OI range
+      // Clamp to ensure it's always visible even if slightly outside range
+      const clampedOI = Math.max(actualOiMin, Math.min(actualOiMax, currentBar.openInterest));
       const oiRange = actualOiMax - actualOiMin;
-      const relativePos = oiRange === 0 ? 0.5 : (currentBar.openInterest - actualOiMin) / oiRange;
+      const relativePos = oiRange === 0 ? 0.5 : (clampedOI - actualOiMin) / oiRange;
       const boxY = y + height * (1 - relativePos);
       
       // Determine box color based on current perp imbalance

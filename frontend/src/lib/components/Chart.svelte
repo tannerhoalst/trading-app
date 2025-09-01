@@ -550,6 +550,31 @@
 						// Batch update indicator value with actual imbalance
 						batchIndicatorUpdate(openMs, 'perpImbalance', rawImbalance);
 					}
+				} else if (payload.type === 'tape_speed') {
+					// Handle tape speed updates (sent with every perp trade)
+					// Backend sends time in seconds, convert to milliseconds
+					const openMs = payload.time * 1000;
+					const rawTapeSpeed = payload.value;
+					
+					// Store raw value for relative calculations
+					rawIndicatorData.tapeSpeed.set(openMs, rawTapeSpeed);
+					
+					if (chartInstance) {
+						// For live updates, accept tape speed for current candle
+						if (currentCandleTime && payload.time < currentCandleTime - 300) {
+							// Ignore tape speed updates that are more than 5 minutes old
+							console.log('[TapeSpeed] Ignoring old tape speed update:', payload.time, '< current:', currentCandleTime);
+							return;
+						}
+						
+						trimRawDataIfNeeded();
+						
+						// Calculate relative tape speed and update immediately
+						const relativeTapeSpeed = calculateRelativeTapeSpeed(openMs, rawTapeSpeed);
+						
+						// Update indicator value with relative tape speed
+						batchIndicatorUpdate(openMs, 'tapeSpeed', relativeTapeSpeed);
+					}
 				} else if (payload.type === 'bands') {
 					// Handle deviation bands updates
 					// Backend sends time in seconds, convert to milliseconds
@@ -568,6 +593,28 @@
 						batchIndicatorUpdate(openMs, 'lowerBand', payload.outer_lower);
 						batchIndicatorUpdate(openMs, 'innerUpperBand', payload.inner_upper);
 						batchIndicatorUpdate(openMs, 'innerLowerBand', payload.inner_lower);
+					}
+				} else if (payload.type === 'tape_speed') {
+					// Handle tape speed updates (sent with every perp trade)
+					// Backend sends time in seconds, convert to milliseconds
+					const openMs = payload.time * 1000;
+					const rawTapeSpeed = payload.value;
+					
+					// Store raw value for relative calculations
+					rawIndicatorData.tapeSpeed.set(openMs, rawTapeSpeed);
+					
+					if (chartInstance) {
+						// Accept tape speed updates for the current candle OR recent past candles
+						if (currentCandleTime && payload.time < currentCandleTime - 300) {
+							// Ignore tape speed updates that are more than 5 minutes old
+							console.log('[TapeSpeed] Ignoring old tape speed update:', payload.time, '< current:', currentCandleTime);
+							return;
+						}
+						
+						trimRawDataIfNeeded();
+						
+						// Batch update indicator value with relative tape speed
+						batchIndicatorUpdate(openMs, 'tapeSpeed', calculateRelativeTapeSpeed(openMs, rawTapeSpeed));
 					}
 				}
 			} catch (error) {

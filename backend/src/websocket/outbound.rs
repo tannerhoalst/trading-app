@@ -69,6 +69,13 @@ pub enum WebSocketMessage {
         value: f64, // Actual premium ratio
     },
 
+    /// Sent when tape speed changes (on every perp trade)
+    #[serde(rename = "tape_speed")]
+    TapeSpeedUpdate {
+        time: u64,
+        value: u64, // Raw trade count
+    },
+
     /// Sent when perp imbalance changes (raw values only)
     #[serde(rename = "imbalance")]
     ImbalanceUpdate {

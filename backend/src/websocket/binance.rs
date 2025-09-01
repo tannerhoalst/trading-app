@@ -430,6 +430,20 @@ async fn broadcast_oi_update(time: u64, value: f64) {
     }
 }
 
+/// Broadcasts a tape speed update
+async fn broadcast_tape_speed_update(time: u64, value: u64) {
+    use crate::websocket::outbound::WebSocketMessage;
+
+    let msg = WebSocketMessage::TapeSpeedUpdate { time, value };
+
+    if let Ok(json) = serde_json::to_string(&msg) {
+        let live_tx = LIVE_TX.lock().await;
+        if let Some(tx) = live_tx.as_ref() {
+            let _ = tx.send(json);
+        }
+    }
+}
+
 /// Broadcasts relative value ranges to all connected frontend clients
 async fn send_relative_ranges(buffer: &tokio::sync::MutexGuard<'_, RollingWeeklyData>) {
     use crate::websocket::outbound::{
@@ -1048,6 +1062,14 @@ async fn start_enhanced_futures_stream() {
                                                         total_data.imbalance.perp_imbalance,
                                                     );
                                                 } else {
+                                                    // Always send immediate tape speed update (not rate limited)
+                                                    if let Some(current_data) = builder.get_current_candle_data() {
+                                                        broadcast_tape_speed_update(
+                                                            current_data.candle_open_time,
+                                                            current_data.tape.number_of_trades
+                                                        ).await;
+                                                    }
+
                                                     // Broadcast in-progress candle with rate limiting
                                                     let now = current_unix_time();
                                                     let mut last_broadcast = LAST_BROADCAST_TIME.lock().await;
