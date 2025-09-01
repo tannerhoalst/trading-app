@@ -177,7 +177,7 @@ mod tests {
 
         // Add prices with known standard deviation
         for _ in 0..10 {
-            calculator.process_trade(100.0, 1.0, true, 99.5, 100.5);
+            let _ = calculator.process_trade(100.0, 1.0, true, 99.5, 100.5);
         }
 
         // With identical prices, volatility should be 0
