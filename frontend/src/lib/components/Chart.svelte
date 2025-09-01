@@ -242,8 +242,8 @@
 							rawIndicatorData.openInterest.set(openMs, historicalData.imbalance.open_interest);
 							rawIndicatorData.perpImbalance.set(openMs, {
 								raw_value: historicalData.imbalance.perp_imbalance,
-								perp_delta: historicalData.imbalance.perp_delta,
-								spot_delta: historicalData.imbalance.spot_delta
+								perp_delta: historicalData.imbalance.perp_volume_delta,
+								spot_delta: historicalData.imbalance.spot_volume_delta
 							});
 							rawIndicatorData.premium.set(openMs, historicalData.premium.premium);
 							
@@ -424,26 +424,23 @@
 					}
 				} else if (payload.type === 'oi') {
 					// Handle open interest updates
-					// Check if time is in seconds or milliseconds
-					const isMilliseconds = payload.time > 1000000000000; // Unix ms timestamps are > 1 trillion
-					const openMs = isMilliseconds ? payload.time : payload.time * 1000;
-					const openSeconds = isMilliseconds ? Math.floor(payload.time / 1000) : payload.time;
+					// Backend sends time in seconds, convert to milliseconds
+					const openMs = payload.time * 1000;
 					const rawOI = payload.value;
 					
 					// Store raw value for relative calculations
 					rawIndicatorData.openInterest.set(openMs, rawOI);
 					
 					if (chartInstance) {
-						if (currentCandleTime !== openSeconds) {
-							// OI update for a different candle - only process if it's not a future candle
-							if (currentCandleTime && openSeconds > currentCandleTime) {
-								// This is a future candle - ignore the OI update until we get the candle
-								console.log('[OI] Ignoring future OI update:', openSeconds, '> current:', currentCandleTime);
-								return;
-							}
+						// For live updates, OI often comes after the candle with the same timestamp
+						// So we should accept OI updates for the current candle OR recent past candles
+						if (currentCandleTime && payload.time < currentCandleTime - 300) {
+							// Ignore OI updates that are more than 5 minutes old
+							console.log('[OI] Ignoring old OI update:', payload.time, '< current:', currentCandleTime);
+							return;
 						}
 						
-						if (!currentCandleHasOI) {
+						if (!currentCandleHasOI || payload.time === currentCandleTime) {
 							currentCandleHasOI = true;
 						}
 						
@@ -454,6 +451,7 @@
 					}
 				} else if (payload.type === 'premium') {
 					// Handle premium updates
+					// Backend sends time in seconds, convert to milliseconds
 					const openMs = payload.time * 1000;
 					const rawPremium = payload.value;
 					
@@ -461,7 +459,15 @@
 					rawIndicatorData.premium.set(openMs, rawPremium);
 					
 					if (chartInstance) {
-						if (!currentCandleHasPremium) {
+						// For live updates, premium often comes after the candle with the same timestamp
+						// So we should accept premium updates for the current candle OR recent past candles
+						if (currentCandleTime && payload.time < currentCandleTime - 300) {
+							// Ignore premium updates that are more than 5 minutes old
+							console.log('[Premium] Ignoring old premium update:', payload.time, '< current:', currentCandleTime);
+							return;
+						}
+						
+						if (!currentCandleHasPremium || payload.time === currentCandleTime) {
 							currentCandleHasPremium = true;
 						}
 						
@@ -472,6 +478,7 @@
 					}
 				} else if (payload.type === 'imbalance') {
 					// Handle perp imbalance updates
+					// Backend sends time in seconds, convert to milliseconds
 					const openMs = payload.time * 1000;
 					const rawImbalance = payload.value;
 					
@@ -483,7 +490,15 @@
 					});
 					
 					if (chartInstance) {
-						if (!currentCandleHasImbalance) {
+						// For live updates, imbalance often comes after the candle with the same timestamp
+						// So we should accept imbalance updates for the current candle OR recent past candles
+						if (currentCandleTime && payload.time < currentCandleTime - 300) {
+							// Ignore imbalance updates that are more than 5 minutes old
+							console.log('[Imbalance] Ignoring old imbalance update:', payload.time, '< current:', currentCandleTime);
+							return;
+						}
+						
+						if (!currentCandleHasImbalance || payload.time === currentCandleTime) {
 							currentCandleHasImbalance = true;
 						}
 						
@@ -494,9 +509,16 @@
 					}
 				} else if (payload.type === 'bands') {
 					// Handle deviation bands updates
+					// Backend sends time in seconds, convert to milliseconds
 					const openMs = payload.time * 1000;
 					
 					if (chartInstance) {
+						// Validate time against current candle
+						if (currentCandleTime && payload.time > currentCandleTime) {
+							console.log('[Bands] Ignoring future update:', payload.time, '> current:', currentCandleTime);
+							return;
+						}
+						
 						// Update bands in unified data model
 						// Update bands values
 						chartInstance.updateIndicator(openMs, 'vwap', payload.vwap);

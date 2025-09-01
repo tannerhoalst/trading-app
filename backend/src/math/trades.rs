@@ -106,7 +106,7 @@ impl EnhancedCandlestickBuilder {
             current_spot_volume_delta: 0.0,
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
-            latest_spot_price: 0.0,
+            latest_spot_price: 100000.0,  // Initialize with a reasonable default BTC price
             latest_bid: 0.0,
             latest_ask: 0.0,
             latest_open_interest: 0.0,
@@ -213,7 +213,7 @@ impl EnhancedCandlestickBuilder {
                     premium: if self.latest_spot_price != 0.0 {
                         candle.close / self.latest_spot_price
                     } else {
-                        0.0
+                        1.0  // Default to 1.0 (no premium) if no spot price yet
                     },
                     relative_premium: 0.0,
                 },
@@ -366,7 +366,7 @@ impl EnhancedCandlestickBuilder {
                         premium: if self.latest_spot_price != 0.0 {
                             finalized_close / self.latest_spot_price
                         } else {
-                            0.0
+                            1.0  // Default to 1.0 (no premium) if no spot price yet
                         },
                         relative_premium: 0.0,
                     },

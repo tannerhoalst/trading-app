@@ -105,24 +105,10 @@ export class DataSeries {
   updateIndicator(time, indicatorName, value) {
     const index = this.timeIndex.get(time);
     if (index === undefined) {
-      // Create a placeholder bar if it doesn't exist
-      const newBar = {
-        time,
-        open: null,
-        high: null,
-        low: null,
-        close: null,
-        volume: 0,
-        [indicatorName]: value
-      };
-      
-      // Insert in correct chronological position
-      const insertIndex = this.findInsertIndex(time);
-      this.data.splice(insertIndex, 0, newBar);
-      this.rebuildTimeIndex();
-      
-      this.notifyUpdate('newIndicator', insertIndex);
-      return insertIndex;
+      // Don't create placeholder bars for indicator-only updates
+      // The candle must exist first before we can add indicators to it
+      console.warn(`[DataSeries] Cannot update ${indicatorName} - no candle exists at time ${time}`);
+      return -1;
     }
     
     // Update existing bar
