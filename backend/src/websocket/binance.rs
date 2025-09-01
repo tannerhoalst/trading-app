@@ -945,7 +945,8 @@ async fn start_enhanced_futures_stream() {
                             let current_time = {
                                 let mut buffer = DATA.lock().await;
                                 let now = current_unix_time();
-                                let current_candle_start = (now / 60) * 60;
+                                // Convert to seconds for candle alignment (60-second candles)
+                                let current_candle_start = (now / 1000 / 60) * 60;
 
                                 for item_opt in buffer.data.iter_mut().rev() {
                                     if let Some(item) = item_opt.as_mut() {
@@ -1064,10 +1065,18 @@ async fn start_enhanced_futures_stream() {
                                                 } else {
                                                     // Always send immediate tape speed update (not rate limited)
                                                     if let Some(current_data) = builder.get_current_candle_data() {
+                                                        info!(
+                                                            "[FUTURES] Sending tape speed update: time={}, count={}, candle_close={}",
+                                                            current_data.candle_open_time,
+                                                            current_data.tape.number_of_trades,
+                                                            current_data.candle.close
+                                                        );
                                                         broadcast_tape_speed_update(
                                                             current_data.candle_open_time,
                                                             current_data.tape.number_of_trades
                                                         ).await;
+                                                    } else {
+                                                        warn!("[FUTURES] No current candle data available for tape speed update");
                                                     }
 
                                                     // Broadcast in-progress candle with rate limiting

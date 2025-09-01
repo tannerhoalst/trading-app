@@ -467,6 +467,8 @@
 					}
 				} else if (payload.type === 'oi') {
 					// Handle open interest updates
+					console.log('[OI] Received update:', payload);
+					
 					// Backend sends time in seconds, convert to milliseconds
 					const openMs = payload.time * 1000;
 					const rawOI = payload.value;
@@ -488,6 +490,8 @@
 						}
 						
 						trimRawDataIfNeeded();
+						
+						console.log('[OI] Updating chart with OI:', rawOI, 'for time:', openMs);
 						
 						// Batch update indicator value with actual OI
 						batchIndicatorUpdate(openMs, 'openInterest', rawOI);
@@ -552,6 +556,8 @@
 					}
 				} else if (payload.type === 'tape_speed') {
 					// Handle tape speed updates (sent with every perp trade)
+					console.log('[TapeSpeed] Received update:', payload, 'Raw value:', payload.value);
+					
 					// Backend sends time in seconds, convert to milliseconds
 					const openMs = payload.time * 1000;
 					const rawTapeSpeed = payload.value;
@@ -571,6 +577,7 @@
 						
 						// Calculate relative tape speed and update immediately
 						const relativeTapeSpeed = calculateRelativeTapeSpeed(openMs, rawTapeSpeed);
+						console.log('[TapeSpeed] Updating chart with relative speed:', relativeTapeSpeed, 'for time:', openMs);
 						
 						// Update indicator value with relative tape speed
 						batchIndicatorUpdate(openMs, 'tapeSpeed', relativeTapeSpeed);
