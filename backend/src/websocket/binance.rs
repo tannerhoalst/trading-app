@@ -248,16 +248,18 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
                         let buffer = DATA.lock().await;
                         current_data = buffer.calculate_relative_values(current_data);
                         
-                        // Only send premium update to avoid flooding
-                        let premium_msg = WebSocketMessage::PremiumUpdate {
-                            time: current_data.candle_open_time,
-                            value: current_data.premium.premium,
-                        };
-                        
-                        let live_tx = LIVE_TX.lock().await;
-                        if let Some(tx) = live_tx.as_ref() {
-                            if let Ok(json) = serde_json::to_string(&premium_msg) {
-                                let _ = tx.send(json);
+                        // Only send premium update if we have valid premium data
+                        if current_data.premium.premium > 0.0 {
+                            let premium_msg = WebSocketMessage::PremiumUpdate {
+                                time: current_data.candle_open_time,
+                                value: current_data.premium.premium,
+                            };
+                            
+                            let live_tx = LIVE_TX.lock().await;
+                            if let Some(tx) = live_tx.as_ref() {
+                                if let Ok(json) = serde_json::to_string(&premium_msg) {
+                                    let _ = tx.send(json);
+                                }
                             }
                         }
                     }
@@ -323,16 +325,18 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
                 let buffer = DATA.lock().await;
                 current_data = buffer.calculate_relative_values(current_data);
                 
-                // Only send premium update to avoid flooding
-                let premium_msg = WebSocketMessage::PremiumUpdate {
-                    time: current_data.candle_open_time,
-                    value: current_data.premium.premium,
-                };
-                
-                let live_tx = LIVE_TX.lock().await;
-                if let Some(tx) = live_tx.as_ref() {
-                    if let Ok(json) = serde_json::to_string(&premium_msg) {
-                        let _ = tx.send(json);
+                // Only send premium update if we have valid premium data
+                if current_data.premium.premium > 0.0 {
+                    let premium_msg = WebSocketMessage::PremiumUpdate {
+                        time: current_data.candle_open_time,
+                        value: current_data.premium.premium,
+                    };
+                    
+                    let live_tx = LIVE_TX.lock().await;
+                    if let Some(tx) = live_tx.as_ref() {
+                        if let Ok(json) = serde_json::to_string(&premium_msg) {
+                            let _ = tx.send(json);
+                        }
                     }
                 }
             }
@@ -370,14 +374,16 @@ async fn broadcast_all_updates(total_data: &TotalData) {
             let _ = tx.send(json);
         }
 
-        // Send premium update
-        let premium_msg = WebSocketMessage::PremiumUpdate {
-            time: total_data.candle_open_time,
-            value: total_data.premium.premium,
-        };
+        // Send premium update only if we have valid premium data
+        if total_data.premium.premium > 0.0 {
+            let premium_msg = WebSocketMessage::PremiumUpdate {
+                time: total_data.candle_open_time,
+                value: total_data.premium.premium,
+            };
 
-        if let Ok(json) = serde_json::to_string(&premium_msg) {
-            let _ = tx.send(json);
+            if let Ok(json) = serde_json::to_string(&premium_msg) {
+                let _ = tx.send(json);
+            }
         }
 
         // Send imbalance update
@@ -792,16 +798,18 @@ async fn start_enhanced_spot_stream() {
                                             if let Some(mut current_data) = builder.get_current_candle_data() {
                                                 current_data = buffer.calculate_relative_values(current_data);
                                                 
-                                                // Only send premium update to avoid flooding
-                                                let premium_msg = WebSocketMessage::PremiumUpdate {
-                                                    time: current_data.candle_open_time,
-                                                    value: current_data.premium.premium,
-                                                };
-                                                
-                                                let live_tx = LIVE_TX.lock().await;
-                                                if let Some(tx) = live_tx.as_ref() {
-                                                    if let Ok(json) = serde_json::to_string(&premium_msg) {
-                                                        let _ = tx.send(json);
+                                                // Only send premium update if we have valid premium data
+                                                if current_data.premium.premium > 0.0 {
+                                                    let premium_msg = WebSocketMessage::PremiumUpdate {
+                                                        time: current_data.candle_open_time,
+                                                        value: current_data.premium.premium,
+                                                    };
+                                                    
+                                                    let live_tx = LIVE_TX.lock().await;
+                                                    if let Some(tx) = live_tx.as_ref() {
+                                                        if let Ok(json) = serde_json::to_string(&premium_msg) {
+                                                            let _ = tx.send(json);
+                                                        }
                                                     }
                                                 }
                                             }

@@ -88,7 +88,8 @@ export class PremiumIndicator extends IndicatorRenderer {
     // Render premium bars for visible data
     for (let i = 0; i < data.length; i++) {
       const bar = data[i];
-      if (bar.premium === null || bar.premium === undefined) continue;
+      // Skip bars with no premium data or invalid premium (0.0 from backend indicates no spot price)
+      if (bar.premium === null || bar.premium === undefined || bar.premium <= 0.0) continue;
       
       const actualIndex = startIndex + i;
       const xPos = this.timeScale.indexToX(actualIndex);
@@ -96,6 +97,10 @@ export class PremiumIndicator extends IndicatorRenderer {
       
       // Calculate deviation from 1.0
       const deviation = bar.premium - 1.0;
+      
+      // Skip bars with exactly zero deviation only if maxDeviation is very small
+      // (this handles the case where premium is exactly 1.0 but still valid data)
+      if (Math.abs(deviation) < 0.000001 && maxDeviation < 0.000001) continue;
       
       // Normalize to -1 to 1 range
       const normalized = maxDeviation === 0 ? 0 : deviation / maxDeviation;
@@ -106,8 +111,8 @@ export class PremiumIndicator extends IndicatorRenderer {
       // Determine color
       ctx.fillStyle = deviation >= 0 ? this.upColor : this.downColor;
       
-      // Draw bar
-      const barHeight = Math.abs(barY - midY);
+      // Draw bar - ensure minimum height for visibility
+      const barHeight = Math.max(1, Math.abs(barY - midY)); // Minimum 1 pixel height
       const drawY = Math.min(barY, midY);
       ctx.fillRect(xPos - barWidth * 0.4, drawY, barWidth * 0.8, barHeight);
     }
@@ -189,7 +194,7 @@ export class PremiumIndicator extends IndicatorRenderer {
     
     // Current premium value box
     const lastBar = this.dataSeries.getLastBar();
-    if (lastBar && lastBar.premium !== null) {
+    if (lastBar && lastBar.premium !== null && lastBar.premium > 0.0) {
       const deviation = lastBar.premium - 1.0;
       const maxDeviation = Math.max(Math.abs(minPremium - 1.0), Math.abs(maxPremium - 1.0));
       const normalized = maxDeviation === 0 ? 0 : deviation / maxDeviation;

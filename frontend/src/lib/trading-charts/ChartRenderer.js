@@ -36,6 +36,15 @@ export class ChartRenderer {
     }
     this.dpr = window.devicePixelRatio || 1;
     
+    // Double buffering for flicker-free updates
+    this.offscreenCanvas = document.createElement('canvas');
+    this.offscreenCtx = this.offscreenCanvas.getContext('2d');
+    
+    // Render optimization flags
+    this.renderPending = false;
+    this.lastRenderTime = 0;
+    this.minRenderInterval = 16; // Cap at 60fps
+    
     // Dimensions
     this.width = config.width || canvas.width / this.dpr;
     this.height = config.height || canvas.height / this.dpr;
@@ -110,11 +119,17 @@ export class ChartRenderer {
       return;
     }
     
+    // Setup main canvas
     this.canvas.width = this.width * this.dpr;
     this.canvas.height = this.height * this.dpr;
     this.canvas.style.width = `${this.width}px`;
     this.canvas.style.height = `${this.height}px`;
     this.ctx.scale(this.dpr, this.dpr);
+    
+    // Setup offscreen canvas for double buffering
+    this.offscreenCanvas.width = this.width * this.dpr;
+    this.offscreenCanvas.height = this.height * this.dpr;
+    this.offscreenCtx.scale(this.dpr, this.dpr);
   }
   
   /**
@@ -221,70 +236,99 @@ export class ChartRenderer {
   }
   
   /**
+   * Schedule a render on the next animation frame (batched updates)
+   */
+  scheduleRender() {
+    if (this.renderPending) return;
+    
+    this.renderPending = true;
+    requestAnimationFrame(() => {
+      this.renderPending = false;
+      this.renderImmediate();
+    });
+  }
+  
+  /**
    * Main render method - like TradingView's single render pipeline
    */
   render() {
+    // Use batched rendering to prevent flickering
+    this.scheduleRender();
+  }
+  
+  /**
+   * Immediate render (called by RAF)
+   */
+  renderImmediate() {
     // Safety check
-    if (!this.ctx || !this.canvas) {
-      console.log('[ChartRenderer] No context or canvas');
+    if (!this.offscreenCtx || !this.offscreenCanvas) {
+      console.log('[ChartRenderer] No offscreen context or canvas');
       return;
     }
     
-    // Clear canvas
-    this.ctx.clearRect(0, 0, this.width, this.height);
+    // Use offscreen canvas for double buffering
+    const ctx = this.offscreenCtx;
+    
+    // Clear offscreen canvas
+    ctx.clearRect(0, 0, this.width, this.height);
     
     // Background
-    this.ctx.fillStyle = '#000';
-    this.ctx.fillRect(0, 0, this.width, this.height);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, this.width, this.height);
     
     // Always render all panels even if no data (shows empty structure)
     // This ensures backgrounds and axes are visible immediately
     
     let currentY = 0;
     
-    // 1. Render price panel
-    this.renderPricePanel(0, currentY);
+    // 1. Render price panel to offscreen canvas
+    this.renderPricePanel(0, currentY, ctx);
     currentY += this.pricePanelHeight;
     
     // 2. Render tape speed indicator (always render panel)
-    this.renderIndicatorPanel('tapeSpeed', 0, currentY);
+    this.renderIndicatorPanel('tapeSpeed', 0, currentY, ctx);
     currentY += this.indicatorPanelHeight;
     
     // 3. Render perp imbalance indicator (always render panel)
-    this.renderIndicatorPanel('perpImbalance', 0, currentY);
+    this.renderIndicatorPanel('perpImbalance', 0, currentY, ctx);
     currentY += this.indicatorPanelHeight;
     
     // 4. Render premium indicator (always render panel)
-    this.renderIndicatorPanel('premium', 0, currentY);
+    this.renderIndicatorPanel('premium', 0, currentY, ctx);
+    
+    // Swap buffers - copy offscreen to main canvas in one atomic operation
+    // This prevents flickering by never showing a partially rendered state
+    this.ctx.clearRect(0, 0, this.width, this.height);
+    this.ctx.drawImage(this.offscreenCanvas, 0, 0, this.width, this.height);
   }
   
   /**
    * Render the main price panel with candles and bands
    */
-  renderPricePanel(x, y) {
+  renderPricePanel(x, y, ctx = this.ctx) {
     const width = this.width;
     const height = this.pricePanelHeight;
     
     // Clip to panel
-    this.ctx.save();
-    this.ctx.beginPath();
-    this.ctx.rect(x, y, width, height);
-    this.ctx.clip();
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    ctx.clip();
     
     // Get visible data
     const visibleBars = this.getVisibleBars();
     if (visibleBars.length === 0) {
       // Still draw empty panel with axes
-      this.ctx.fillStyle = '#000';
-      this.ctx.fillRect(x, y, width, height);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(x, y, width, height);
       
       // Draw empty Y-axis
       const axisX = width - this.rightMargin;
-      this.ctx.fillStyle = '#0E1013';
-      this.ctx.fillRect(axisX, y, this.rightMargin, height);
+      ctx.fillStyle = '#0E1013';
+      ctx.fillRect(axisX, y, this.rightMargin, height);
       
-      this.ctx.restore();
-      this.drawSeparator(x, y + height, width);
+      ctx.restore();
+      this.drawSeparator(x, y + height, width, ctx);
       return;
     }
     
@@ -307,7 +351,7 @@ export class ChartRenderer {
       }));
       
       if (bandsData.length > 0) {
-        this.bandsRenderer.render(this.ctx, bandsData, xMapper, yMapper);
+        this.bandsRenderer.render(ctx, bandsData, xMapper, yMapper);
       }
     }
     
@@ -317,7 +361,7 @@ export class ChartRenderer {
       const barX = xMapper(bar.time);
       // Candlestick expects: ctx, x, candle, yMapper, barWidth
       this.candleRenderer.render(
-        this.ctx,
+        ctx,
         barX,
         bar,
         yMapper,
@@ -340,7 +384,7 @@ export class ChartRenderer {
       // YAxis render expects: ctx, x, y, width, height, options
       // We want the axis on the right side
       const axisX = width - this.rightMargin;
-      this.yAxis.render(this.ctx, axisX, y, this.rightMargin, height, {
+      this.yAxis.render(ctx, axisX, y, this.rightMargin, height, {
         showGrid: true,
         gridWidth: width - this.rightMargin,
         showCurrentValue: true,
@@ -348,16 +392,16 @@ export class ChartRenderer {
       });
     }
     
-    this.ctx.restore();
+    ctx.restore();
     
     // Draw separator
-    this.drawSeparator(x, y + height, width);
+    this.drawSeparator(x, y + height, width, ctx);
   }
   
   /**
    * Render an indicator panel
    */
-  renderIndicatorPanel(indicatorName, x, y) {
+  renderIndicatorPanel(indicatorName, x, y, ctx = this.ctx) {
     const width = this.width;
     const height = this.indicatorPanelHeight;
     const indicator = this.indicators[indicatorName];
@@ -369,22 +413,29 @@ export class ChartRenderer {
     indicator.setTimeScale(this.timeScale);
     
     // Render
-    indicator.render(this.ctx, x, y, width, height);
+    indicator.render(ctx, x, y, width, height);
     
     // Draw separator
-    this.drawSeparator(x, y + height, width);
+    this.drawSeparator(x, y + height, width, ctx);
   }
   
   /**
    * Draw panel separator line
    */
-  drawSeparator(x, y, width) {
-    this.ctx.strokeStyle = '#1a1a1a';
-    this.ctx.lineWidth = 1;
-    this.ctx.beginPath();
-    this.ctx.moveTo(x, y);
-    this.ctx.lineTo(x + width, y);
-    this.ctx.stroke();
+  drawSeparator(x, y, width, ctx = this.ctx) {
+    ctx.strokeStyle = '#1a1a1a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + width, y);
+    ctx.stroke();
+  }
+  
+  /**
+   * Force immediate render (bypass batching for critical updates)
+   */
+  forceRender() {
+    this.renderImmediate();
   }
   
   /**
@@ -404,8 +455,8 @@ export class ChartRenderer {
     this.timeScale.updateDimensions(width, this.rightMargin);
     this.updateScales();
     
-    // Re-render
-    this.render();
+    // Force immediate render on resize
+    this.forceRender();
   }
   
   /**
@@ -427,7 +478,7 @@ export class ChartRenderer {
     }
     
     this.updateScales();
-    this.render();
+    this.render(); // This will be batched via RAF
   }
   
   /**
@@ -435,7 +486,15 @@ export class ChartRenderer {
    */
   updateIndicator(time, indicatorName, value) {
     this.dataSeries.updateIndicator(time, indicatorName, value);
-    this.render();
+    this.render(); // This will be batched via RAF
+  }
+  
+  /**
+   * Batch update multiple indicators at once
+   */
+  updateIndicators(time, indicators) {
+    this.dataSeries.updateIndicators(time, indicators);
+    this.render(); // Single render for all updates
   }
   
   /**
@@ -453,5 +512,7 @@ export class ChartRenderer {
     this.dataSeries.clear();
     this.canvas = null;
     this.ctx = null;
+    this.offscreenCanvas = null;
+    this.offscreenCtx = null;
   }
 }

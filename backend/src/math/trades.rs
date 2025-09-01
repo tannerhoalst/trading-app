@@ -213,7 +213,7 @@ impl EnhancedCandlestickBuilder {
                     premium: if self.latest_spot_price != 0.0 {
                         candle.close / self.latest_spot_price
                     } else {
-                        1.0  // Default to 1.0 (no premium) if no spot price yet
+                        0.0  // Use 0.0 to indicate no valid premium data yet
                     },
                     relative_premium: 0.0,
                 },
@@ -366,7 +366,7 @@ impl EnhancedCandlestickBuilder {
                         premium: if self.latest_spot_price != 0.0 {
                             finalized_close / self.latest_spot_price
                         } else {
-                            1.0  // Default to 1.0 (no premium) if no spot price yet
+                            0.0  // Use 0.0 to indicate no valid premium data yet
                         },
                         relative_premium: 0.0,
                     },

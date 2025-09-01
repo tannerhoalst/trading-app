@@ -29,6 +29,10 @@
 	let currentCandleHasPremium = false;
 	let currentCandleHasImbalance = false;
 	
+	// Batch indicator updates for the same timestamp
+	let pendingIndicatorUpdates = new Map(); // time -> {indicatorName: value}
+	let indicatorBatchTimer = null;
+	
 	// Store min/max ranges for calculating relative values locally
 	let relativeRanges = {
 		tape_speed: { min: 0, max: 100 },
@@ -138,6 +142,45 @@
 		relativeCache.openInterest.clear();
 		relativeCache.perpImbalance.clear();
 		relativeCache.premium.clear();
+	}
+	
+	// Batch indicator updates to reduce renders
+	function batchIndicatorUpdate(time, indicatorName, value) {
+		// Get or create update batch for this timestamp
+		if (!pendingIndicatorUpdates.has(time)) {
+			pendingIndicatorUpdates.set(time, {});
+		}
+		pendingIndicatorUpdates.get(time)[indicatorName] = value;
+		
+		// Clear existing timer
+		if (indicatorBatchTimer) {
+			clearTimeout(indicatorBatchTimer);
+		}
+		
+		// Schedule batch update - wait 5ms for other updates to arrive
+		indicatorBatchTimer = setTimeout(() => {
+			flushIndicatorBatch();
+		}, 5);
+	}
+	
+	function flushIndicatorBatch() {
+		if (!chartInstance || pendingIndicatorUpdates.size === 0) return;
+		
+		// Process all pending updates
+		for (const [time, indicators] of pendingIndicatorUpdates) {
+			// Use batch update method if multiple indicators for same time
+			if (Object.keys(indicators).length > 1) {
+				chartInstance.updateIndicators(time, indicators);
+			} else {
+				// Single indicator update
+				const [name, value] = Object.entries(indicators)[0];
+				chartInstance.updateIndicator(time, name, value);
+			}
+		}
+		
+		// Clear pending updates
+		pendingIndicatorUpdates.clear();
+		indicatorBatchTimer = null;
 	}
 	
 	// Removed updateVisibleIndicators - ChartCanvasV2 handles viewport culling internally
@@ -257,7 +300,7 @@
 								tapeSpeed: calculateRelativeTapeSpeed(openMs, historicalData.tape.number_of_trades),
 								openInterest: historicalData.imbalance.open_interest || 0,  // Default to 0 if missing
 								perpImbalance: historicalData.imbalance.perp_imbalance || 0,  // Default to 0 if missing
-								premium: historicalData.premium.premium || 1,  // Default to 1 if missing
+								premium: historicalData.premium.premium || null,  // Don't default, use null if missing
 								// Bands data
 								vwap: historicalData.bands?.vwap,
 								upperBand: historicalData.bands?.outer_upper,
@@ -274,9 +317,9 @@
 					// Trim raw data arrays after loading historical data
 					trimRawDataIfNeeded();
 					
-					// Render immediately after initial batch
+					// Force immediate render after initial batch for instant display
 					if (chartInstance) {
-						chartInstance.render();
+						chartInstance.forceRender();
 					}
 					
 					// Load remaining data in background if there's more
@@ -316,7 +359,7 @@
 										tapeSpeed: calculateRelativeTapeSpeed(openMs, historicalData.tape.number_of_trades),
 										openInterest: historicalData.imbalance.open_interest,  // Raw OI value
 										perpImbalance: historicalData.imbalance.perp_imbalance,  // Raw imbalance value
-										premium: historicalData.premium.premium,  // Raw premium value
+										premium: historicalData.premium.premium || null,  // Raw premium value, null if missing
 										// Bands data
 										vwap: historicalData.bands?.vwap,
 										upperBand: historicalData.bands?.outer_upper,
@@ -349,9 +392,9 @@
 								// Trim raw data arrays after loading all historical data
 								trimRawDataIfNeeded();
 								
-								// Final render after all data is loaded
+								// Force immediate render after all data is loaded
 								if (chartInstance) {
-									chartInstance.render();
+									chartInstance.forceRender();
 								}
 								// Clear loading state
 								dataLoadingProgress = {
@@ -419,7 +462,7 @@
 						} else {
 							// Update existing candle
 							chartInstance.updateCandle(candleData);
-							chartInstance.updateIndicator(openMs, 'tapeSpeed', calculateRelativeTapeSpeed(openMs, rawTapeSpeed));
+							batchIndicatorUpdate(openMs, 'tapeSpeed', calculateRelativeTapeSpeed(openMs, rawTapeSpeed));
 						}
 					}
 				} else if (payload.type === 'oi') {
@@ -446,8 +489,8 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Update indicator value with actual OI
-						chartInstance.updateIndicator(openMs, 'openInterest', rawOI);
+						// Batch update indicator value with actual OI
+						batchIndicatorUpdate(openMs, 'openInterest', rawOI);
 					}
 				} else if (payload.type === 'premium') {
 					// Handle premium updates
@@ -473,8 +516,8 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Update indicator value with actual decimal
-						chartInstance.updateIndicator(openMs, 'premium', rawPremium);
+						// Batch update indicator value with actual decimal
+						batchIndicatorUpdate(openMs, 'premium', rawPremium);
 					}
 				} else if (payload.type === 'imbalance') {
 					// Handle perp imbalance updates
@@ -504,8 +547,8 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Update indicator value with actual imbalance
-						chartInstance.updateIndicator(openMs, 'perpImbalance', rawImbalance);
+						// Batch update indicator value with actual imbalance
+						batchIndicatorUpdate(openMs, 'perpImbalance', rawImbalance);
 					}
 				} else if (payload.type === 'bands') {
 					// Handle deviation bands updates
@@ -519,13 +562,12 @@
 							return;
 						}
 						
-						// Update bands in unified data model
-						// Update bands values
-						chartInstance.updateIndicator(openMs, 'vwap', payload.vwap);
-						chartInstance.updateIndicator(openMs, 'upperBand', payload.outer_upper);
-						chartInstance.updateIndicator(openMs, 'lowerBand', payload.outer_lower);
-						chartInstance.updateIndicator(openMs, 'innerUpperBand', payload.inner_upper);
-						chartInstance.updateIndicator(openMs, 'innerLowerBand', payload.inner_lower);
+						// Batch update all bands values at once
+						batchIndicatorUpdate(openMs, 'vwap', payload.vwap);
+						batchIndicatorUpdate(openMs, 'upperBand', payload.outer_upper);
+						batchIndicatorUpdate(openMs, 'lowerBand', payload.outer_lower);
+						batchIndicatorUpdate(openMs, 'innerUpperBand', payload.inner_upper);
+						batchIndicatorUpdate(openMs, 'innerLowerBand', payload.inner_lower);
 					}
 				}
 			} catch (error) {
@@ -644,12 +686,12 @@
 				// Initialize with disabled states for better performance
 				overlayInstance.setEnabled(crosshairEnabled); // false by default
 				
-				// Initial render - render immediately to show empty chart structure
-				chartInstance.render();
+				// Initial render - force immediate render to show empty chart structure
+				chartInstance.forceRender();
 				
 				// Force another render after a tiny delay to ensure all components are ready
 				setTimeout(() => {
-					chartInstance.render();
+					chartInstance.forceRender();
 				}, 50);
 				
 				// Force resize after DOM settles
@@ -689,6 +731,13 @@
 	
 	onDestroy(() => {
 		isInitialized = false;
+		
+		// Clear any pending indicator updates
+		if (indicatorBatchTimer) {
+			clearTimeout(indicatorBatchTimer);
+			indicatorBatchTimer = null;
+		}
+		pendingIndicatorUpdates.clear();
 		
 		// Cleanup WebSocket
 		if (socket) {
