@@ -63,6 +63,7 @@ pub struct EnhancedCandlestickBuilder {
 
     // Price tracking
     latest_spot_price: f64,
+    latest_perp_price: f64,  // Track latest perp price separately
     latest_bid: f64,
     latest_ask: f64,
 
@@ -107,6 +108,7 @@ impl EnhancedCandlestickBuilder {
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
             latest_spot_price: 100000.0,  // Initialize with a reasonable default BTC price
+            latest_perp_price: 100000.0,  // Initialize with a reasonable default BTC price
             latest_bid: 0.0,
             latest_ask: 0.0,
             latest_open_interest: 0.0,
@@ -269,17 +271,13 @@ impl EnhancedCandlestickBuilder {
             // Same interval: update existing candle
             Some(current_time) if current_time == interval_start => {
                 if let Some(candle) = &mut self.current_candle {
-                    candle.high = candle.high.max(price);
-                    candle.low = candle.low.min(price);
-                    candle.close = price;
-
-                    if let TradeType::Spot = trade_type {
-                        self.latest_spot_price = price;
-                        candle.spot_close = price;
-                    }
-
                     match trade_type {
                         TradeType::Perp => {
+                            // Only update OHLC for perp trades
+                            self.latest_perp_price = price;
+                            candle.high = candle.high.max(price);
+                            candle.low = candle.low.min(price);
+                            candle.close = price;
                             candle.volume += price * quantity;
                             let delta = if is_buy {
                                 price * quantity
@@ -291,6 +289,10 @@ impl EnhancedCandlestickBuilder {
                             self.current_trade_count += 1;
                         }
                         TradeType::Spot => {
+                            // For spot trades, only update spot price
+                            self.latest_spot_price = price;
+                            candle.spot_close = price;
+                            
                             let delta = if is_buy {
                                 price * quantity
                             } else {
@@ -441,21 +443,32 @@ impl EnhancedCandlestickBuilder {
         self.cumulative_perp_volume_delta += perp_delta;
         self.cumulative_spot_volume_delta += spot_delta;
 
-        if let TradeType::Spot = trade_type {
-            self.latest_spot_price = price;
+        // Initialize candle based on trade type
+        match trade_type {
+            TradeType::Perp => {
+                self.latest_perp_price = price;
+                self.current_candle = Some(Candle {
+                    open: price,
+                    high: price,
+                    low: price,
+                    close: price,
+                    spot_close: self.latest_spot_price,
+                    volume: price * quantity,
+                });
+            }
+            TradeType::Spot => {
+                self.latest_spot_price = price;
+                // For spot-initiated candles, use last perp price for OHLC
+                // The OHLC will be updated when the first perp trade arrives
+                self.current_candle = Some(Candle {
+                    open: self.latest_perp_price,   // Use last perp price
+                    high: self.latest_perp_price,
+                    low: self.latest_perp_price,
+                    close: self.latest_perp_price,  // Will be overwritten by first perp trade
+                    spot_close: self.latest_spot_price,
+                    volume: 0.0,  // No perp volume yet
+                });
+            }
         }
-
-        self.current_candle = Some(Candle {
-            open: price,
-            high: price,
-            low: price,
-            close: price,
-            spot_close: self.latest_spot_price,
-            volume: if let TradeType::Perp = trade_type {
-                price * quantity
-            } else {
-                0.0
-            },
-        });
     }
 }

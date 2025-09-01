@@ -297,7 +297,7 @@
 								low: historicalData.candle.low,
 								close: historicalData.candle.close,
 								volume: historicalData.candle.volume,
-								tapeSpeed: calculateRelativeTapeSpeed(openMs, historicalData.tape.number_of_trades),
+								tapeSpeed: historicalData.tape.number_of_trades,  // Raw count
 								openInterest: historicalData.imbalance.open_interest || 0,  // Default to 0 if missing
 								perpImbalance: historicalData.imbalance.perp_imbalance || 0,  // Default to 0 if missing
 								premium: historicalData.premium.premium || null,  // Don't default, use null if missing
@@ -356,7 +356,7 @@
 										low: historicalData.candle.low,
 										close: historicalData.candle.close,
 										volume: historicalData.candle.volume,
-										tapeSpeed: calculateRelativeTapeSpeed(openMs, historicalData.tape.number_of_trades),
+										tapeSpeed: historicalData.tape.number_of_trades,  // Raw count
 										openInterest: historicalData.imbalance.open_interest,  // Raw OI value
 										perpImbalance: historicalData.imbalance.perp_imbalance,  // Raw imbalance value
 										premium: historicalData.premium.premium || null,  // Raw premium value, null if missing
@@ -456,13 +456,13 @@
 							
 							trimRawDataIfNeeded();
 							
-							// Add new bar with tape speed
-							candleData.tapeSpeed = calculateRelativeTapeSpeed(openMs, rawTapeSpeed);
+							// Add new bar with raw tape speed
+							candleData.tapeSpeed = rawTapeSpeed;
 							chartInstance.addData(candleData);
 						} else {
 							// Update existing candle
 							chartInstance.updateCandle(candleData);
-							batchIndicatorUpdate(openMs, 'tapeSpeed', calculateRelativeTapeSpeed(openMs, rawTapeSpeed));
+							batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
 						}
 					}
 				} else if (payload.type === 'oi') {
@@ -575,12 +575,11 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Calculate relative tape speed and update immediately
-						const relativeTapeSpeed = calculateRelativeTapeSpeed(openMs, rawTapeSpeed);
-						console.log('[TapeSpeed] Updating chart with relative speed:', relativeTapeSpeed, 'for time:', openMs);
+						// Pass raw tape speed directly - let the indicator handle scaling
+						console.log('[TapeSpeed] Updating chart with raw count:', rawTapeSpeed, 'for time:', openMs);
 						
-						// Update indicator value with relative tape speed
-						batchIndicatorUpdate(openMs, 'tapeSpeed', relativeTapeSpeed);
+						// Update indicator value with raw tape speed
+						batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
 					}
 				} else if (payload.type === 'bands') {
 					// Handle deviation bands updates
@@ -620,8 +619,8 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Batch update indicator value with relative tape speed
-						batchIndicatorUpdate(openMs, 'tapeSpeed', calculateRelativeTapeSpeed(openMs, rawTapeSpeed));
+						// Batch update indicator value with raw tape speed
+						batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
 					}
 				}
 			} catch (error) {

@@ -959,7 +959,7 @@ async fn start_enhanced_futures_stream() {
                                 }
 
                                 send_relative_ranges(&buffer).await;
-                                current_candle_start
+                                current_candle_start * 1000 // Convert back to milliseconds for broadcast
                             };
 
                             broadcast_oi_update(current_time, oi).await;
