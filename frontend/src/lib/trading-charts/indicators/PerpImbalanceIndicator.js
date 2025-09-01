@@ -216,6 +216,19 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     
     ctx.restore();
     
+    // Draw midline (zero line for imbalance)
+    const midY = y + height / 2;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.moveTo(x, midY);
+    ctx.lineTo(x + chartWidth, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+    
     // Render Y-axis
     if (this.showYAxis) {
       this.renderYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height, oiMin, oiMax);
@@ -322,14 +335,27 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
         boxColor = currentBar.perpImbalance >= 0 ? '#00bcd4' : '#ff5252';
       }
       
+      // Draw the box with triangle pointer
+      const boxHeight = 20;
+      const boxYAdjusted = boxY - boxHeight / 2;
+      const triangleSize = 6;
+      
       // Draw the box
       ctx.fillStyle = boxColor;
-      ctx.fillRect(x, boxY - 10, width, 20);
+      ctx.fillRect(x + triangleSize, boxYAdjusted, width - triangleSize, boxHeight);
+      
+      // Draw triangle pointer on the left side
+      ctx.beginPath();
+      ctx.moveTo(x + triangleSize, boxYAdjusted);
+      ctx.lineTo(x, boxY);
+      ctx.lineTo(x + triangleSize, boxYAdjusted + boxHeight);
+      ctx.closePath();
+      ctx.fill();
       
       // Draw the text
       ctx.fillStyle = '#000';
       ctx.font = 'bold 11px monospace';
-      ctx.textAlign = 'right';
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       
       // Format current OI value
@@ -341,7 +367,7 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
         (currentBar.openInterest / 1000).toFixed(1) + 'K' :
         Math.round(currentBar.openInterest).toString();
       
-      ctx.fillText(currentText, x + width - 5, boxY);
+      ctx.fillText(currentText, x + width / 2 + triangleSize / 2, boxY);
     }
   }
   

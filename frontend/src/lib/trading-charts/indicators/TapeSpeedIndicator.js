@@ -22,6 +22,29 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
   }
   
   /**
+   * Override render to add midline
+   */
+  render(ctx, x, y, width, height) {
+    // Call parent render first
+    super.render(ctx, x, y, width, height);
+    
+    // Draw midline (50% line for relative tape speed)
+    const chartWidth = this.showYAxis ? width - this.yAxisWidth : width;
+    const midY = y + height / 2;
+    
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.moveTo(x, midY);
+    ctx.lineTo(x + chartWidth, midY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+  
+  /**
    * Calculate relative value from raw tape speed
    */
   calculateRelativeValue(rawValue, min, max) {
@@ -137,19 +160,32 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
       ctx.fillText(displayValue, x + width - 5, yPos);
     }
     
-    // Current value box
+    // Current value box with triangle pointer
     const lastBar = visibleBars[visibleBars.length - 1];
     if (lastBar) {
       const currentY = y + this.valueToY(lastBar.value, height);
+      const boxHeight = 20;
+      const boxY = currentY - boxHeight / 2;
+      const triangleSize = 6;
       
+      // Draw the box
       ctx.fillStyle = '#4bffb5';
-      ctx.fillRect(x, currentY - 10, width, 20);
+      ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
       
+      // Draw triangle pointer on the left side
+      ctx.beginPath();
+      ctx.moveTo(x + triangleSize, boxY);
+      ctx.lineTo(x, currentY);
+      ctx.lineTo(x + triangleSize, boxY + boxHeight);
+      ctx.closePath();
+      ctx.fill();
+      
+      // Draw value text inside the box
       ctx.fillStyle = '#000';
       ctx.font = 'bold 11px monospace';
-      ctx.textAlign = 'right';
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(Math.round(lastBar.rawValue).toString(), x + width - 5, currentY);
+      ctx.fillText(Math.round(lastBar.rawValue).toString(), x + width / 2 + triangleSize / 2, currentY);
     }
   }
 }

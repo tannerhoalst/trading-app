@@ -194,11 +194,9 @@
 		
 		connectionStatus = 'connecting';
 		const wsUrl = getWebSocketUrl();
-		console.log('[WebSocket] Connecting to:', wsUrl);
 		socket = new WebSocket(wsUrl);
 		
 		socket.onopen = () => {
-			console.log('[WebSocket] Connected successfully');
 			connectionStatus = 'connected';
 			reconnectAttempts = 0;
 		};
@@ -208,7 +206,6 @@
 				const payload = JSON.parse(event.data);
 				// Log only important messages
 				if (payload.type === 'historical') {
-					console.log('[WebSocket] Received historical data:', payload.data?.length || 0, 'candles');
 				}
 				
 				// Check message type
@@ -256,7 +253,6 @@
 							premium: { min: premMin, max: premMax }
 						};
 						
-						console.log('[Historical] Calculated initial ranges from', payload.data.length, 'candles');
 					}
 					
 					// Progressive loading strategy
@@ -467,10 +463,9 @@
 					}
 				} else if (payload.type === 'oi') {
 					// Handle open interest updates
-					console.log('[OI] Received update:', payload);
 					
-					// Backend sends time in seconds, convert to milliseconds
-					const openMs = payload.time * 1000;
+					// Backend sends time in milliseconds
+					const openMs = payload.time;
 					const rawOI = payload.value;
 					
 					// Store raw value for relative calculations
@@ -479,19 +474,17 @@
 					if (chartInstance) {
 						// For live updates, OI often comes after the candle with the same timestamp
 						// So we should accept OI updates for the current candle OR recent past candles
-						if (currentCandleTime && payload.time < currentCandleTime - 300) {
-							// Ignore OI updates that are more than 5 minutes old
-							console.log('[OI] Ignoring old OI update:', payload.time, '< current:', currentCandleTime);
+						if (currentCandleTime && openMs < currentCandleTime - 300000) {
+							// Ignore OI updates that are more than 5 minutes old (300000ms)
 							return;
 						}
 						
-						if (!currentCandleHasOI || payload.time === currentCandleTime) {
+						if (!currentCandleHasOI || openMs === currentCandleTime) {
 							currentCandleHasOI = true;
 						}
 						
 						trimRawDataIfNeeded();
 						
-						console.log('[OI] Updating chart with OI:', rawOI, 'for time:', openMs);
 						
 						// Batch update indicator value with actual OI
 						batchIndicatorUpdate(openMs, 'openInterest', rawOI);
@@ -510,7 +503,6 @@
 						// So we should accept premium updates for the current candle OR recent past candles
 						if (currentCandleTime && payload.time < currentCandleTime - 300) {
 							// Ignore premium updates that are more than 5 minutes old
-							console.log('[Premium] Ignoring old premium update:', payload.time, '< current:', currentCandleTime);
 							return;
 						}
 						
@@ -541,7 +533,6 @@
 						// So we should accept imbalance updates for the current candle OR recent past candles
 						if (currentCandleTime && payload.time < currentCandleTime - 300) {
 							// Ignore imbalance updates that are more than 5 minutes old
-							console.log('[Imbalance] Ignoring old imbalance update:', payload.time, '< current:', currentCandleTime);
 							return;
 						}
 						
@@ -556,7 +547,6 @@
 					}
 				} else if (payload.type === 'tape_speed') {
 					// Handle tape speed updates (sent with every perp trade)
-					console.log('[TapeSpeed] Received update:', payload, 'Raw value:', payload.value);
 					
 					// Backend sends time in seconds, convert to milliseconds
 					const openMs = payload.time * 1000;
@@ -569,14 +559,12 @@
 						// For live updates, accept tape speed for current candle
 						if (currentCandleTime && payload.time < currentCandleTime - 300) {
 							// Ignore tape speed updates that are more than 5 minutes old
-							console.log('[TapeSpeed] Ignoring old tape speed update:', payload.time, '< current:', currentCandleTime);
 							return;
 						}
 						
 						trimRawDataIfNeeded();
 						
 						// Pass raw tape speed directly - let the indicator handle scaling
-						console.log('[TapeSpeed] Updating chart with raw count:', rawTapeSpeed, 'for time:', openMs);
 						
 						// Update indicator value with raw tape speed
 						batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
@@ -589,7 +577,6 @@
 					if (chartInstance) {
 						// Validate time against current candle
 						if (currentCandleTime && payload.time > currentCandleTime) {
-							console.log('[Bands] Ignoring future update:', payload.time, '> current:', currentCandleTime);
 							return;
 						}
 						
@@ -613,7 +600,6 @@
 						// Accept tape speed updates for the current candle OR recent past candles
 						if (currentCandleTime && payload.time < currentCandleTime - 300) {
 							// Ignore tape speed updates that are more than 5 minutes old
-							console.log('[TapeSpeed] Ignoring old tape speed update:', payload.time, '< current:', currentCandleTime);
 							return;
 						}
 						

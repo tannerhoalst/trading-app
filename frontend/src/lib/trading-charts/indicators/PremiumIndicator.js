@@ -166,51 +166,70 @@ export class PremiumIndicator extends IndicatorRenderer {
       maxPremium = 1.002;
     }
     
-    // Labels
+    // Calculate max deviation from 1.0 to ensure symmetric scale
+    const maxDeviation = Math.max(Math.abs(minPremium - 1.0), Math.abs(maxPremium - 1.0));
+    
+    // Labels - centered around 1.0
     ctx.fillStyle = '#666';
     ctx.font = '10px monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     
-    // Show actual decimal values
-    const steps = 5;
+    // Show actual decimal values centered around 1.0
+    const steps = 4; // Even number to have 1.0 in the middle
     for (let i = 0; i <= steps; i++) {
-      const value = minPremium + (maxPremium - minPremium) * (i / steps);
-      const yPos = y + height * (1 - i / steps);
+      // Calculate value symmetrically around 1.0
+      const deviation = maxDeviation * (1 - 2 * i / steps);
+      const value = 1.0 + deviation;
+      const yPos = y + height * (i / steps);
       
       // Format to show full decimal precision (like 0.999919 or 1.000101)
       const text = value.toFixed(6);
       ctx.fillText(text, x + width - 5, yPos);
     }
     
-    // Draw 0% line
-    const zeroY = y + height / 2;
+    // Draw 1.0 line marker
+    const oneY = y + height / 2;
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x, zeroY);
-    ctx.lineTo(x + 10, zeroY);
+    ctx.moveTo(x, oneY);
+    ctx.lineTo(x + 10, oneY);
     ctx.stroke();
     
-    // Current premium value box
+    // Current premium value box with triangle pointer
     const lastBar = this.dataSeries.getLastBar();
     if (lastBar && lastBar.premium !== null && lastBar.premium > 0.0) {
       const deviation = lastBar.premium - 1.0;
-      const maxDeviation = Math.max(Math.abs(minPremium - 1.0), Math.abs(maxPremium - 1.0));
+      // Use the maxDeviation we calculated above for consistent scale
       const normalized = maxDeviation === 0 ? 0 : deviation / maxDeviation;
-      const currentY = y + height / 2 - (normalized * height * 0.45);
+      // Position based on symmetric scale around 1.0
+      const currentY = y + height / 2 - (normalized * height / 2);
+      const boxHeight = 20;
+      const boxY = currentY - boxHeight / 2;
+      const triangleSize = 6;
       
+      // Draw the box
       ctx.fillStyle = deviation >= 0 ? '#26a69a' : '#ef5350';
-      ctx.fillRect(x, currentY - 10, width, 20);
+      ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
       
+      // Draw triangle pointer on the left side
+      ctx.beginPath();
+      ctx.moveTo(x + triangleSize, boxY);
+      ctx.lineTo(x, currentY);
+      ctx.lineTo(x + triangleSize, boxY + boxHeight);
+      ctx.closePath();
+      ctx.fill();
+      
+      // Draw value text inside the box
       ctx.fillStyle = '#000';
       ctx.font = 'bold 10px monospace';
-      ctx.textAlign = 'right';
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       
       // Show actual decimal value
       const text = lastBar.premium.toFixed(6);
-      ctx.fillText(text, x + width - 5, currentY);
+      ctx.fillText(text, x + width / 2 + triangleSize / 2, currentY);
     }
   }
   
