@@ -209,8 +209,8 @@ export class PremiumIndicator extends IndicatorRenderer {
       const boxY = currentY - boxHeight / 2;
       const triangleSize = 6;
       
-      // Draw the box
-      ctx.fillStyle = deviation >= 0 ? '#26a69a' : '#ef5350';
+      // Draw the box - use brighter versions of premium bar colors for better contrast
+      ctx.fillStyle = deviation >= 0 ? '#ff5252' : '#4bffb5';  // Red for positive premium, green for negative
       ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
       
       // Draw triangle pointer on the left side

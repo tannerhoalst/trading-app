@@ -168,8 +168,8 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
       const boxY = currentY - boxHeight / 2;
       const triangleSize = 6;
       
-      // Draw the box
-      ctx.fillStyle = '#4bffb5';
+      // Draw the box - white background
+      ctx.fillStyle = '#ffffff';
       ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
       
       // Draw triangle pointer on the left side
