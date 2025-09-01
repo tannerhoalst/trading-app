@@ -151,9 +151,15 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
     ctx.textBaseline = 'middle';
     
     const steps = 5;
+    const fontSize = 10;
+    const halfTextHeight = fontSize / 2;
+    
     for (let i = 0; i <= steps; i++) {
       const rawValue = rawMin + (rawMax - rawMin) * (i / steps);
-      const yPos = y + height * (1 - i / steps);
+      let yPos = y + height * (1 - i / steps);
+      
+      // Clamp Y position to keep text within bounds
+      yPos = Math.max(y + halfTextHeight, Math.min(y + height - halfTextHeight, yPos));
       
       // Format the value - avoid showing NaN
       const displayValue = isNaN(rawValue) ? '0' : Math.round(rawValue).toString();

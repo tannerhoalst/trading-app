@@ -263,6 +263,8 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     
     // Draw ticks and grid lines
     const chartWidth = this.width - this.yAxisWidth;
+    const fontSize = 10;
+    const halfTextHeight = fontSize / 2;
     
     // Get current bar for skipping labels near current value
     const currentBar = this.dataSeries.getLastBar();
@@ -276,7 +278,10 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     
     ticks.forEach(oiValue => {
       const relativePos = (oiValue - actualOiMin) / (actualOiMax - actualOiMin);
-      const yPos = y + height * (1 - relativePos);
+      let yPos = y + height * (1 - relativePos);
+      
+      // Clamp Y position to keep text within bounds
+      yPos = Math.max(y + halfTextHeight, Math.min(y + height - halfTextHeight, yPos));
       
       // Skip if too close to current value box
       if (currentY !== null && Math.abs(yPos - currentY) < 15) return;
@@ -316,23 +321,40 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
     });
     
     // Current OI value box - draw AFTER tick labels so it appears on top
-    if (currentBar && currentBar.openInterest !== null && currentBar.openInterest !== undefined && currentBar.openInterest > 0) {
+    // Find the most recent OI value (current bar or last bar with OI data)
+    let oiValueToShow = null;
+    let imbalanceForColor = null;
+    
+    if (currentBar) {
+      if (currentBar.openInterest !== null && currentBar.openInterest !== undefined && currentBar.openInterest > 0) {
+        oiValueToShow = currentBar.openInterest;
+        imbalanceForColor = currentBar.perpImbalance;
+      } else {
+        // Fall back to the last bar with valid OI data
+        for (let i = data.length - 1; i >= 0; i--) {
+          const bar = data[i];
+          if (bar.openInterest !== null && bar.openInterest !== undefined && bar.openInterest > 0) {
+            oiValueToShow = bar.openInterest;
+            imbalanceForColor = currentBar.perpImbalance || bar.perpImbalance; // Use current imbalance if available
+            break;
+          }
+        }
+      }
+    }
+    
+    if (oiValueToShow !== null) {
       // Calculate Y position based on actual OI range
       // Clamp to ensure it's always visible even if slightly outside range
-      const clampedOI = Math.max(actualOiMin, Math.min(actualOiMax, currentBar.openInterest));
+      const clampedOI = Math.max(actualOiMin, Math.min(actualOiMax, oiValueToShow));
       const oiRange = actualOiMax - actualOiMin;
       const relativePos = oiRange === 0 ? 0.5 : (clampedOI - actualOiMin) / oiRange;
       const boxY = y + height * (1 - relativePos);
       
       // Determine box color based on current perp imbalance
       let boxColor = '#4bffb5'; // Default green
-      if (currentBar.perpImbalance !== null && currentBar.perpImbalance !== undefined) {
-        // Match the background color intensity calculation from the main render
-        const normalizedImbalance = Math.abs(currentBar.perpImbalance) / Math.max(Math.abs(actualOiMin), Math.abs(actualOiMax));
-        const opacity = Math.min(0.8, normalizedImbalance * normalizedImbalance * 0.8 + 0.1);
-        
+      if (imbalanceForColor !== null && imbalanceForColor !== undefined) {
         // Use the same colors as the background but fully opaque for the box
-        boxColor = currentBar.perpImbalance >= 0 ? '#00bcd4' : '#ff5252';
+        boxColor = imbalanceForColor >= 0 ? '#00bcd4' : '#ff5252';
       }
       
       // Draw the box with triangle pointer
@@ -359,13 +381,13 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
       ctx.textBaseline = 'middle';
       
       // Format current OI value
-      const currentText = currentBar.openInterest >= 1000000000 ?
-        (currentBar.openInterest / 1000000000).toFixed(2) + 'B' :
-        currentBar.openInterest >= 1000000 ?
-        (currentBar.openInterest / 1000000).toFixed(2) + 'M' :
-        currentBar.openInterest >= 1000 ?
-        (currentBar.openInterest / 1000).toFixed(1) + 'K' :
-        Math.round(currentBar.openInterest).toString();
+      const currentText = oiValueToShow >= 1000000000 ?
+        (oiValueToShow / 1000000000).toFixed(2) + 'B' :
+        oiValueToShow >= 1000000 ?
+        (oiValueToShow / 1000000).toFixed(2) + 'M' :
+        oiValueToShow >= 1000 ?
+        (oiValueToShow / 1000).toFixed(1) + 'K' :
+        Math.round(oiValueToShow).toString();
       
       ctx.fillText(currentText, x + width / 2 + triangleSize / 2, boxY);
     }

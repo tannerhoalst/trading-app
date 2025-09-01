@@ -177,11 +177,17 @@ export class PremiumIndicator extends IndicatorRenderer {
     
     // Show actual decimal values centered around 1.0
     const steps = 4; // Even number to have 1.0 in the middle
+    const fontSize = 10;
+    const halfTextHeight = fontSize / 2;
+    
     for (let i = 0; i <= steps; i++) {
       // Calculate value symmetrically around 1.0
       const deviation = maxDeviation * (1 - 2 * i / steps);
       const value = 1.0 + deviation;
-      const yPos = y + height * (i / steps);
+      let yPos = y + height * (i / steps);
+      
+      // Clamp Y position to keep text within bounds
+      yPos = Math.max(y + halfTextHeight, Math.min(y + height - halfTextHeight, yPos));
       
       // Format to show full decimal precision (like 0.999919 or 1.000101)
       const text = value.toFixed(6);
