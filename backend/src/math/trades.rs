@@ -15,12 +15,44 @@ fn current_unix_time() -> u64 {
         .as_millis() as u64
 }
 
+/// Check if it's time to reset VWAP (Monday 13:30 UTC)
+fn should_reset_vwap(current_time_ms: u64, last_reset: u64) -> bool {
+    use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
+    
+    let current_secs = (current_time_ms / 1000) as i64;
+    let last_reset_secs = (last_reset / 1000) as i64;
+    
+    // Convert to DateTime<Utc>
+    let current_dt = DateTime::from_timestamp(current_secs, 0)
+        .unwrap_or_else(|| Utc::now())
+        .naive_utc();
+    let last_reset_dt = DateTime::from_timestamp(last_reset_secs, 0)
+        .unwrap_or_else(|| Utc::now())
+        .naive_utc();
+    
+    // Check if we've crossed Monday 13:30 UTC
+    let is_past_reset_time = current_dt.weekday() == Weekday::Mon 
+        && current_dt.hour() >= 13 
+        && current_dt.minute() >= 30;
+    
+    let was_before_reset = last_reset_dt.weekday() != Weekday::Mon 
+        || last_reset_dt.hour() < 13 
+        || (last_reset_dt.hour() == 13 && last_reset_dt.minute() < 30);
+    
+    // Also check if more than 7 days have passed
+    let week_passed = (current_secs - last_reset_secs) > (7 * 24 * 60 * 60);
+    
+    (is_past_reset_time && was_before_reset) || week_passed
+}
+
 /// Enhanced candlestick builder with all indicators from PDF
 #[derive(Debug)]
 pub struct EnhancedCandlestickBuilder {
     current_candle: Option<Candle>,
     current_interval_time: Option<u64>,
     previous_candles: Vec<Candle>,
+    vwap_candles: Vec<Candle>, // Separate vector for VWAP that resets weekly
+    last_vwap_reset: u64,       // Timestamp of last VWAP reset
 
     // Trade counts and volume deltas
     current_trade_count: u64,
@@ -67,6 +99,8 @@ impl EnhancedCandlestickBuilder {
             current_candle: None,
             current_interval_time: None,
             previous_candles: Vec::with_capacity(1440), // 24 hours of 1-min candles
+            vwap_candles: Vec::with_capacity(10080), // 7 days of 1-min candles
+            last_vwap_reset: 0,
             current_trade_count: 0,
             current_perp_volume_delta: 0.0,
             current_spot_volume_delta: 0.0,
@@ -287,10 +321,25 @@ impl EnhancedCandlestickBuilder {
                 }
 
                 let now = current_unix_time();
+                
+                // Check if we need to reset VWAP (Monday 13:30 UTC)
+                if should_reset_vwap(now, self.last_vwap_reset) {
+                    self.vwap_candles.clear();
+                    self.last_vwap_reset = now;
+                    tracing::info!("VWAP reset at Monday 13:30 UTC (New York session opening)");
+                }
+                
+                // Add to VWAP candles
+                self.vwap_candles.push(finalized.clone());
+                
+                // Keep max 7 days of candles for VWAP (safety limit)
+                if self.vwap_candles.len() > 10080 {
+                    let _ = self.vwap_candles.remove(0);
+                }
 
-                // Compute deviation bands including the just-finalized candle
+                // Compute deviation bands using VWAP candles (weekly reset)
                 self.last_computed_bands =
-                    super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
+                    super::deviation::calculate_deviation_band(&self.vwap_candles, 2.5);
 
                 // Store the close price before moving finalized
                 let finalized_close = finalized.close;
