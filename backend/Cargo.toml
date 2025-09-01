@@ -1,10 +1,11 @@
 [package]
 name = "backend"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [features]
 default = []
+# Feature flag kept for backward compatibility but no longer used
 enhanced_reconnection = []
 
 [dependencies]
@@ -62,6 +63,11 @@ reqwest = { version = "0.11", default-features = false, features = ["json", "rus
 flate2 = "1.0"  # Gzip compression for storage
 zstd = "0.13"  # Better compression for archives
 
+# Memory mapping and caching
+memmap2 = "0.9"  # Memory-mapped files
+lru = "0.12"  # LRU cache for mmap files
+crossbeam-utils = "0.8"  # Utilities for lock-free programming
+
 # Performance profiling (optional)
 criterion = { version = "0.5", optional = true }
 flame = { version = "0.2", optional = true }
@@ -69,6 +75,7 @@ flame = { version = "0.2", optional = true }
 [dev-dependencies]
 proptest = "1.4"  # Property-based testing
 criterion = "0.5"  # Benchmarking
+tempfile = "3.8"  # Temporary directories for tests
 
 [profile.release]
 opt-level = 3

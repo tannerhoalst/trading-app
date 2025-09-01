@@ -93,8 +93,8 @@ impl HistoricalDataFetcher {
             // Convert to StoredTrade format
             for trade in &trades {
                 let stored_trade = StoredTrade::new(
-                    trade.price.parse().unwrap_or(0.0),
-                    trade.quantity.parse().unwrap_or(0.0),
+                    (trade.price.parse::<f64>().unwrap_or(0.0) * 100.0) as u64,
+                    (trade.quantity.parse::<f64>().unwrap_or(0.0) * 100000000.0) as u64,
                     trade.is_buyer_maker,
                     trade.timestamp,
                 );
@@ -148,8 +148,8 @@ impl HistoricalDataFetcher {
             .into_iter()
             .map(|trade| {
                 StoredTrade::new(
-                    trade.price.parse().unwrap_or(0.0),
-                    trade.quantity.parse().unwrap_or(0.0),
+                    (trade.price.parse::<f64>().unwrap_or(0.0) * 100.0) as u64,
+                    (trade.quantity.parse::<f64>().unwrap_or(0.0) * 100000000.0) as u64,
                     trade.is_buyer_maker,
                     trade.timestamp,
                 )

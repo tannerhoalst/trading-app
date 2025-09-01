@@ -51,7 +51,7 @@ impl SpotPressureCalculator {
             let mut history = self.price_history.write();
             history.push_back(price);
             if history.len() > VOLATILITY_WINDOW {
-                history.pop_front();
+                let _ = history.pop_front();
             }
         }
 
@@ -133,6 +133,7 @@ impl SpotPressureCalculator {
     }
 
     /// Reset cumulative pressure (e.g., at session start)
+    #[allow(dead_code)]
     pub fn reset(&self) {
         *self.cumulative_pressure.write() = 0.0;
         self.price_history.write().clear();

@@ -14,6 +14,15 @@ use tracing::{debug, error, info, warn};
 use super::historical::HistoricalDataFetcher;
 use crate::storage::StoredTrade;
 
+/// Get current Unix timestamp in milliseconds
+pub fn current_unix_time() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 /// Tracks the state of a WebSocket connection
 #[derive(Debug, Clone)]
 pub struct ConnectionState {
@@ -348,13 +357,4 @@ impl ConnectionManager {
             }
         }
     }
-}
-
-/// Helper function to get current Unix timestamp in milliseconds
-fn current_unix_time() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }

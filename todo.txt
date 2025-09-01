@@ -1,3 +1,89 @@
 at the end of the 24 hour stream, backend getting disconnected. 
 
 (making tape speed, and premium stop plotting?)
+
+
+[{
+	"resource": "/Users/tdh/Documents/trading-app/backend/src/lockfree.rs",
+	"owner": "rustc",
+	"code": {
+		"value": "Click for full compiler diagnostic",
+		"target": {
+			"$mid": 1,
+			"path": "/diagnostic message [0]",
+			"scheme": "rust-analyzer-diagnostics-view",
+			"query": "0",
+			"fragment": "file:///Users/tdh/Documents/trading-app/backend/src/lockfree.rs"
+		}
+	},
+	"severity": 8,
+	"message": "failed to resolve: use of undeclared type `Arc`\nuse of undeclared type `Arc`",
+	"source": "rustc",
+	"startLineNumber": 155,
+	"startColumn": 22,
+	"endLineNumber": 155,
+	"endColumn": 25,
+	"relatedInformation": [
+		{
+			"startLineNumber": 150,
+			"startColumn": 5,
+			"endLineNumber": 150,
+			"endColumn": 5,
+			"message": "consider importing one of these structs: `use crate::Arc;\n`, `use std::sync::Arc;\n`",
+			"resource": "/Users/tdh/Documents/trading-app/backend/src/lockfree.rs"
+		}
+	],
+	"origin": "extHost1"
+},{
+	"resource": "/Users/tdh/Documents/trading-app/backend/src/lockfree.rs",
+	"owner": "rustc",
+	"code": {
+		"value": "Click for full compiler diagnostic",
+		"target": {
+			"$mid": 1,
+			"path": "/diagnostic message [2]",
+			"scheme": "rust-analyzer-diagnostics-view",
+			"query": "2",
+			"fragment": "file:///Users/tdh/Documents/trading-app/backend/src/lockfree.rs"
+		}
+	},
+	"severity": 8,
+	"message": "failed to resolve: use of undeclared type `Arc`\nuse of undeclared type `Arc`",
+	"source": "rustc",
+	"startLineNumber": 189,
+	"startColumn": 21,
+	"endLineNumber": 189,
+	"endColumn": 24,
+	"relatedInformation": [
+		{
+			"startLineNumber": 150,
+			"startColumn": 5,
+			"endLineNumber": 150,
+			"endColumn": 5,
+			"message": "consider importing one of these structs: `use crate::Arc;\n`, `use std::sync::Arc;\n`",
+			"resource": "/Users/tdh/Documents/trading-app/backend/src/lockfree.rs"
+		}
+	],
+	"origin": "extHost1"
+},{
+	"resource": "/Users/tdh/Documents/trading-app/backend/src/lockfree.rs",
+	"owner": "rustc",
+	"code": {
+		"value": "Click for full compiler diagnostic",
+		"target": {
+			"$mid": 1,
+			"path": "/diagnostic message [3]",
+			"scheme": "rust-analyzer-diagnostics-view",
+			"query": "3",
+			"fragment": "file:///Users/tdh/Documents/trading-app/backend/src/lockfree.rs"
+		}
+	},
+	"severity": 8,
+	"message": "failed to resolve: use of undeclared type `MpmcQueue`\nuse of undeclared type `MpmcQueue`",
+	"source": "rustc",
+	"startLineNumber": 189,
+	"startColumn": 30,
+	"endLineNumber": 189,
+	"endColumn": 39,
+	"origin": "extHost1"
+}]

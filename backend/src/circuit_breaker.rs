@@ -110,9 +110,9 @@ impl CircuitBreaker {
             CircuitState::Open => {
                 let mut metrics = self.metrics.lock();
                 metrics.rejected_requests += 1;
-                Err(TradingError::CircuitBreakerOpen {
-                    service: self.name.clone(),
-                })
+                Err(TradingError::CircuitBreakerOpen(
+                    format!("Circuit breaker '{}' is open", self.name)
+                ))
             }
             CircuitState::HalfOpen => {
                 if state.half_open_requests < self.config.half_open_max_requests {
@@ -121,9 +121,9 @@ impl CircuitBreaker {
                 } else {
                     let mut metrics = self.metrics.lock();
                     metrics.rejected_requests += 1;
-                    Err(TradingError::CircuitBreakerOpen {
-                        service: self.name.clone(),
-                    })
+                    Err(TradingError::CircuitBreakerOpen(
+                        format!("Circuit breaker '{}' half-open limit reached", self.name)
+                    ))
                 }
             }
         }

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "cargo *"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

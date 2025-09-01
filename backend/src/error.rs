@@ -1,49 +1,45 @@
+//! Simple, efficient error handling for the trading backend
+
 use thiserror::Error;
 
-/// Professional error types for the trading backend
 #[derive(Error, Debug)]
+#[allow(dead_code)]
 pub enum TradingError {
-    #[error("WebSocket connection error: {0}")]
+    #[error("WebSocket error: {0}")]
     WebSocketError(String),
-
-    #[error("Data storage error: {0}")]
+    
+    #[error("Storage error: {0}")]
     StorageError(#[from] std::io::Error),
-
+    
+    #[error("API error: {0}")]
+    ApiError(String),
+    
     #[error("Serialization error: {0}")]
     SerializationError(#[from] serde_json::Error),
-
-    #[error("API request failed: {0}")]
-    ApiError(#[from] reqwest::Error),
-
-    #[error("Invalid trade data: {reason}")]
-    InvalidTradeData { reason: String },
-
-    #[error("Circuit breaker open for {service}")]
-    CircuitBreakerOpen { service: String },
-
-    #[error("Rate limit exceeded: {limit} requests per {window_seconds} seconds")]
-    RateLimitExceeded { limit: u32, window_seconds: u64 },
-
-    #[error("Buffer overflow: max size {max_size} exceeded")]
-    BufferOverflow { max_size: usize },
-
-    #[error("Historical data gap detected: {gap_ms}ms between {start} and {end}")]
-    DataGap { gap_ms: u64, start: u64, end: u64 },
-
-    #[error("Invalid configuration: {0}")]
-    ConfigError(String),
-
-    #[error("Metrics collection error: {0}")]
+    
+    #[error("Invalid trade data: {0}")]
+    InvalidTradeData(String),
+    
+    #[error("Circuit breaker open: {0}")]
+    CircuitBreakerOpen(String),
+    
+    #[error("Rate limit exceeded: {0}")]
+    RateLimitExceeded(String),
+    
+    #[error("Metrics error: {0}")]
     MetricsError(String),
-
-    #[error("Channel send error")]
-    ChannelError,
-}
-
-impl From<tokio::sync::broadcast::error::SendError<String>> for TradingError {
-    fn from(_: tokio::sync::broadcast::error::SendError<String>) -> Self {
-        TradingError::ChannelError
-    }
+    
+    #[error("Configuration error: {0}")]
+    ConfigError(String),
+    
+    #[error("Buffer overflow")]
+    BufferOverflow,
+    
+    #[error("Data gap detected: start={0}, end={1}")]
+    DataGap(u64, u64),
+    
+    #[error("System error: {0}")]
+    SystemError(String),
 }
 
 pub type Result<T> = std::result::Result<T, TradingError>;

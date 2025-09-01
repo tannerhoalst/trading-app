@@ -429,11 +429,60 @@ impl RollingWeeklyData {
             let idx = (self.start_index + i) % self.data.len();
             if let Some(data) = &self.data[idx] {
                 // Insert or update - BTreeMap will keep the last value for each key
-                candles.insert(data.candle_open_time, data.clone());
+                let _ = candles.insert(data.candle_open_time, data.clone());
             }
         }
 
         // Return values in order (BTreeMap maintains sorted order)
         candles.into_values().collect()
+    }
+    
+    /// Get the current number of items in the buffer
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    
+    /// Check if the buffer is empty
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    
+    /// Clean up old data to free memory
+    /// Removes the oldest 10% of data when called
+    pub fn cleanup_old_data(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        
+        // Remove oldest 10% of data
+        let to_remove = std::cmp::max(1, self.len / 10);
+        
+        for _ in 0..to_remove {
+            if self.len == 0 {
+                break;
+            }
+            
+            // Clear the oldest entry
+            let idx = self.start_index;
+            if self.data[idx].is_some() {
+                // Update segment trees to remove this value
+                self.perp_imbalance_tree.update(idx, 0.0);
+                self.tape_speed_tree.update(idx, 0);
+                self.open_interest_tree.update(idx, 0.0);
+                self.premium_tree.update(idx, 0.0);
+            }
+            
+            self.data[idx] = None;
+            self.start_index = (self.start_index + 1) % self.data.len();
+            self.len -= 1;
+        }
+        
+        // Recalculate all relative values after cleanup
+        self.recalc_perp_relative();
+        self.recalc_tape_relative();
+        self.recalc_open_interest_relative();
+        self.recalc_premium_relative();
+        
+        tracing::info!("Cleaned up {} old entries from buffer", to_remove);
     }
 }

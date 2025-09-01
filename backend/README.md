@@ -4,12 +4,21 @@ High-performance Rust backend for collecting and serving real-time cryptocurrenc
 
 ## Features
 
+### Core Features (Always Enabled)
 - 🚀 **Real-time WebSocket streams** from Binance (spot & futures)
 - 💾 **Persistent storage** - Never lose data, even on restarts
 - 📊 **REST API** for historical data queries
-- 🔄 **Auto-reconnection** with exponential backoff
+- 🔄 **Enhanced auto-reconnection** with exponential backoff and gap filling
 - 📈 **Technical indicators** - Volume delta, deviation bands, tape speed
 - 🎯 **Memory efficient** - Runs on Raspberry Pi with 1GB RAM
+
+### Professional Features (Default Since v0.2.0)
+- 🛡️ **Circuit breakers** - Automatic failure protection for external services
+- 📊 **Health monitoring** - Real-time health checks and system metrics
+- 📈 **Prometheus metrics** - Production-grade observability
+- 🔄 **Connection management** - Smart reconnection with gap detection
+- 📝 **Structured logging** - JSON/Pretty/Compact output formats
+- ⚙️ **Configuration management** - TOML-based config with environment overrides
 
 ## Architecture
 
@@ -158,9 +167,35 @@ Each trade record:
 
 ## Configuration
 
+### Configuration File (config.toml)
+Create an optional `config.toml` file in the backend directory:
+```toml
+[server]
+host = "0.0.0.0"
+port = 3001
+
+[binance]
+spot_url = "wss://stream.binance.com:9443/ws/btcusdt@trade"
+futures_url = "wss://fstream.binance.com/stream"
+reconnect_delay_ms = 5000
+max_reconnect_delay_ms = 60000
+
+[monitoring]
+log_level = "info"
+log_format = "compact"  # json, pretty, or compact
+metrics_enabled = true
+metrics_port = 9090
+health_check_interval_secs = 30
+
+[performance]
+memory_limit_mb = 500
+channel_buffer_size = 100
+```
+
 ### Environment Variables
 - `RUST_LOG` - Logging level (error, warn, info, debug, trace)
 - `DATA_DIR` - Custom data directory (default: `trade_data`)
+- `CONFIG_PATH` - Path to config.toml file
 
 ### WebSocket Settings
 - Spot stream: `wss://stream.binance.com:9443/ws/btcusdt@trade`
@@ -198,7 +233,10 @@ backend/
 ├── src/
 │   ├── main.rs              # Entry point & server setup
 │   ├── websocket/
-│   │   ├── binance.rs       # Binance WebSocket client
+│   │   ├── binance.rs       # Enhanced WebSocket client with reconnection
+│   │   ├── binance_legacy.rs # Legacy implementation (deprecated)
+│   │   ├── connection_manager.rs # Smart connection management
+│   │   ├── historical.rs    # Historical data gap filling
 │   │   └── outbound.rs      # Client WebSocket server
 │   ├── math/
 │   │   ├── rolling_week.rs  # 7-day rolling calculations
@@ -206,7 +244,12 @@ backend/
 │   │   └── types.rs         # Data structures
 │   ├── storage/
 │   │   └── mod.rs           # Disk persistence
-│   └── router.rs            # REST API routes
+│   ├── router.rs            # REST API routes
+│   ├── circuit_breaker.rs   # Circuit breaker pattern
+│   ├── config.rs            # Configuration management
+│   ├── error.rs             # Error types
+│   ├── health.rs            # Health monitoring
+│   └── metrics.rs           # Prometheus metrics
 ├── Cargo.toml               # Dependencies
 └── README.md               # This file
 ```
@@ -232,7 +275,16 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # Clone and build
 git clone https://github.com/YOUR_USERNAME/trading-app.git
 cd trading-app/backend
+
+# Build with all professional features (default since v0.2.0)
 cargo build --release
+
+# The release build includes:
+# - Automatic reconnection with gap filling
+# - Circuit breakers for failure protection  
+# - Health monitoring endpoints
+# - Prometheus metrics
+# - Smart connection management
 ```
 
 ### Testing
@@ -276,6 +328,20 @@ FROM debian:bookworm-slim
 COPY --from=builder /app/target/release/backend /usr/local/bin/
 CMD ["backend"]
 ```
+
+## Version History
+
+### v0.2.0 (Current)
+- **BREAKING**: Enhanced reconnection is now the default behavior
+- All professional features are enabled by default
+- Circuit breakers, health monitoring, and metrics included in standard build
+- Automatic gap detection and historical data recovery
+- Smart connection management with exponential backoff
+- Removed need for `--features enhanced_reconnection` flag
+
+### v0.1.0
+- Initial release with basic WebSocket connectivity
+- Optional enhanced features via feature flag
 
 ## Monitoring
 

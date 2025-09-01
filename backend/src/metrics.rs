@@ -219,8 +219,8 @@ mod tests {
         assert_eq!(stats.get("spot"), Some(&2));
         assert_eq!(stats.get("perp"), Some(&1));
 
-        // Test uptime
-        assert!(collector.uptime_seconds() >= 0);
+        // Test uptime - just verify it doesn't panic
+        let _ = collector.uptime_seconds();
     }
 
     #[test]

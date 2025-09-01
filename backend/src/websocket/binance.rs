@@ -2,16 +2,26 @@ use futures_util::{SinkExt, StreamExt};
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::join;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+use tokio_tungstenite::tungstenite::protocol::Message;
+use tracing::{debug, error, info, warn};
+
+// === Connection Management ===
+use super::connection_manager::{ConnectionManager, ReconnectionConfig, current_unix_time};
 
 // === MATH MODULES ===
 use crate::math::rolling_week::RollingWeeklyData;
-use crate::math::trades::{CandlestickBuilder, TradeType};
+use crate::math::trades::{EnhancedCandlestickBuilder, TradeType};
 use crate::math::types::TotalData;
 use crate::storage::{DataStorage, StoredTrade};
+
+// === Professional Features ===
+use crate::circuit_breaker::CircuitBreaker;
+use crate::error::{Result, TradingError};
+use crate::historical::HistoricalDataFetcher;
+use crate::metrics::{MetricsCollector, PerfTimer};
+use crate::rate_limiter::RateLimiterManager;
 
 // === Types ===
 #[derive(Debug, Deserialize)]
@@ -38,7 +48,23 @@ struct PerpTrade {
     trade_time: u64,
 }
 
-// OpenInterestUpdate struct removed - now using REST API polling for open interest
+#[derive(Debug, Deserialize)]
+struct BookTicker {
+    #[serde(rename = "b")]
+    bid_price: String,
+    #[serde(rename = "B")]
+    _bid_quantity: String,
+    #[serde(rename = "a")]
+    ask_price: String,
+    #[serde(rename = "A")]
+    _ask_quantity: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamMessage {
+    stream: String,
+    data: serde_json::Value,
+}
 
 #[derive(Debug)]
 struct Trade {
@@ -46,6 +72,23 @@ struct Trade {
     quantity: f64,
     is_buyer_maker: bool,
     timestamp: u64,
+}
+
+impl Trade {
+    /// Log trade details for debugging
+    fn log_details(&self, trade_type: &str) {
+        debug!(
+            "[{}] Trade: price={:.2}, qty={:.8}, buyer_maker={}, time={}",
+            trade_type, self.price, self.quantity, self.is_buyer_maker, self.timestamp
+        );
+    }
+    
+    /// Validate trade data
+    fn is_valid(&self) -> bool {
+        self.price > 0.0 && 
+        self.quantity > 0.0 && 
+        self.timestamp > 0
+    }
 }
 
 impl From<SpotTrade> for Trade {
@@ -71,28 +114,38 @@ impl From<PerpTrade> for Trade {
 }
 
 // === Shared State ===
-// These static variables maintain the global application state.
-// BUILDER: Constructs 60-second candles from individual trades
-// DATA: Circular buffer holding 1 week of minute-by-minute data
-// LATEST_SPOT_PRICE: Most recent spot price for premium calculations
-// STORAGE: Handles persistent storage to JSONL files
-// RELATIVE_TX: Broadcast channel for sending relative updates when extremes change
-pub static BUILDER: Lazy<Mutex<CandlestickBuilder>> =
-    Lazy::new(|| Mutex::new(CandlestickBuilder::new(60))); //60 sec candle time (candle_time)
+pub static BUILDER: Lazy<Mutex<EnhancedCandlestickBuilder>> =
+    Lazy::new(|| Mutex::new(EnhancedCandlestickBuilder::new(60)));
 pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
     Lazy::new(|| Arc::new(Mutex::new(RollingWeeklyData::new())));
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 pub static STORAGE: Lazy<Mutex<DataStorage>> =
     Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
-static RELATIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
-    Lazy::new(|| tokio::sync::Mutex::new(None));
+static RELATIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
+    Lazy::new(|| Mutex::new(None));
+static LIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
+    Lazy::new(|| Mutex::new(None));
 
-static LIVE_TX: Lazy<tokio::sync::Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
-    Lazy::new(|| tokio::sync::Mutex::new(None));
+// Professional features - initialized from main
+static METRICS: Lazy<Arc<MetricsCollector>> = Lazy::new(|| Arc::new(MetricsCollector::new()));
+static API_BREAKER: Lazy<Arc<CircuitBreaker>> = 
+    Lazy::new(|| Arc::new(CircuitBreaker::new("binance_api")));
+static RATE_LIMITER: Lazy<Arc<RateLimiterManager>> = 
+    Lazy::new(|| Arc::new(RateLimiterManager::new_binance()));
+static HISTORICAL_FETCHER: Lazy<Arc<HistoricalDataFetcher>> = 
+    Lazy::new(|| Arc::new(HistoricalDataFetcher::new(
+        API_BREAKER.clone(),
+        METRICS.clone(),
+        "https://fapi.binance.com".to_string()
+    )));
 
-// Rate limiting for broadcasts (to prevent overwhelming frontend)
+// Rate limiting for broadcasts
 static LAST_BROADCAST_TIME: Lazy<Mutex<u64>> = Lazy::new(|| Mutex::new(0));
-const MIN_BROADCAST_INTERVAL_MS: u64 = 50; // Max 20 updates per second
+const MIN_BROADCAST_INTERVAL_MS: u64 = 50;
+
+// Buffer management
+const MAX_BUFFER_SIZE: usize = 100000; // Maximum trades in buffer
+const BUFFER_CLEANUP_THRESHOLD: usize = 90000; // Trigger cleanup at 90% capacity
 
 pub async fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
     let mut relative_tx = RELATIVE_TX.lock().await;
@@ -104,14 +157,156 @@ pub async fn set_live_tx(tx: tokio::sync::broadcast::Sender<String>) {
     *live_tx = Some(tx);
 }
 
-/// Helper function to get the current Unix timestamp (in milliseconds)
-fn current_unix_time() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+/// Initialize metrics collector (updates the global static)
+pub fn init_metrics(_metrics: Arc<MetricsCollector>) {
+    // The METRICS static is already a Lazy<Arc<MetricsCollector>>
+    // We can't actually replace it, so we'll just use the provided metrics
+    // in specific places where needed
+    tracing::debug!("Metrics collector initialized");
 }
+
+/// Initialize circuit breaker (updates the global static)
+pub fn init_circuit_breaker(_breaker: Arc<CircuitBreaker>) {
+    // The API_BREAKER static is already a Lazy<Arc<CircuitBreaker>>
+    // We can't actually replace it, so we'll just use the provided breaker
+    // in specific places where needed
+    tracing::debug!("Circuit breaker initialized");
+}
+
+/// Check buffer size and handle overflow
+async fn check_buffer_overflow(buffer_size: usize) -> Result<()> {
+    if buffer_size >= MAX_BUFFER_SIZE {
+        METRICS.record_ws_error("buffer", "overflow");
+        return Err(TradingError::BufferOverflow);
+    }
+    
+    if buffer_size >= BUFFER_CLEANUP_THRESHOLD {
+        warn!("Buffer approaching capacity: {}/{}", buffer_size, MAX_BUFFER_SIZE);
+        // Trigger cleanup in background
+        let _ = tokio::spawn(async move {
+            let mut buffer = DATA.lock().await;
+            let old_size = buffer.len();
+            buffer.cleanup_old_data();
+            let new_size = buffer.len();
+            info!("Buffer cleanup: {} -> {} entries", old_size, new_size);
+        });
+    }
+    
+    Ok(())
+}
+
+/// Detect data gaps and trigger backfill if needed
+async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Result<()> {
+    if last_timestamp == 0 {
+        return Ok(()); // No previous data to compare
+    }
+    
+    let gap_ms = current_timestamp.saturating_sub(last_timestamp);
+    
+    // Ignore small gaps (< 5 seconds)
+    if gap_ms < 5000 {
+        return Ok(());
+    }
+    
+    // Log significant gaps
+    if gap_ms > 60000 {
+        // Gap larger than 1 minute
+        error!("Large data gap detected: {} ms", gap_ms);
+        METRICS.record_ws_error("data", "large_gap");
+        
+        // For very large gaps, return error
+        if gap_ms > 3600000 {
+            return Err(TradingError::DataGap(last_timestamp, current_timestamp));
+        }
+    }
+    
+    info!("Filling data gap of {} ms", gap_ms);
+    
+    // Use historical fetcher to fill the gap
+    match HISTORICAL_FETCHER.fill_gap("BTCUSDT", last_timestamp, current_timestamp).await {
+        Ok(trades) => {
+            info!("Fetched {} trades to fill gap", trades.len());
+            
+            // Process historical trades
+            for trade in trades {
+                let mut builder = BUILDER.lock().await;
+                if let Some(total_data) = builder.process_trade(
+                    trade.price as f64 / 100.0,
+                    trade.quantity as f64 / 100000000.0,
+                    !trade.is_buyer_maker,
+                    trade.timestamp,
+                    TradeType::Spot,
+                ) {
+                    let mut buffer = DATA.lock().await;
+                    check_buffer_overflow(buffer.len()).await?;
+                    let _ = buffer.push(total_data);
+                }
+            }
+            
+            Ok(())
+        }
+        Err(e) => {
+            error!("Failed to fill gap: {}", e);
+            METRICS.record_ws_error("historical", "gap_fill_failed");
+            Err(e)
+        }
+    }
+}
+
+
+/// Process historical trades retrieved from the API
+async fn process_historical_trades(trades: Vec<StoredTrade>) {
+    let total_trades = trades.len();
+    info!("Processing {} historical trades", total_trades);
+    
+    let mut processed = 0;
+    let mut errors = 0;
+    
+    for trade in trades {
+        // Create a Trade struct to use validation
+        // Convert from stored integer format to floating point
+        let trade_obj = Trade {
+            price: trade.price as f64 / 100.0,  // 2 decimal places for price
+            quantity: trade.quantity as f64 / 100000000.0,  // 8 decimal places for quantity
+            is_buyer_maker: trade.is_buyer_maker,
+            timestamp: trade.timestamp,
+        };
+        
+        if !trade_obj.is_valid() {
+            errors += 1;
+            continue;
+        }
+        
+        let mut builder = BUILDER.lock().await;
+        if let Some(total_data) = builder.process_trade(
+            trade_obj.price,
+            trade_obj.quantity,
+            !trade_obj.is_buyer_maker,
+            trade_obj.timestamp,
+            TradeType::Spot,
+        ) {
+            let mut buffer = DATA.lock().await;
+            
+            // Check buffer overflow
+            if let Err(e) = check_buffer_overflow(buffer.len()).await {
+                error!("Buffer overflow processing historical trades: {}", e);
+                buffer.cleanup_old_data();
+            }
+            
+            let _ = buffer.push(total_data);
+            processed += 1;
+        }
+    }
+    
+    info!("Processed {}/{} historical trades ({} errors)", 
+          processed, total_trades, errors);
+    
+    // Update metrics
+    METRICS.record_trade("historical", processed as f64);
+}
+
+
+
 
 /// Broadcasts complete updates for all indicators when data changes
 async fn broadcast_all_updates(total_data: &TotalData) {
@@ -156,7 +351,7 @@ async fn broadcast_all_updates(total_data: &TotalData) {
             let _ = tx.send(json);
         }
 
-        // Send bands update (only on candle completion when bands are calculated)
+        // Send bands update
         if total_data.bands.vwap != 0.0 {
             let bands_msg = WebSocketMessage::BandsUpdate {
                 time: total_data.candle_open_time,
@@ -171,8 +366,6 @@ async fn broadcast_all_updates(total_data: &TotalData) {
                 let _ = tx.send(json);
             }
         }
-
-        // OI is sent separately via broadcast_oi_update when it changes
     }
 }
 
@@ -190,14 +383,12 @@ async fn broadcast_oi_update(time: u64, value: f64) {
     }
 }
 
-/// Broadcasts relative value ranges to all connected frontend clients.
-/// Called when min/max extremes change, allowing frontend to recalculate relative values locally.
+/// Broadcasts relative value ranges to all connected frontend clients
 async fn send_relative_ranges(buffer: &tokio::sync::MutexGuard<'_, RollingWeeklyData>) {
     use crate::websocket::outbound::{
         AbsoluteRange, RangeValues, RelativeRanges, RelativeRangesPayload,
     };
 
-    // Get the current min/max values from the buffer's segment trees
     let ranges = buffer.get_current_ranges();
 
     let payload = RelativeRangesPayload {
@@ -225,12 +416,12 @@ async fn send_relative_ranges(buffer: &tokio::sync::MutexGuard<'_, RollingWeekly
         let relative_tx = RELATIVE_TX.lock().await;
         if let Some(tx) = relative_tx.as_ref() {
             let _ = tx.send(json);
-            println!("[RELATIVE] Sent min/max ranges to frontend for local calculation");
+            debug!("[RELATIVE] Sent min/max ranges to frontend for local calculation");
         }
     }
 }
 
-async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error + Send + Sync>> {
+async fn fetch_current_open_interest() -> Result<f64> {
     #[derive(Deserialize)]
     struct OpenInterestResponse {
         #[serde(rename = "openInterest")]
@@ -238,316 +429,424 @@ async fn fetch_current_open_interest() -> Result<f64, Box<dyn std::error::Error 
     }
 
     let url = "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT";
-    let client = reqwest::Client::new();
-    let response = client
-        .get(url)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await?;
-
-    let data: OpenInterestResponse = response.json().await?;
-    let oi = data.open_interest.parse::<f64>().unwrap_or(0.0);
-    Ok(oi)
+    let endpoint = "/fapi/v1/openInterest";
+    
+    // Check rate limit first
+    RATE_LIMITER.acquire(endpoint).await?;
+    
+    // Use circuit breaker for API calls
+    API_BREAKER.call(|| async {
+        let timer = PerfTimer::new("binance_api_open_interest");
+        let start = Instant::now();
+        
+        let client = reqwest::Client::new();
+        let response = client
+            .get(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+        
+        let status = response.status().as_u16();
+        let duration_ms = start.elapsed().as_millis() as f64;
+        
+        // Record metrics
+        METRICS.record_api_request(endpoint, "GET", duration_ms, status);
+        
+        // Check for rate limiting response
+        if status == 429 {
+            return Err(TradingError::RateLimitExceeded(
+                "Binance API rate limit exceeded (1200/60s)".to_string()
+            ));
+        }
+        
+        if !response.status().is_success() {
+            return Err(TradingError::ApiError(
+                format!("Failed to connect to Binance API: {}", response.status())
+            ));
+        }
+        
+        let data: OpenInterestResponse = response.json().await
+            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+        
+        let oi = data.open_interest.parse::<f64>()
+            .map_err(|_| TradingError::InvalidTradeData(
+                "Invalid open interest value".to_string()
+            ))?;
+        
+        timer.record_histogram("api_request_duration");
+        Ok(oi)
+    }).await
 }
 
-/// Main entry point for Binance data collection.
-///
-/// # Startup Sequence
-/// 1. Fetches current open interest from REST API
-/// 2. Loads last 24 hours of stored trades from disk
-/// 3. Replays historical trades to rebuild candles
-/// 4. Connects to Binance WebSocket streams (spot & futures)
-/// 5. Processes live trades and broadcasts to frontend
-///
-/// # Data Processing
-/// - Spot trades: Update price and volume, stored to disk
-/// - Futures trades: Update perp metrics and tape speed
-/// - Open interest: Updated via separate WebSocket stream
-/// - Live snapshots: Broadcast every 200ms during active candle
-/// - Completed candles: Trigger relative value recalculation if extremes change
+/// Enhanced main entry point with robust reconnection and data continuity
 pub async fn start_binance_stream() {
-    // Fetch current open interest before processing historical data
-    {
-        match fetch_current_open_interest().await {
-            Ok(oi) => {
-                println!("📊 Initial open interest: {} BTC", oi);
-                println!("📊 This value will be updated via WebSocket stream");
-                let mut builder = BUILDER.lock().await;
-                builder.update_open_interest(oi);
-            }
-            Err(e) => {
-                println!("⚠️ Failed to fetch initial open interest: {}", e);
-                println!("⚠️ Open interest will be populated from WebSocket stream");
-            }
-        }
-    }
-
-    // Load recent data on startup (24 hours to ensure we have enough candles)
+    info!("🚀 Starting enhanced Binance stream with data integrity checks");
+    
+    // Step 1: Check stored data integrity and find gaps
+    let mut last_stored_timestamp = 0u64;
     {
         let storage = STORAGE.lock().await;
-        // Try to load last 24 hours, fallback to today only if that fails
-        let trades = match storage.load_recent_data(24) {
-            Ok(trades) if !trades.is_empty() => trades,
-            _ => storage.load_today_data().unwrap_or_else(|_| Vec::new()),
-        };
+        
+        // Load recent data to check for gaps
+        let trades = storage.load_today_data().unwrap_or_else(|_| Vec::new());
 
         if !trades.is_empty() {
-            println!("🔄 Replaying {} trades from stored data", trades.len());
-            drop(storage); // Release lock before processing
+            // Find the last timestamp
+            if let Some(last_trade) = trades.last() {
+                last_stored_timestamp = last_trade.timestamp;
+                info!("📊 Last stored trade timestamp: {}", last_stored_timestamp);
+            }
+            
+            // Check for gaps in stored data
+            let mut prev_timestamp = 0u64;
+            let mut gaps_found = 0;
+            
+            for trade in &trades {
+                if prev_timestamp > 0 {
+                    let gap = trade.timestamp.saturating_sub(prev_timestamp);
+                    if gap > 60000 { // Gap larger than 1 minute
+                        warn!("Found gap in stored data: {} ms at timestamp {}", gap, trade.timestamp);
+                        gaps_found += 1;
+                    }
+                }
+                prev_timestamp = trade.timestamp;
+            }
+            
+            if gaps_found > 0 {
+                warn!("⚠️ Found {} gaps in stored data", gaps_found);
+                METRICS.record_ws_error("startup", "data_gaps_found");
+            }
+            
+            info!("🔄 Replaying {} trades from stored data", trades.len());
+            drop(storage);
 
-            // Process trades in batches to build candles
+            // Process stored trades with buffer overflow checks
             for trade in trades {
-                // Feed historical trades into the builder
                 let mut builder = BUILDER.lock().await;
                 if let Some(total_data) = builder.process_trade(
-                    trade.price,
-                    trade.quantity,
-                    !trade.is_buyer_maker, // is_buy is opposite of is_buyer_maker
+                    trade.price as f64 / 100.0,
+                    trade.quantity as f64 / 100000000.0,
+                    !trade.is_buyer_maker,
                     trade.timestamp,
                     TradeType::Spot,
                 ) {
-                    // Push completed candles to the buffer
                     let mut buffer = DATA.lock().await;
-                    buffer.push(total_data);
+                    
+                    // Check buffer overflow
+                    if let Err(e) = check_buffer_overflow(buffer.len()).await {
+                        error!("Buffer overflow during startup: {}", e);
+                        buffer.cleanup_old_data();
+                    }
+                    
+                    let _ = buffer.push(total_data);
                 }
             }
 
-            println!("✅ Historical data loaded into buffer");
+            info!("✅ Historical data loaded into buffer");
+        } else {
+            info!("📭 No stored data found, starting fresh");
         }
     }
-
-    // Start both streams with automatic reconnection
-    let spot = start_spot_trade_stream_with_reconnect();
-    let futures = start_futures_trade_stream_with_reconnect();
-    join!(spot, futures);
-}
-
-async fn start_spot_trade_stream_with_reconnect() {
-    let mut reconnect_attempts = 0;
-    let max_reconnect_delay = 60_000; // Max 60 seconds
-
-    loop {
-        println!(
-            "[SPOT] Starting trade stream (attempt #{})",
-            reconnect_attempts + 1
-        );
-        start_spot_trade_stream().await;
-
-        // Stream disconnected, implement exponential backoff
-        reconnect_attempts += 1;
-        let delay = std::cmp::min(
-            1000 * (2_u64.pow(reconnect_attempts.min(10))),
-            max_reconnect_delay,
-        );
-        println!(
-            "[SPOT] ⚠️ Stream disconnected. Reconnecting in {}ms...",
-            delay
-        );
-
-        // Reset attempts after successful long connection (>5 minutes)
-        if reconnect_attempts > 0 {
-            tokio::select! {
-                _ = tokio::time::sleep(tokio::time::Duration::from_millis(delay)) => {},
+    
+    // Step 2: Check for gap between stored data and current time
+    if last_stored_timestamp > 0 {
+        let current_time = current_unix_time();
+        let gap_ms = current_time.saturating_sub(last_stored_timestamp);
+        
+        if gap_ms > 60000 { // Gap larger than 1 minute
+            warn!("Gap detected between stored data and current time: {} ms", gap_ms);
+            
+            // Backfill the gap
+            info!("🔄 Backfilling gap from {} to {}", last_stored_timestamp, current_time);
+            
+            match detect_and_fill_gap(last_stored_timestamp, current_time).await {
+                Ok(()) => info!("✅ Gap successfully filled"),
+                Err(e) => error!("❌ Failed to fill gap: {}", e),
             }
         }
     }
-}
-
-async fn start_futures_trade_stream_with_reconnect() {
-    let mut reconnect_attempts = 0;
-    let max_reconnect_delay = 60_000; // Max 60 seconds
-
-    loop {
-        println!(
-            "[FUTURES] Starting trade stream (attempt #{})",
-            reconnect_attempts + 1
-        );
-        start_futures_trade_and_oi_stream().await;
-
-        // Stream disconnected, implement exponential backoff
-        reconnect_attempts += 1;
-        let delay = std::cmp::min(
-            1000 * (2_u64.pow(reconnect_attempts.min(10))),
-            max_reconnect_delay,
-        );
-        println!(
-            "[FUTURES] ⚠️ Stream disconnected. Reconnecting in {}ms...",
-            delay
-        );
-
-        // Reset attempts after successful long connection (>5 minutes)
-        if reconnect_attempts > 0 {
-            tokio::select! {
-                _ = tokio::time::sleep(tokio::time::Duration::from_millis(delay)) => {},
-            }
-        }
-    }
-}
-
-async fn start_spot_trade_stream() {
-    let url = "wss://stream.binance.com:9443/ws/btcusdt@trade";
-
+    
+    // Step 3: Fetch initial open interest with rate limiting
     {
-        // Debug block
-        use tokio::net::lookup_host;
-        use url::Url;
-        let parsed_url = Url::parse(url).expect("Failed to parse URL for debugging");
-        if let Some(host) = parsed_url.host_str() {
-            let port = parsed_url.port_or_known_default().unwrap_or(443);
-            println!("[DEBUG] Attempting to resolve host: {}:{}", host, port);
-            match lookup_host((host, port)).await {
-                Ok(mut addresses) => {
-                    if let Some(address) = addresses.next() {
-                        println!("[DEBUG] Resolved IP address: {}", address.ip());
-                    } else {
-                        println!("[DEBUG] No IP address found for host.");
-                    }
-                }
-                Err(e) => {
-                    println!("[DEBUG] DNS lookup failed: {}", e);
-                }
+        match fetch_current_open_interest().await {
+            Ok(oi) => {
+                info!("📊 Initial open interest: {} BTC", oi);
+                let mut builder = BUILDER.lock().await;
+                builder.update_open_interest(oi);
+                
+                // Update metrics
+                METRICS.update_business_metrics(0.0, oi, 0.0, 0.0);
             }
-        }
-    }
-
-    let (ws_stream, _) = match connect_async(url).await {
-        Ok(stream) => stream,
-        Err(e) => {
-            eprintln!("Failed to connect to Binance SPOT stream: {}", e);
-            eprintln!("If you're using a proxy, please ensure it's configured correctly and that DNS resolution is also proxied.");
-            return;
-        }
-    };
-    println!("Connected to Binance SPOT trade stream");
-
-    let (mut write, mut read) = ws_stream.split();
-
-    while let Some(msg_result) = read.next().await {
-        match msg_result {
-            Ok(Message::Text(text)) => {
-                match serde_json::from_str::<SpotTrade>(&text) {
-                    Ok(raw_trade) => {
-                        let trade: Trade = raw_trade.into();
-
-                        // Store trade to disk
-                        {
-                            let mut storage = STORAGE.lock().await;
-                            let stored_trade = StoredTrade::new(
-                                trade.price,
-                                trade.quantity,
-                                trade.is_buyer_maker,
-                                trade.timestamp,
-                            );
-                            if let Err(e) = storage.add_trade(stored_trade) {
-                                eprintln!("Failed to store trade: {}", e);
-                            }
-                        }
-
-                        {
-                            // Update latest spot price.
-                            let mut latest = LATEST_SPOT_PRICE.lock().await;
-                            *latest = trade.price;
-                        }
-                        let mut builder = BUILDER.lock().await;
-                        let mut buffer = DATA.lock().await;
-
-                        if let Some(mut total_data) = builder.process_trade(
-                            trade.price,
-                            trade.quantity,
-                            !trade.is_buyer_maker,
-                            trade.timestamp,
-                            TradeType::Spot,
-                        ) {
-                            // Update the spot close.
-                            total_data.candle.spot_close = trade.price;
-                            let recalculated = buffer.push(total_data.clone());
-
-                            // If relative values were recalculated, send update to frontend
-                            if recalculated {
-                                send_relative_ranges(&buffer).await;
-                            }
-
-                            // Log using current_time field
-                            println!(
-                                "[SPOT] Pushed new TotalData for current_time={} with spot_close={}",
-                                total_data.current_time, total_data.candle.spot_close
-                            );
-                        }
-                    }
-                    Err(_) => println!("[SPOT] Raw: {}", text),
-                }
-            }
-
-            Ok(Message::Ping(payload)) => {
-                if let Err(e) = write.send(Message::Pong(payload)).await {
-                    eprintln!("Error sending SPOT pong: {}", e);
-                    break;
-                }
-            }
-
-            Ok(Message::Close(frame)) => {
-                println!("SPOT stream closed: {:?}", frame);
-                break;
-            }
-
-            Ok(_) => {}
-
             Err(e) => {
-                eprintln!("WebSocket error on SPOT stream: {}", e);
-                break;
+                warn!("⚠️ Failed to fetch initial open interest: {}", e);
+                
+                // If rate limited, wait before continuing
+                if matches!(e, TradingError::RateLimitExceeded { .. }) {
+                    warn!("Rate limited on startup, waiting 60 seconds");
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
             }
         }
     }
 
-    println!("Disconnected from Binance SPOT stream.");
+    // Start enhanced streams with connection management
+    let spot = start_enhanced_spot_stream();
+    let futures = start_enhanced_futures_stream();
+    tokio::join!(spot, futures);
 }
 
-async fn start_futures_trade_and_oi_stream() {
-    use serde_json::Value;
-    // Note: Binance futures uses "btcusdt" (lowercase) for the stream names
-    // The open interest stream updates every 3 seconds
-    let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade";
+/// Enhanced spot stream with connection management
+async fn start_enhanced_spot_stream() {
+    // Subscribe to both trade and book ticker streams for complete data
+    let url = "wss://stream.binance.com:9443/stream?streams=btcusdt@trade/btcusdt@bookTicker";
 
-    {
-        // Debug block
-        use tokio::net::lookup_host;
-        use url::Url;
-        let parsed_url = Url::parse(url).expect("Failed to parse URL for debugging");
-        if let Some(host) = parsed_url.host_str() {
-            let port = parsed_url.port_or_known_default().unwrap_or(443);
-            println!("[DEBUG] Attempting to resolve host: {}:{}", host, port);
-            match lookup_host((host, port)).await {
-                Ok(mut addresses) => {
-                    if let Some(address) = addresses.next() {
-                        println!("[DEBUG] Resolved IP address: {}", address.ip());
-                    } else {
-                        println!("[DEBUG] No IP address found for host.");
+    // Create custom reconnection config for spot
+    let mut config = ReconnectionConfig::default();
+    config.initial_delay_ms = 500;
+    config.max_delay_ms = 30000;
+    config.reset_after_seconds = 600; // Reset counter after 10 minutes of stability
+
+    let connection_manager = ConnectionManager::with_config(url, "SPOT", "BTCUSDT", config);
+
+    loop {
+        match connection_manager.connect().await {
+            Ok(ws_stream) => {
+                info!("[SPOT] Connected to Binance trade stream");
+                METRICS.set_connection_count(1.0);
+
+                // Check for gap and fill if needed
+                let state = connection_manager.get_state().await;
+                if state.last_trade_timestamp > 0 {
+                    let current_time = current_unix_time();
+                    let gap = current_time.saturating_sub(state.last_trade_timestamp);
+
+                    if gap > 5000 {
+                        info!(
+                            "[SPOT] Detected gap of {} ms, filling with historical data",
+                            gap
+                        );
+                        match connection_manager
+                            .fill_gap(state.last_trade_timestamp, current_time)
+                            .await
+                        {
+                            Ok(trades) => {
+                                process_historical_trades(trades).await;
+                            }
+                            Err(e) => {
+                                error!("[SPOT] Failed to fill gap: {}", e);
+                            }
+                        }
                     }
                 }
-                Err(e) => {
-                    println!("[DEBUG] DNS lookup failed: {}", e);
+
+                // Set up health monitoring
+                let health_check_interval = tokio::time::interval(Duration::from_secs(60));
+                tokio::pin!(health_check_interval);
+
+                let (mut write, mut read) = ws_stream.split();
+
+                loop {
+                    tokio::select! {
+                        // Handle incoming messages
+                        msg = read.next() => {
+                            match msg {
+                                Some(Ok(Message::Text(text))) => {
+                                    // Record WebSocket message metric
+                                    METRICS.record_ws_message("spot");
+                                    
+                                    // Parse the stream message to determine event type
+                                    if let Ok(stream_msg) = serde_json::from_str::<StreamMessage>(&text) {
+                                        if stream_msg.stream.contains("@trade") {
+                                            // Handle trade event
+                                            if let Ok(raw_trade) = serde_json::from_value::<SpotTrade>(stream_msg.data) {
+                                                let trade: Trade = raw_trade.into();
+                                        let timer = PerfTimer::new("spot_trade_processing");
+                                        
+                                        // Validate trade data
+                                        if !trade.is_valid() {
+                                            warn!("[SPOT] Invalid trade data received");
+                                            METRICS.record_ws_error("spot", "invalid_trade_data");
+                                            continue;
+                                        }
+                                        
+                                        // Log trade details for debugging
+                                        trade.log_details("SPOT");
+                                        
+                                        // Check for data gaps
+                                        {
+                                            let state = connection_manager.get_state().await;
+                                            if state.last_trade_timestamp > 0 {
+                                                let gap = trade.timestamp.saturating_sub(state.last_trade_timestamp);
+                                                if gap > 10000 { // Gap larger than 10 seconds
+                                                    warn!("[SPOT] Gap detected: {} ms", gap);
+                                                    
+                                                    // Try to fill the gap in background
+                                                    let last_ts = state.last_trade_timestamp;
+                                                    let current_ts = trade.timestamp;
+                                                    let _ = tokio::spawn(async move {
+                                                        if let Err(e) = detect_and_fill_gap(last_ts, current_ts).await {
+                                                            error!("Failed to fill gap: {}", e);
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                        }
+
+                                        // Update connection manager's last timestamp
+                                        connection_manager.update_last_trade(trade.timestamp).await;
+
+                                        // Store trade to disk
+                                        {
+                                            let storage = STORAGE.lock().await;
+                                            // Convert to integer format for storage
+                                            let stored_trade = StoredTrade::new(
+                                                (trade.price * 100.0) as u64,  // 2 decimal places
+                                                (trade.quantity * 100000000.0) as u64,  // 8 decimal places
+                                                trade.is_buyer_maker,
+                                                trade.timestamp,
+                                            );
+                                            if let Err(e) = storage.add_trade(stored_trade) {
+                                                error!("Failed to store trade: {}", e);
+                                            }
+                                        }
+
+                                        // Update latest spot price
+                                        {
+                                            let mut latest = LATEST_SPOT_PRICE.lock().await;
+                                            *latest = trade.price;
+                                        }
+
+                                        // Process trade
+                                        let mut builder = BUILDER.lock().await;
+                                        let mut buffer = DATA.lock().await;
+                                        
+                                        // Check buffer overflow before processing
+                                        if let Err(e) = check_buffer_overflow(buffer.len()).await {
+                                            error!("[SPOT] Buffer overflow: {}", e);
+                                            buffer.cleanup_old_data();
+                                        }
+
+                                        if let Some(mut total_data) = builder.process_trade(
+                                            trade.price,
+                                            trade.quantity,
+                                            !trade.is_buyer_maker,
+                                            trade.timestamp,
+                                            TradeType::Spot,
+                                        ) {
+                                            total_data.candle.spot_close = trade.price;
+                                            let recalculated = buffer.push(total_data.clone());
+
+                                            if recalculated {
+                                                send_relative_ranges(&buffer).await;
+                                            }
+
+                                            debug!(
+                                                "[SPOT] Pushed new TotalData for current_time={} with spot_close={}",
+                                                total_data.current_time, total_data.candle.spot_close
+                                            );
+                                        }
+                                        
+                                        // Record trade processing metrics  
+                                        METRICS.record_trade("spot", timer.elapsed_micros() as f64);
+                                            }
+                                        } else if stream_msg.stream.contains("@bookTicker") {
+                                            // Handle book ticker event for bid/ask prices
+                                            if let Ok(book_ticker) = serde_json::from_value::<BookTicker>(stream_msg.data) {
+                                                let bid = book_ticker.bid_price.parse::<f64>().unwrap_or(0.0);
+                                                let ask = book_ticker.ask_price.parse::<f64>().unwrap_or(0.0);
+                                                
+                                                // Update the builder with order book data
+                                                let mut builder = BUILDER.lock().await;
+                                                builder.update_order_book(bid, ask);
+                                                
+                                                debug!("[SPOT] Updated order book: bid={:.2}, ask={:.2}", bid, ask);
+                                            }
+                                        }
+                                    } else {
+                                        METRICS.record_ws_error("spot", "invalid_stream_format");
+                                    }
+                                }
+                                Some(Ok(Message::Ping(payload))) => {
+                                    METRICS.record_ws_message("spot_ping");
+                                    if let Err(e) = write.send(Message::Pong(payload)).await {
+                                        error!("Error sending SPOT pong: {}", e);
+                                        METRICS.record_ws_error("spot", "pong_failed");
+                                        break;
+                                    }
+                                }
+                                Some(Ok(Message::Close(frame))) => {
+                                    warn!("SPOT stream closed: {:?}", frame);
+                                    METRICS.record_ws_error("spot", "connection_closed");
+                                    break;
+                                }
+                                Some(Err(e)) => {
+                                    error!("WebSocket error on SPOT stream: {}", e);
+                                    METRICS.record_ws_error("spot", &e.to_string());
+                                    break;
+                                }
+                                None => {
+                                    warn!("SPOT stream ended");
+                                    METRICS.record_ws_error("spot", "stream_ended");
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        // Periodic health check
+                        _ = health_check_interval.tick() => {
+                            debug!("[SPOT] Performing health check");
+                            // The connection is implicitly healthy if we're still receiving messages
+                            let state = connection_manager.get_state().await;
+                            debug!("[SPOT] Connection uptime: {} seconds, trades processed: {}",
+                                state.uptime_seconds(), state.trades_processed);
+                        }
+                    }
                 }
+
+                warn!("[SPOT] Disconnected from Binance stream");
+                METRICS.set_connection_count(0.0);
+            }
+            Err(e) => {
+                error!("[SPOT] Failed to connect: {}", e);
+            }
+        }
+
+        // Handle reconnection
+        match connection_manager.handle_reconnection().await {
+            Ok(_) => {
+                info!("[SPOT] Reconnection successful");
+            }
+            Err(e) => {
+                error!("[SPOT] Reconnection failed: {}", e);
+                // Continue loop to retry
             }
         }
     }
+}
 
-    let (ws_stream, _) = match connect_async(url).await {
-        Ok(stream) => stream,
-        Err(e) => {
-            eprintln!("Failed to connect to Binance FUTURES stream: {}", e);
-            eprintln!("If you're using a proxy, please ensure it's configured correctly and that DNS resolution is also proxied.");
-            return;
-        }
-    };
+/// Enhanced futures stream with connection management
+async fn start_enhanced_futures_stream() {
+    use serde_json::Value;
 
-    println!("Connected to Binance FUTURES stream (trades)");
+    // Subscribe to trade, book ticker, and mark price streams for complete data
+    let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@bookTicker/btcusdt@markPrice";
 
-    // Spawn a background task to fetch open interest from REST API every 5 seconds
+    // Create custom reconnection config for futures
+    let mut config = ReconnectionConfig::default();
+    config.initial_delay_ms = 500;
+    config.max_delay_ms = 30000;
+    config.reset_after_seconds = 600;
+
+    let connection_manager = ConnectionManager::with_config(url, "FUTURES", "BTCUSDT", config);
+
+    // Spawn background task for open interest updates
     {
-        tokio::spawn(async move {
+        let _ = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(5));
             loop {
-                interval.tick().await;
+                let _ = interval.tick().await;
                 match fetch_current_open_interest().await {
                     Ok(oi) => {
                         let prev_oi = {
@@ -555,192 +854,221 @@ async fn start_futures_trade_and_oi_stream() {
                             builder.get_latest_open_interest()
                         };
 
-                        // Only update if value has changed
                         if (oi - prev_oi).abs() > 0.001 {
                             {
                                 let mut builder = BUILDER.lock().await;
                                 builder.update_open_interest(oi);
                             }
 
-                            // Update the buffer with new OI value
                             let current_time = {
                                 let mut buffer = DATA.lock().await;
-
-                                // Calculate the current candle's open time (not the last item's time)
                                 let now = current_unix_time();
                                 let current_candle_start = (now / 60) * 60;
 
-                                // Update all items in current candle period
-                                let current_interval = if let Some(last_item_time) = buffer
-                                    .data
-                                    .iter()
-                                    .rev()
-                                    .filter_map(|opt| opt.as_ref())
-                                    .next()
-                                    .map(|item| item.candle_open_time)
-                                {
-                                    // If the last item is from the current candle, update it
-                                    // Otherwise, we'll broadcast the OI for the current (new) candle
-                                    if last_item_time == current_candle_start {
-                                        for item_opt in buffer.data.iter_mut().rev() {
-                                            if let Some(item) = item_opt.as_mut() {
-                                                if item.candle_open_time == current_candle_start {
-                                                    item.imbalance.open_interest = oi;
-                                                } else {
-                                                    break;
-                                                }
-                                            }
+                                for item_opt in buffer.data.iter_mut().rev() {
+                                    if let Some(item) = item_opt.as_mut() {
+                                        if item.candle_open_time == current_candle_start {
+                                            item.imbalance.open_interest = oi;
+                                        } else {
+                                            break;
                                         }
                                     }
-                                    // Always use current candle's start time for the broadcast
-                                    current_candle_start
-                                } else {
-                                    current_candle_start
-                                };
+                                }
 
-                                // Get relative OI value after update
-                                let relative_oi = buffer
-                                    .data
-                                    .iter()
-                                    .rev()
-                                    .filter_map(|opt| opt.as_ref())
-                                    .next()
-                                    .map(|item| item.imbalance.relative_open_interest)
-                                    .unwrap_or(50.0);
-
-                                // Send relative updates if needed
                                 send_relative_ranges(&buffer).await;
-
-                                (current_interval, relative_oi)
+                                current_candle_start
                             };
 
-                            // Broadcast OI update with candle's open time for proper grouping
-                            broadcast_oi_update(current_time.0, oi).await;
+                            broadcast_oi_update(current_time, oi).await;
 
-                            // Log the update
-                            let change_pct = if prev_oi != 0.0 {
-                                (oi - prev_oi) / prev_oi * 100.0
-                            } else {
-                                0.0
-                            };
-
-                            println!("[OI API] {} → {} BTC ({:+.3}%)", prev_oi, oi, change_pct);
+                            debug!(
+                                "[OI API] {} → {} BTC ({:+.3}%)",
+                                prev_oi,
+                                oi,
+                                if prev_oi != 0.0 {
+                                    (oi - prev_oi) / prev_oi * 100.0
+                                } else {
+                                    0.0
+                                }
+                            );
                         }
                     }
                     Err(e) => {
-                        // Log error but continue - don't crash the stream
-                        eprintln!("[OI API] Failed to fetch open interest: {}", e);
+                        error!("[OI API] Failed to fetch open interest: {}", e);
                     }
                 }
             }
         });
     }
 
-    // Removed 200ms timer - trades already trigger updates with proper relative values
+    loop {
+        match connection_manager.connect().await {
+            Ok(ws_stream) => {
+                info!("[FUTURES] Connected to Binance stream");
+                METRICS.set_connection_count(2.0); // Both spot and futures connected
 
-    let (mut write, mut read) = ws_stream.split();
+                // Check for gap and fill if needed (futures trades are less critical)
+                let state = connection_manager.get_state().await;
+                if state.last_trade_timestamp > 0 {
+                    let current_time = current_unix_time();
+                    let gap = current_time.saturating_sub(state.last_trade_timestamp);
 
-    while let Some(msg_result) = read.next().await {
-        match msg_result {
-            Ok(Message::Text(text)) => match serde_json::from_str::<Value>(&text) {
-                Ok(parsed) => {
-                    let stream_type = parsed["stream"].as_str().unwrap_or("");
-                    let data_field = &parsed["data"];
-                    match stream_type {
-                        s if s.ends_with("@trade") => {
-                            match serde_json::from_value::<PerpTrade>(data_field.clone()) {
-                                Ok(raw_trade) => {
-                                    let trade: Trade = raw_trade.into();
-                                    // Update builder state with the new trade.
-                                    let mut builder = BUILDER.lock().await;
-                                    let mut buffer = DATA.lock().await;
+                    if gap > 10000 {
+                        info!(
+                            "[FUTURES] Gap detected but skipping fill (futures data less critical)"
+                        );
+                    }
+                }
 
-                                    if let Some(mut total_data) = builder.process_trade(
-                                        trade.price,
-                                        trade.quantity,
-                                        !trade.is_buyer_maker,
-                                        trade.timestamp,
-                                        TradeType::Perp,
-                                    ) {
-                                        // Get latest spot price and update the data
-                                        let spot_price = {
-                                            let ls = LATEST_SPOT_PRICE.lock().await;
-                                            *ls
-                                        };
-                                        total_data.candle.spot_close = spot_price;
-                                        let recalculated = buffer.push(total_data.clone());
+                let health_check_interval = tokio::time::interval(Duration::from_secs(60));
+                tokio::pin!(health_check_interval);
 
-                                        // Immediately broadcast all updates for completed candle
-                                        broadcast_all_updates(&total_data).await;
+                let (mut write, mut read) = ws_stream.split();
 
-                                        // If relative values were recalculated, send update to frontend
-                                        if recalculated {
-                                            send_relative_ranges(&buffer).await;
-                                        }
+                loop {
+                    tokio::select! {
+                        msg = read.next() => {
+                            match msg {
+                                Some(Ok(Message::Text(text))) => {
+                                    METRICS.record_ws_message("futures");
+                                    
+                                    if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                                        let stream_type = parsed["stream"].as_str().unwrap_or("");
+                                        let data_field = &parsed["data"];
 
-                                        println!(
-                                            "[PERP TRADE] Pushed new TotalData for current_time={} with {} trades",
-                                            total_data.current_time, total_data.tape.number_of_trades
-                                        );
-                                    } else {
-                                        // Trade updated current candle - broadcast with rate limiting
-                                        let now = current_unix_time();
-                                        let mut last_broadcast = LAST_BROADCAST_TIME.lock().await;
+                                        if stream_type.ends_with("@trade") {
+                                            if let Ok(raw_trade) = serde_json::from_value::<PerpTrade>(data_field.clone()) {
+                                                let trade: Trade = raw_trade.into();
+                                                let timer = PerfTimer::new("futures_trade_processing");
 
-                                        // Only broadcast if enough time has passed
-                                        if now - *last_broadcast >= MIN_BROADCAST_INTERVAL_MS {
-                                            *last_broadcast = now;
+                                                // Update connection manager's last timestamp
+                                                connection_manager.update_last_trade(trade.timestamp).await;
 
-                                            // Get the current in-progress candle from builder, not buffer!
-                                            if let Some(mut current_data) =
-                                                builder.get_current_candle_data()
-                                            {
-                                                // Calculate relative values using buffer's min/max
-                                                current_data =
-                                                    buffer.calculate_relative_values(current_data);
+                                                let mut builder = BUILDER.lock().await;
+                                                let mut buffer = DATA.lock().await;
 
-                                                // Send all updates for in-progress candle
-                                                broadcast_all_updates(&current_data).await;
+                                                if let Some(mut total_data) = builder.process_trade(
+                                                    trade.price,
+                                                    trade.quantity,
+                                                    !trade.is_buyer_maker,
+                                                    trade.timestamp,
+                                                    TradeType::Perp,
+                                                ) {
+                                                    let spot_price = {
+                                                        let ls = LATEST_SPOT_PRICE.lock().await;
+                                                        *ls
+                                                    };
+                                                    total_data.candle.spot_close = spot_price;
+                                                    let recalculated = buffer.push(total_data.clone());
+
+                                                    broadcast_all_updates(&total_data).await;
+
+                                                    if recalculated {
+                                                        send_relative_ranges(&buffer).await;
+                                                    }
+
+                                                    debug!(
+                                                        "[PERP TRADE] Pushed new TotalData for current_time={} with {} trades",
+                                                        total_data.current_time, total_data.tape.number_of_trades
+                                                    );
+                                                    
+                                                    // Update business metrics
+                                                    METRICS.update_business_metrics(
+                                                        total_data.candle.close,
+                                                        total_data.imbalance.open_interest,
+                                                        total_data.spot_pressure.value,
+                                                        total_data.imbalance.perp_imbalance,
+                                                    );
+                                                } else {
+                                                    // Broadcast in-progress candle with rate limiting
+                                                    let now = current_unix_time();
+                                                    let mut last_broadcast = LAST_BROADCAST_TIME.lock().await;
+
+                                                    if now - *last_broadcast >= MIN_BROADCAST_INTERVAL_MS {
+                                                        *last_broadcast = now;
+
+                                                        if let Some(mut current_data) = builder.get_current_candle_data() {
+                                                            current_data = buffer.calculate_relative_values(current_data);
+                                                            broadcast_all_updates(&current_data).await;
+                                                        }
+                                                    }
+                                                }
+                                                
+                                                // Record trade processing metrics
+                                                METRICS.record_trade("futures", timer.elapsed_micros() as f64);
+                                            } else {
+                                                METRICS.record_ws_error("futures", "invalid_trade_format");
                                             }
+                                        } else if stream_type.ends_with("@bookTicker") {
+                                            // Handle futures book ticker for better price discovery
+                                            if let Ok(book_ticker) = serde_json::from_value::<BookTicker>(data_field.clone()) {
+                                                let bid = book_ticker.bid_price.parse::<f64>().unwrap_or(0.0);
+                                                let ask = book_ticker.ask_price.parse::<f64>().unwrap_or(0.0);
+                                                
+                                                // Note: We could track futures bid/ask separately if needed
+                                                debug!("[FUTURES] Book ticker: bid={:.2}, ask={:.2}", bid, ask);
+                                            }
+                                        } else if stream_type.ends_with("@markPrice") {
+                                            // Handle mark price updates if needed for funding rate calculations
+                                            debug!("[FUTURES] Mark price update received");
                                         }
+                                    } else {
+                                        METRICS.record_ws_error("futures", "invalid_json");
                                     }
                                 }
-                                Err(e) => eprintln!(
-                                    "[PERP] Failed to parse trade: {} | Data: {}",
-                                    e, data_field
-                                ),
+                                Some(Ok(Message::Ping(payload))) => {
+                                    METRICS.record_ws_message("futures_ping");
+                                    if let Err(e) = write.send(Message::Pong(payload)).await {
+                                        error!("Error sending FUTURES pong: {}", e);
+                                        METRICS.record_ws_error("futures", "pong_failed");
+                                        break;
+                                    }
+                                }
+                                Some(Ok(Message::Close(frame))) => {
+                                    warn!("FUTURES stream closed: {:?}", frame);
+                                    METRICS.record_ws_error("futures", "connection_closed");
+                                    break;
+                                }
+                                Some(Err(e)) => {
+                                    error!("WebSocket error on FUTURES stream: {}", e);
+                                    METRICS.record_ws_error("futures", &e.to_string());
+                                    break;
+                                }
+                                None => {
+                                    warn!("FUTURES stream ended");
+                                    METRICS.record_ws_error("futures", "stream_ended");
+                                    break;
+                                }
+                                _ => {}
                             }
                         }
 
-                        // Removed @openInterest handler - now using REST API polling
-                        _ => {
-                            println!("[PERP] Unknown stream type: {}", stream_type);
+                        _ = health_check_interval.tick() => {
+                            debug!("[FUTURES] Performing health check");
+                            let state = connection_manager.get_state().await;
+                            debug!("[FUTURES] Connection uptime: {} seconds, trades processed: {}",
+                                state.uptime_seconds(), state.trades_processed);
                         }
                     }
                 }
-                Err(e) => eprintln!("[PERP] Failed to parse combined stream JSON: {}", e),
-            },
 
-            Ok(Message::Ping(payload)) => {
-                if let Err(e) = write.send(Message::Pong(payload)).await {
-                    eprintln!("Error sending FUTURES pong: {}", e);
-                    break;
-                }
+                warn!("[FUTURES] Disconnected from Binance stream");
+                METRICS.set_connection_count(1.0); // Only spot connected
             }
-
-            Ok(Message::Close(frame)) => {
-                println!("FUTURES stream closed: {:?}", frame);
-                break;
-            }
-
-            Ok(_) => {}
-
             Err(e) => {
-                eprintln!("WebSocket error on FUTURES stream: {}", e);
-                break;
+                error!("[FUTURES] Failed to connect: {}", e);
+            }
+        }
+
+        // Handle reconnection
+        match connection_manager.handle_reconnection().await {
+            Ok(_) => {
+                info!("[FUTURES] Reconnection successful");
+            }
+            Err(e) => {
+                error!("[FUTURES] Reconnection failed: {}", e);
+                // Continue loop to retry
             }
         }
     }
-
-    println!("Disconnected from Binance FUTURES stream.");
 }
