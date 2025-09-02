@@ -290,4 +290,34 @@ export class TimeScaleV2 {
       to: visible.data[visible.data.length - 1].time
     };
   }
+  
+  /**
+   * Reset time scale to default state
+   */
+  reset() {
+    this.data = [];
+    this.logicalRange = {
+      from: 0,
+      to: 100
+    };
+    this.hasInitialized = false;
+    this.invalidateCache();
+  }
+  
+  /**
+   * Set the number of visible bars
+   */
+  setVisibleBarCount(barCount) {
+    if (this.data.length === 0) {
+      // Just update the range for when data arrives
+      this.logicalRange.from = 0;
+      this.logicalRange.to = barCount;
+    } else {
+      // Keep the right edge aligned and adjust the left edge
+      const currentTo = Math.min(this.logicalRange.to, this.data.length - 1);
+      this.logicalRange.to = currentTo;
+      this.logicalRange.from = Math.max(0, currentTo - barCount + 1);
+    }
+    this.invalidateCache();
+  }
 }

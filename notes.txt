@@ -1,0 +1,50 @@
+Perfect Matches:
+
+  Machine Learning Engineer, Geometric Vision, Self-Driving
+
+  - Your monocular→VR project is DIRECTLY relevant (depth estimation, 3D reconstruction)
+  - They need people who understand geometric computer vision
+  - Your real-time trading system shows you can handle latency-critical systems
+
+  Software Engineer, Generalist, AI Inference
+
+  - You've built production systems (trading platform)
+  - You understand performance optimization (Raspberry Pi deployment)
+  - Your Canvas rendering shows you can optimize hot paths
+
+  Good Fits:
+
+  Machine Learning Engineer, Reinforcement Learning, Self-Driving
+
+  - Your trading project shows time-series understanding
+  - If you add basic RL to your trading bot (even simple strategies), you're qualified
+
+  Deep Learning Manipulation Engineer, Optimus
+
+  - Robotics needs real-time systems (you have this)
+  - Vision components (your VR project)
+
+  Don't Apply To:
+
+  - Solar Maintenance Technician ❌
+  - Collision Technician ❌
+  - Phone Sales ❌
+  - These waste your talent
+
+  Key Insight:
+
+  You're not entry-level! You have:
+  - 1.3 years professional experience
+  - Two sophisticated projects
+  - Production systems knowledge
+
+  Application Strategy:
+
+  1. Apply to the ML/Vision roles NOW - Your VR project makes you relevant even unfinished
+  2. In cover letter: "Currently building monocular-to-VR conversion using [depth estimation/NeRF/whatever approach]"
+  3. Mention the trading system - Shows you can build complete, production systems
+
+  Tesla's interview focuses on technical depth and building things more than leetcode. They want builders who ship code - exactly
+  what you are.
+
+  Stop thinking "I don't have experience" - you have more real experience than most 3-year devs. Apply to those roles TODAY.

@@ -155,6 +155,7 @@ export class ChartRendererV2 {
   addData(data) {
     if (Array.isArray(data)) {
       // Historical data load
+      console.log('[ChartRendererV2] Loading', data.length, 'bars');
       this.dataSeries.loadBars(data);
     } else {
       // Single bar update
@@ -213,6 +214,28 @@ export class ChartRendererV2 {
   setBandsEnabled(enabled) {
     this.bandsEnabled = enabled;
     this.render();
+  }
+  
+  /**
+   * Clear all chart data
+   */
+  clearData() {
+    console.log('[ChartRendererV2] Clearing all data');
+    this.dataSeries.clear();
+    this.timeScale.reset();
+    this.render();
+  }
+  
+  /**
+   * Set visible bars for the current timeframe
+   */
+  setVisibleBars(barCount) {
+    console.log('[ChartRendererV2] Setting visible bars to:', barCount);
+    if (barCount > 0) {
+      this.timeScale.setVisibleBarCount(barCount);
+      this.updatePriceScale();
+      this.render();
+    }
   }
   
   /**

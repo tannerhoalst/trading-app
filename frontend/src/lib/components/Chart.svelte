@@ -4,6 +4,7 @@
 	import { OverlayCanvasV2 } from '$lib/trading-charts/OverlayCanvasV2.js';
 	import ChartHeader from './ChartHeader.svelte';
 	import { getWebSocketUrl } from '$lib/config.js';
+	import { aggregateCandles, getDefaultVisibleBars } from '$lib/utils/timeframeAggregator.js';
 
 	let chartCanvas;
 	let overlayCanvas;
@@ -16,6 +17,8 @@
 	let isInitialized = false;
 	let crosshairEnabled = false;  // Start disabled for better performance
 	let deviationBandsEnabled = false;  // Start disabled for better performance
+	let currentTimeframe = '1m';  // Current selected timeframe
+	let minuteData = [];  // Store all 1-minute candle data
 
 	// Track reconnection attempts
 	let reconnectAttempts = 0;
@@ -185,6 +188,45 @@
 	
 	// Removed updateVisibleIndicators - ChartCanvasV2 handles viewport culling internally
 	
+	// Handle timeframe change
+	function handleTimeframeChange(newTimeframe) {
+		console.log(`[Chart] handleTimeframeChange called with:`, newTimeframe, 'current:', currentTimeframe, 'chartInstance:', !!chartInstance);
+		if (!chartInstance) {
+			console.warn('[Chart] Cannot change timeframe - chart not initialized');
+			return;
+		}
+		
+		console.log(`[Timeframe] Switching from ${currentTimeframe} to ${newTimeframe}`);
+		currentTimeframe = newTimeframe;
+		
+		// Clear current chart data
+		chartInstance.clearData();
+		
+		// Aggregate minute data to new timeframe
+		console.log(`[Timeframe] minuteData available:`, minuteData.length, 'candles');
+		if (minuteData.length === 0) {
+			console.warn('[Timeframe] No minute data available yet - wait for data to load first');
+			return;
+		}
+		if (minuteData.length > 0) {
+			const aggregatedData = aggregateCandles(minuteData, newTimeframe);
+			console.log(`[Timeframe] Aggregated ${minuteData.length} 1m candles to ${aggregatedData.length} ${newTimeframe} candles`);
+			
+			// Add aggregated data to chart
+			chartInstance.addData(aggregatedData);
+			console.log(`[Timeframe] Added ${aggregatedData.length} candles to chart`);
+			
+			// Update default visible bars for the timeframe
+			const visibleBars = getDefaultVisibleBars(newTimeframe);
+			chartInstance.setVisibleBars(visibleBars);
+			console.log(`[Timeframe] Set visible bars to ${visibleBars}`);
+			
+			// Force render to display new data
+			chartInstance.forceRender();
+			console.log(`[Timeframe] Forced render complete`);
+		}
+	}
+	
 	function initializeWebSocket() {
 		// Close any existing connection
 		if (socket) {
@@ -225,6 +267,9 @@
 					rawIndicatorData.openInterest.clear();
 					rawIndicatorData.perpImbalance.clear();
 					rawIndicatorData.premium.clear();
+					
+					// Clear minute data store
+					minuteData = [];
 					
 					// First, calculate min/max ranges from historical data
 					if (payload.data.length > 0) {
@@ -316,8 +361,16 @@
 							};
 						});
 						
-						// Add all data at once
-						chartInstance.addData(bars);
+						// Store 1-minute data
+						minuteData = [...minuteData, ...bars];
+						
+						// Aggregate to current timeframe if not 1m
+						const dataToAdd = currentTimeframe === '1m' 
+							? bars 
+							: aggregateCandles(bars, currentTimeframe);
+						
+						// Add data to chart
+						chartInstance.addData(dataToAdd);
 					}
 					
 					// Trim raw data arrays after loading historical data
@@ -340,8 +393,8 @@
 							
 							// Load additional historical data
 							if (chartInstance) {
-								// Append to existing data
-								for (const historicalData of chunk) {
+								// Convert chunk to bars
+								const chunkBars = chunk.map(historicalData => {
 									const openMs = historicalData.candle_open_time * 1000;
 									
 									// Store raw values for relative calculations
@@ -354,8 +407,7 @@
 									});
 									rawIndicatorData.premium.set(openMs, historicalData.premium.premium);
 									
-									// Add to chart with raw values (indicators will handle their own scaling)
-									chartInstance.addData({
+									return {
 										time: openMs,
 										open: historicalData.candle.open,
 										high: historicalData.candle.high,
@@ -373,7 +425,20 @@
 										lowerBand: historicalData.bands?.outer_lower,
 										innerUpperBand: historicalData.bands?.inner_upper,
 										innerLowerBand: historicalData.bands?.inner_lower
-									});
+									};
+								});
+								
+								// Store 1-minute data
+								minuteData = [...minuteData, ...chunkBars];
+								
+								// Aggregate to current timeframe if not 1m
+								const dataToAdd = currentTimeframe === '1m' 
+									? chunkBars 
+									: aggregateCandles(chunkBars, currentTimeframe);
+								
+								// Add aggregated data to chart
+								for (const bar of dataToAdd) {
+									chartInstance.addData(bar);
 								}
 							}
 							
@@ -450,7 +515,10 @@
 							high: payload.high,
 							low: payload.low,
 							close: payload.close,
-							volume: payload.volume
+							volume: payload.volume,
+							tapeSpeed: rawTapeSpeed,
+							perpImbalance: 0,
+							relativePerpImbalance: 0
 						};
 						
 						if (currentCandleTime !== payload.time) {
@@ -463,13 +531,49 @@
 							
 							trimRawDataIfNeeded();
 							
-							// Add new bar with raw tape speed
-							candleData.tapeSpeed = rawTapeSpeed;
-							chartInstance.addData(candleData);
+							// Add to minute data store
+							minuteData.push(candleData);
+							// Trim minute data if too long
+							if (minuteData.length > 10080) { // Keep max 1 week of minute data
+								minuteData = minuteData.slice(-10080);
+							}
+							
+							// For higher timeframes, check if we need to create a new candle or update existing
+							if (currentTimeframe !== '1m') {
+								const aggregated = aggregateCandles([candleData], currentTimeframe);
+								if (aggregated.length > 0) {
+									// Check if this belongs to an existing aggregated candle
+									const lastCandles = minuteData.slice(-60); // Get last hour of data
+									const recentAggregated = aggregateCandles(lastCandles, currentTimeframe);
+									if (recentAggregated.length > 0) {
+										const latestAgg = recentAggregated[recentAggregated.length - 1];
+										chartInstance.updateCandle(latestAgg);
+									}
+								}
+							} else {
+								// For 1m timeframe, add directly
+								chartInstance.addData(candleData);
+							}
 						} else {
-							// Update existing candle
-							chartInstance.updateCandle(candleData);
-							batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
+							// Update existing candle in minute data
+							const existingIndex = minuteData.findIndex(c => c.time === openMs);
+							if (existingIndex >= 0) {
+								minuteData[existingIndex] = { ...minuteData[existingIndex], ...candleData };
+							}
+							
+							// Update chart
+							if (currentTimeframe === '1m') {
+								chartInstance.updateCandle(candleData);
+								batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
+							} else {
+								// For higher timeframes, re-aggregate recent data
+								const lastCandles = minuteData.slice(-60); // Get last hour of data
+								const recentAggregated = aggregateCandles(lastCandles, currentTimeframe);
+								if (recentAggregated.length > 0) {
+									const latestAgg = recentAggregated[recentAggregated.length - 1];
+									chartInstance.updateCandle(latestAgg);
+								}
+							}
 						}
 					}
 				} else if (payload.type === 'oi') {
@@ -481,6 +585,12 @@
 					
 					// Store raw value for relative calculations
 					rawIndicatorData.openInterest.set(openMs, rawOI);
+					
+					// Update minute data store
+					const minuteIndex = minuteData.findIndex(c => c.time === openMs);
+					if (minuteIndex >= 0) {
+						minuteData[minuteIndex].openInterest = rawOI;
+					}
 					
 					if (chartInstance) {
 						// For live updates, OI often comes after the candle with the same timestamp
@@ -496,9 +606,18 @@
 						
 						trimRawDataIfNeeded();
 						
-						
-						// Batch update indicator value with actual OI
-						batchIndicatorUpdate(openMs, 'openInterest', rawOI);
+						// For higher timeframes, re-aggregate to get the correct value
+						if (currentTimeframe !== '1m') {
+							const lastCandles = minuteData.slice(-60);
+							const recentAggregated = aggregateCandles(lastCandles, currentTimeframe);
+							if (recentAggregated.length > 0) {
+								const latestAgg = recentAggregated[recentAggregated.length - 1];
+								batchIndicatorUpdate(latestAgg.time, 'openInterest', latestAgg.openInterest);
+							}
+						} else {
+							// Batch update indicator value with actual OI
+							batchIndicatorUpdate(openMs, 'openInterest', rawOI);
+						}
 					}
 				} else if (payload.type === 'premium') {
 					// Handle premium updates
@@ -508,6 +627,12 @@
 					
 					// Store raw value for relative calculations
 					rawIndicatorData.premium.set(openMs, rawPremium);
+					
+					// Update minute data store
+					const minuteIndex = minuteData.findIndex(c => c.time === openMs);
+					if (minuteIndex >= 0) {
+						minuteData[minuteIndex].premium = rawPremium;
+					}
 					
 					if (chartInstance) {
 						// For live updates, premium often comes after the candle with the same timestamp
@@ -523,8 +648,18 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Batch update indicator value with actual decimal
-						batchIndicatorUpdate(openMs, 'premium', rawPremium);
+						// For higher timeframes, re-aggregate to get the correct value
+						if (currentTimeframe !== '1m') {
+							const lastCandles = minuteData.slice(-60);
+							const recentAggregated = aggregateCandles(lastCandles, currentTimeframe);
+							if (recentAggregated.length > 0) {
+								const latestAgg = recentAggregated[recentAggregated.length - 1];
+								batchIndicatorUpdate(latestAgg.time, 'premium', latestAgg.premium);
+							}
+						} else {
+							// Batch update indicator value with actual decimal
+							batchIndicatorUpdate(openMs, 'premium', rawPremium);
+						}
 					}
 				} else if (payload.type === 'imbalance') {
 					// Handle perp imbalance updates
@@ -538,6 +673,22 @@
 						perp_delta: payload.perp_delta,
 						spot_delta: payload.spot_delta
 					});
+					
+					// Calculate relative perp imbalance using the global ranges
+					let relativeImbalance = 0;
+					if (relativeRanges?.perp_imbalance?.absolute_max) {
+						const maxAbs = relativeRanges.perp_imbalance.absolute_max;
+						relativeImbalance = maxAbs > 0 ? rawImbalance / maxAbs : 0;
+						// Clamp to -1 to 1
+						relativeImbalance = Math.max(-1, Math.min(1, relativeImbalance));
+					}
+					
+					// Update minute data store with both raw and relative values
+					const minuteIndex = minuteData.findIndex(c => c.time === openMs);
+					if (minuteIndex >= 0) {
+						minuteData[minuteIndex].perpImbalance = rawImbalance;
+						minuteData[minuteIndex].relativePerpImbalance = relativeImbalance;
+					}
 					
 					if (chartInstance) {
 						// For live updates, imbalance often comes after the candle with the same timestamp
@@ -553,8 +704,18 @@
 						
 						trimRawDataIfNeeded();
 						
-						// Batch update indicator value with actual imbalance
-						batchIndicatorUpdate(openMs, 'perpImbalance', rawImbalance);
+						// For higher timeframes, re-aggregate to get the correct value
+						if (currentTimeframe !== '1m') {
+							const lastCandles = minuteData.slice(-60);
+							const recentAggregated = aggregateCandles(lastCandles, currentTimeframe);
+							if (recentAggregated.length > 0) {
+								const latestAgg = recentAggregated[recentAggregated.length - 1];
+								batchIndicatorUpdate(latestAgg.time, 'perpImbalance', latestAgg.perpImbalance);
+							}
+						} else {
+							// Batch update indicator value with actual imbalance
+							batchIndicatorUpdate(openMs, 'perpImbalance', rawImbalance);
+						}
 					}
 				} else if (payload.type === 'tape_speed') {
 					// Handle tape speed updates (sent with every perp trade)
@@ -823,6 +984,7 @@
 			{reconnectAttempts}
 			{maxReconnectAttempts}
 			bind:crosshairEnabled
+			selectedTimeframe={currentTimeframe}
 			onCrosshairToggle={(enabled) => {
 				if (overlayInstance) {
 					overlayInstance.setCrosshairEnabled(enabled);
@@ -834,6 +996,7 @@
 					chartInstance.setBandsEnabled(enabled);
 				}
 			}}
+			onTimeframeChange={handleTimeframeChange}
 		/>
 	</div>
 	<div class="chart-area" bind:this={chartContainer}>

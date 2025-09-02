@@ -10,8 +10,9 @@
 	export let onCrosshairToggle = () => {};
 	export let deviationBandsEnabled = true;
 	export let onDeviationBandsToggle = () => {};
+	export let selectedTimeframe = '1m';
+	export let onTimeframeChange = () => {};
 
-	let selectedTimeframe = '1m';
 	const timeframes = ['15s', '1m', '5m', '15m', '30m', '1h'];
 
 	let selectedPair = 'BTC';
@@ -139,7 +140,12 @@
 	});
 
 	function handleTimeframeChange(tf) {
-		selectedTimeframe = tf;
+		console.log('[ChartHeader] Timeframe change clicked:', tf, 'current:', selectedTimeframe);
+		if (selectedTimeframe !== tf) {
+			selectedTimeframe = tf;
+			console.log('[ChartHeader] Calling onTimeframeChange with:', tf);
+			onTimeframeChange(tf);
+		}
 		showTimeframeMenu = false;
 	}
 
