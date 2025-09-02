@@ -1,7 +1,9 @@
 use crate::math::spot_pressure::SpotPressureCalculator;
+use crate::math::tpo::TpoProfileManager;
+use crate::math::volume_profile::VolumeProfileManager;
 use crate::math::types::{
     BookBalance, Candle, DeviationBand, LiquidationDelta, PerpImbalance, PremiumIndex, TapeSpeed,
-    TotalData,
+    TotalData, TpoSummary, VolumeProfileSummary,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,6 +85,10 @@ pub struct EnhancedCandlestickBuilder {
     // Book balance tracking
     current_book_balance: BookBalance,
 
+    // TPO and Volume Profile managers
+    tpo_manager: Arc<TpoProfileManager>,
+    volume_manager: Arc<VolumeProfileManager>,
+
     // Configuration
     interval: Duration,
     last_computed_bands: DeviationBand,
@@ -96,6 +102,9 @@ pub enum TradeType {
 
 impl EnhancedCandlestickBuilder {
     pub fn new(interval_secs: u64) -> Self {
+        // Use 10 cent tick size for BTC/USDT
+        let tick_size = 0.1;
+        
         Self {
             current_candle: None,
             current_interval_time: None,
@@ -119,6 +128,8 @@ impl EnhancedCandlestickBuilder {
             current_candle_liquidations: 0.0,
             spot_pressure_calc: Arc::new(SpotPressureCalculator::new()),
             current_book_balance: BookBalance::default(),
+            tpo_manager: Arc::new(TpoProfileManager::new(tick_size)),
+            volume_manager: Arc::new(VolumeProfileManager::new(tick_size)),
             interval: Duration::from_secs(interval_secs),
             last_computed_bands: DeviationBand {
                 vwap: 0.0,
@@ -230,9 +241,39 @@ impl EnhancedCandlestickBuilder {
                 },
                 cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                 cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
+                tpo: self.get_tpo_summary(),
+                volume_profile: self.get_volume_profile_summary(),
             })
         } else {
             None
+        }
+    }
+
+    /// Get current TPO summary
+    fn get_tpo_summary(&self) -> TpoSummary {
+        let daily_profile = self.tpo_manager.daily_profile.read();
+        TpoSummary {
+            poc: daily_profile.poc_price,
+            value_area_high: daily_profile.value_area_high,
+            value_area_low: daily_profile.value_area_low,
+            initial_balance_high: daily_profile.initial_balance_high,
+            initial_balance_low: daily_profile.initial_balance_low,
+            current_period: daily_profile.current_period.letter,
+            total_tpos: daily_profile.total_tpos,
+        }
+    }
+    
+    /// Get current Volume Profile summary
+    fn get_volume_profile_summary(&self) -> VolumeProfileSummary {
+        let session_profile = self.volume_manager.session_profile.read();
+        VolumeProfileSummary {
+            poc: session_profile.poc_price,
+            value_area_high: session_profile.value_area_high,
+            value_area_low: session_profile.value_area_low,
+            total_volume: session_profile.total_volume,
+            delta: session_profile.total_buy_volume - session_profile.total_sell_volume,
+            high_volume_nodes: session_profile.high_volume_nodes.clone(),
+            low_volume_nodes: session_profile.low_volume_nodes.clone(),
         }
     }
 
@@ -249,6 +290,14 @@ impl EnhancedCandlestickBuilder {
         if price <= 0.0 {
             tracing::warn!("Invalid price {} received, skipping trade", price);
             return None;
+        }
+        
+        // Update TPO and Volume Profile with trade data
+        // Use perp price for market profile as it's the primary trading instrument
+        if let TradeType::Perp = trade_type {
+            let volume = price * quantity;
+            self.tpo_manager.process_trade(price, volume, trade_time_ms);
+            self.volume_manager.process_trade(price, volume, is_buy, trade_time_ms);
         }
 
         let timestamp = trade_time_ms / 1000;
@@ -383,6 +432,8 @@ impl EnhancedCandlestickBuilder {
                     },
                     cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
+                    tpo: self.get_tpo_summary(),
+                    volume_profile: self.get_volume_profile_summary(),
                 };
 
                 // Start new candle
@@ -470,5 +521,15 @@ impl EnhancedCandlestickBuilder {
                 });
             }
         }
+    }
+    
+    /// Get the TPO profile manager
+    pub fn get_tpo_manager(&self) -> Arc<TpoProfileManager> {
+        self.tpo_manager.clone()
+    }
+    
+    /// Get the Volume profile manager  
+    pub fn get_volume_manager(&self) -> Arc<VolumeProfileManager> {
+        self.volume_manager.clone()
     }
 }

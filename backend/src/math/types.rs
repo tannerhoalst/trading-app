@@ -89,6 +89,30 @@ pub struct LiquidationDelta {
     pub relative_delta: f64,    // Normalized -1 to 1
 }
 
+/// TPO Profile summary for WebSocket transmission
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct TpoSummary {
+    pub poc: f64,           // Point of Control price
+    pub value_area_high: f64,
+    pub value_area_low: f64,
+    pub initial_balance_high: f64,
+    pub initial_balance_low: f64,
+    pub current_period: char,
+    pub total_tpos: u32,
+}
+
+/// Volume Profile summary for WebSocket transmission
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct VolumeProfileSummary {
+    pub poc: f64,           // Volume Point of Control
+    pub value_area_high: f64,
+    pub value_area_low: f64,
+    pub total_volume: f64,
+    pub delta: f64,         // Total buy - sell volume
+    pub high_volume_nodes: Vec<f64>,
+    pub low_volume_nodes: Vec<f64>,
+}
+
 /// Complete trading data with all indicators
 #[derive(Debug, Clone, Serialize)]
 pub struct TotalData {
@@ -104,4 +128,6 @@ pub struct TotalData {
     pub liquidations: LiquidationDelta,
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
+    pub tpo: TpoSummary,
+    pub volume_profile: VolumeProfileSummary,
 }

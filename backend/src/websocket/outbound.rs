@@ -1,4 +1,6 @@
 use crate::math::rolling_week::RollingWeeklyData;
+use crate::math::tpo::CompactTpoProfile;
+use crate::math::volume_profile::CompactVolumeProfile;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     extract::State,
@@ -94,6 +96,48 @@ pub enum WebSocketMessage {
         outer_lower: f64,
         inner_upper: f64,
         inner_lower: f64,
+    },
+    
+    /// Sent when TPO profile updates (every 30 minutes or on significant changes)
+    #[serde(rename = "tpo")]
+    TpoUpdate {
+        time: u64,
+        poc: f64,              // Point of Control
+        value_area_high: f64,  // Value Area High
+        value_area_low: f64,   // Value Area Low
+        ib_high: f64,          // Initial Balance High
+        ib_low: f64,           // Initial Balance Low
+        period: char,          // Current period letter (A-Z)
+        total_tpos: u32,       // Total TPO count
+    },
+    
+    /// Sent when Volume Profile updates
+    #[serde(rename = "volume_profile")]
+    VolumeProfileUpdate {
+        time: u64,
+        poc: f64,                    // Volume Point of Control
+        value_area_high: f64,
+        value_area_low: f64,
+        total_volume: f64,
+        delta: f64,                  // Total buy - sell volume
+        hvn: Vec<f64>,              // High Volume Nodes
+        lvn: Vec<f64>,              // Low Volume Nodes
+    },
+    
+    /// Sent periodically with full TPO profile data
+    #[serde(rename = "tpo_full")]
+    TpoFullProfile {
+        time: u64,
+        session_start: u64,
+        profile: CompactTpoProfile,
+    },
+    
+    /// Sent periodically with full Volume Profile data
+    #[serde(rename = "volume_profile_full")]
+    VolumeProfileFull {
+        time: u64,
+        period_start: u64,
+        profile: CompactVolumeProfile,
     },
 }
 
