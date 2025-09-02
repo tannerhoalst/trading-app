@@ -29,6 +29,9 @@ export class ChartRendererV2 {
     // Canvas setup
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false }); // Opaque for better performance
+    if (!this.ctx) {
+      throw new Error('[ChartRendererV2] Failed to get 2D context from main canvas');
+    }
     this.dpr = window.devicePixelRatio || 1;
     
     // Double buffering with OffscreenCanvas (no fallback - modern browsers only)
@@ -36,6 +39,9 @@ export class ChartRendererV2 {
     this.offscreenCanvas.width = canvas.width;
     this.offscreenCanvas.height = canvas.height;
     this.offscreenCtx = this.offscreenCanvas.getContext('2d');
+    if (!this.offscreenCtx) {
+      throw new Error('[ChartRendererV2] Failed to get 2D context from offscreen canvas');
+    }
     
     // Dimensions
     this.width = config.width || canvas.width / this.dpr;
@@ -96,6 +102,15 @@ export class ChartRendererV2 {
     // Set display size (CSS pixels)
     this.canvas.style.width = `${this.width}px`;
     this.canvas.style.height = `${this.height}px`;
+    
+    // Re-get contexts after resize (canvas resize clears the context)
+    this.ctx = this.canvas.getContext('2d', { alpha: false });
+    this.offscreenCtx = this.offscreenCanvas.getContext('2d');
+    
+    if (!this.ctx || !this.offscreenCtx) {
+      console.error('[ChartRendererV2] Lost context after canvas resize');
+      return;
+    }
     
     // Scale for DPR
     this.ctx.scale(this.dpr, this.dpr);
@@ -237,6 +252,12 @@ export class ChartRendererV2 {
    * Immediate render (bypasses RAF batching)
    */
   renderImmediate() {
+    // Safety checks
+    if (!this.offscreenCtx || !this.ctx) {
+      console.warn('[ChartRendererV2] Cannot render - context is null');
+      return;
+    }
+    
     const ctx = this.offscreenCtx;
     
     // Clear canvas
