@@ -171,8 +171,8 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
         
         // Color based on sign, opacity based on squared value
         const color = imbalanceValue >= 0 ? 
-          `rgba(0, 188, 212, ${opacity})` :  // Cyan for positive (long heavy)
-          `rgba(255, 82, 82, ${opacity})`;    // Red for negative (short heavy)
+          `rgba(255, 0, 0, ${opacity})` :      // Pure red for positive (perps overbought)
+          `rgba(0, 255, 255, ${opacity})`;     // Pure cyan for negative (perps oversold)
         
         ctx.fillStyle = color;
         ctx.fillRect(xPos - barWidth/2, y, barWidth, height);
@@ -354,7 +354,7 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
       let boxColor = '#4bffb5'; // Default green
       if (imbalanceForColor !== null && imbalanceForColor !== undefined) {
         // Use the same colors as the background but fully opaque for the box
-        boxColor = imbalanceForColor >= 0 ? '#00bcd4' : '#ff5252';
+        boxColor = imbalanceForColor >= 0 ? '#ff0000' : '#00ffff';  // Pure red for overbought, pure cyan for oversold
       }
       
       // Draw the box with triangle pointer
