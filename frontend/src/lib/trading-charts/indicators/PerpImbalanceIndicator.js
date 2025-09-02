@@ -330,9 +330,10 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
         oiValueToShow = currentBar.openInterest;
         imbalanceForColor = currentBar.perpImbalance;
       } else {
-        // Fall back to the last bar with valid OI data
-        for (let i = data.length - 1; i >= 0; i--) {
-          const bar = data[i];
+        // Fall back to the last bar with valid OI data from the data series
+        const allBars = this.dataSeries?.data || [];
+        for (let i = allBars.length - 1; i >= 0; i--) {
+          const bar = allBars[i];
           if (bar.openInterest !== null && bar.openInterest !== undefined && bar.openInterest > 0) {
             oiValueToShow = bar.openInterest;
             imbalanceForColor = currentBar.perpImbalance || bar.perpImbalance; // Use current imbalance if available

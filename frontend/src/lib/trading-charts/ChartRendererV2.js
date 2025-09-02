@@ -1,0 +1,450 @@
+/**
+ * ChartRendererV2 - Professional chart rendering following TradingView architecture
+ * 
+ * Key improvements:
+ * - Uses TimeScaleV2 with proper logical/visual coordinate separation
+ * - Efficient viewport culling (only renders visible elements)
+ * - Clean separation of data, transformation, and rendering layers
+ * - Proper double buffering for flicker-free updates
+ */
+
+import { DataSeries } from './DataSeries.js';
+import { TimeScaleV2 } from './TimeScaleV2.js';
+import { YAxis } from './YAxis.js';
+import { ScalingEngine } from './ScalingEngine.js';
+import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
+import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
+import { PremiumIndicator } from './indicators/PremiumIndicator.js';
+
+// Panel height configuration
+const PANEL_CONFIG = {
+  price: { ratio: 0.70 },
+  tapeSpeed: { ratio: 0.10 },
+  perpImbalance: { ratio: 0.10 },
+  premium: { ratio: 0.10 }
+};
+
+export class ChartRendererV2 {
+  constructor(canvas, config = {}) {
+    // Canvas setup
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', { alpha: false }); // Opaque for better performance
+    this.dpr = window.devicePixelRatio || 1;
+    
+    // Double buffering with OffscreenCanvas (no fallback - modern browsers only)
+    this.offscreenCanvas = document.createElement('canvas');
+    this.offscreenCanvas.width = canvas.width;
+    this.offscreenCanvas.height = canvas.height;
+    this.offscreenCtx = this.offscreenCanvas.getContext('2d');
+    
+    // Dimensions
+    this.width = config.width || canvas.width / this.dpr;
+    this.height = config.height || canvas.height / this.dpr;
+    this.rightMargin = config.rightMargin || 80;
+    
+    // Data management
+    this.dataSeries = new DataSeries();
+    
+    // Panel heights (must be calculated first)
+    this.updatePanelHeights();
+    
+    // Time scale (horizontal axis)
+    this.timeScale = new TimeScaleV2({
+      width: this.width,
+      rightMargin: this.rightMargin
+    });
+    
+    // Price scale (vertical axis for main chart)
+    // Initialize with default values, will be updated when data is loaded
+    this.priceScale = new ScalingEngine({
+      startTimeMs: Date.now() - 3600000, // 1 hour ago
+      endTimeMs: Date.now(),
+      minPrice: 0,
+      maxPrice: 100000,
+      width: this.width,
+      height: this.panels.price.height,
+      rightMargin: this.rightMargin,
+      priceMargin: 0.1
+    });
+    this.yAxis = new YAxis();
+    
+    // Indicators
+    this.indicators = {
+      tapeSpeed: new TapeSpeedIndicator({ rightMargin: this.rightMargin }),
+      perpImbalance: new PerpImbalanceIndicator({ rightMargin: this.rightMargin }),
+      premium: new PremiumIndicator({ rightMargin: this.rightMargin })
+    };
+    
+    // Rendering state
+    this.renderPending = false;
+    this.lastRenderTime = 0;
+    
+    // Initialize canvas
+    this.setupCanvas();
+  }
+  
+  /**
+   * Setup canvas with proper DPR handling
+   */
+  setupCanvas() {
+    // Set actual canvas size (device pixels)
+    this.canvas.width = this.width * this.dpr;
+    this.canvas.height = this.height * this.dpr;
+    this.offscreenCanvas.width = this.width * this.dpr;
+    this.offscreenCanvas.height = this.height * this.dpr;
+    
+    // Set display size (CSS pixels)
+    this.canvas.style.width = `${this.width}px`;
+    this.canvas.style.height = `${this.height}px`;
+    
+    // Scale for DPR
+    this.ctx.scale(this.dpr, this.dpr);
+    this.offscreenCtx.scale(this.dpr, this.dpr);
+  }
+  
+  /**
+   * Update panel heights based on window size
+   */
+  updatePanelHeights() {
+    this.panels = {
+      price: {
+        y: 0,
+        height: Math.floor(this.height * PANEL_CONFIG.price.ratio)
+      },
+      tapeSpeed: {
+        y: Math.floor(this.height * PANEL_CONFIG.price.ratio),
+        height: Math.floor(this.height * PANEL_CONFIG.tapeSpeed.ratio)
+      },
+      perpImbalance: {
+        y: Math.floor(this.height * (PANEL_CONFIG.price.ratio + PANEL_CONFIG.tapeSpeed.ratio)),
+        height: Math.floor(this.height * PANEL_CONFIG.perpImbalance.ratio)
+      },
+      premium: {
+        y: Math.floor(this.height * (PANEL_CONFIG.price.ratio + PANEL_CONFIG.tapeSpeed.ratio + PANEL_CONFIG.perpImbalance.ratio)),
+        height: Math.floor(this.height * PANEL_CONFIG.premium.ratio)
+      }
+    };
+  }
+  
+  /**
+   * Add or update data (compatibility with Chart.svelte)
+   */
+  addData(data) {
+    if (Array.isArray(data)) {
+      // Historical data load
+      this.dataSeries.loadBars(data);
+    } else {
+      // Single bar update
+      this.dataSeries.addBar(data);
+    }
+    this.timeScale.setData(this.dataSeries.bars);
+    this.updatePriceScale();
+    this.render();
+  }
+  
+  /**
+   * Update existing candle (real-time updates)
+   */
+  updateCandle(bar) {
+    this.dataSeries.updateLastBar(bar);
+    this.updatePriceScale();
+    this.render();
+  }
+  
+  /**
+   * Update indicators (compatibility method)
+   */
+  updateIndicators(time, indicators) {
+    // Find the bar with this timestamp and update its indicators
+    const bar = this.dataSeries.getBarByTime(time);
+    if (bar) {
+      for (const [name, value] of Object.entries(indicators)) {
+        bar[name] = value;
+      }
+      this.render();
+    }
+  }
+  
+  /**
+   * Update single indicator (compatibility method)
+   */
+  updateIndicator(time, name, value) {
+    // Find the bar with this timestamp and update the indicator
+    const bar = this.dataSeries.getBarByTime(time);
+    if (bar) {
+      bar[name] = value;
+      this.render();
+    }
+  }
+  
+  /**
+   * Force immediate render
+   */
+  forceRender() {
+    this.renderImmediate();
+  }
+  
+  /**
+   * Set bands enabled (compatibility method)
+   */
+  setBandsEnabled(enabled) {
+    // This would control deviation bands rendering
+    // For now, this is a no-op
+    this.render();
+  }
+  
+  /**
+   * Dispose/cleanup
+   */
+  dispose() {
+    this.destroy();
+  }
+  
+  /**
+   * Update price scale based on visible data
+   */
+  updatePriceScale() {
+    const visible = this.timeScale.getVisibleData();
+    if (visible.data.length === 0) return;
+    
+    // Find price range
+    let minPrice = Infinity;
+    let maxPrice = -Infinity;
+    
+    for (const bar of visible.data) {
+      if (bar.low < minPrice) minPrice = bar.low;
+      if (bar.high > maxPrice) maxPrice = bar.high;
+    }
+    
+    // Update ScalingEngine with new price range
+    this.priceScale.updatePriceRange(minPrice, maxPrice);
+  }
+  
+  /**
+   * Main render method with request animation frame batching
+   */
+  render() {
+    if (this.renderPending) return;
+    
+    this.renderPending = true;
+    requestAnimationFrame(() => {
+      this.renderPending = false;
+      this.renderImmediate();
+    });
+  }
+  
+  /**
+   * Immediate render (bypasses RAF batching)
+   */
+  renderImmediate() {
+    const ctx = this.offscreenCtx;
+    
+    // Clear canvas
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, this.width, this.height);
+    
+    // Render each panel
+    this.renderPricePanel(ctx);
+    this.renderIndicatorPanel(ctx, 'tapeSpeed');
+    this.renderIndicatorPanel(ctx, 'perpImbalance');
+    this.renderIndicatorPanel(ctx, 'premium');
+    
+    // Copy to main canvas (atomic operation prevents flicker)
+    this.ctx.clearRect(0, 0, this.width, this.height);
+    this.ctx.drawImage(this.offscreenCanvas, 0, 0, this.width, this.height);
+  }
+  
+  /**
+   * Render main price panel with candles
+   */
+  renderPricePanel(ctx) {
+    const panel = this.panels.price;
+    const visible = this.timeScale.getVisibleData();
+    
+    // Panel background
+    ctx.fillStyle = '#0a0a0a';
+    ctx.fillRect(0, panel.y, this.width, panel.height);
+    
+    // Clip to panel
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, panel.y, this.width - this.rightMargin, panel.height);
+    ctx.clip();
+    
+    if (visible.data.length > 0) {
+      // Render candles
+      this.renderCandles(ctx, visible, panel);
+      
+      // Render volume bars (if needed)
+      // this.renderVolume(ctx, visible, panel);
+    }
+    
+    ctx.restore();
+    
+    // Render Y-axis (price scale)
+    this.renderPriceAxis(ctx, panel);
+    
+    // Panel separator
+    this.renderPanelSeparator(ctx, panel.y + panel.height);
+  }
+  
+  /**
+   * Render candlesticks
+   */
+  renderCandles(ctx, visible, panel) {
+    const barWidth = this.timeScale.getBarWidth();
+    const wickWidth = Math.max(1, barWidth * 0.1);
+    
+    // Iterate through visible data
+    for (let i = 0; i < visible.data.length; i++) {
+      const bar = visible.data[i];
+      const dataIndex = visible.fromIndex + i;
+      
+      // Get X position for this bar
+      const x = this.timeScale.indexToX(dataIndex);
+      if (x < -barWidth || x > this.width) continue; // Skip off-screen bars
+      
+      // Get Y positions
+      const yOpen = panel.y + this.priceScale.priceToY(bar.open);
+      const yHigh = panel.y + this.priceScale.priceToY(bar.high);
+      const yLow = panel.y + this.priceScale.priceToY(bar.low);
+      const yClose = panel.y + this.priceScale.priceToY(bar.close);
+      
+      // Determine color
+      const isBullish = bar.close >= bar.open;
+      const bodyColor = isBullish ? '#26a69a' : '#ef5350';
+      const wickColor = isBullish ? '#26a69a' : '#ef5350';
+      
+      // Draw wick
+      ctx.strokeStyle = wickColor;
+      ctx.lineWidth = wickWidth;
+      ctx.beginPath();
+      ctx.moveTo(x, yHigh);
+      ctx.lineTo(x, yLow);
+      ctx.stroke();
+      
+      // Draw body
+      const bodyTop = Math.min(yOpen, yClose);
+      const bodyHeight = Math.abs(yClose - yOpen) || 1;
+      
+      ctx.fillStyle = bodyColor;
+      ctx.fillRect(x - barWidth/2, bodyTop, barWidth, bodyHeight);
+      
+      // Draw body border for hollow candles (optional)
+      if (isBullish && barWidth > 3) {
+        ctx.strokeStyle = bodyColor;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x - barWidth/2, bodyTop, barWidth, bodyHeight);
+      }
+    }
+  }
+  
+  /**
+   * Render price axis (Y-axis)
+   */
+  renderPriceAxis(ctx, panel) {
+    // Background
+    ctx.fillStyle = '#0E1013';
+    ctx.fillRect(this.width - this.rightMargin, panel.y, this.rightMargin, panel.height);
+    
+    // Get current price for highlight
+    const lastBar = this.dataSeries.getLastBar();
+    const currentPrice = lastBar?.close;
+    
+    // Set Y-axis range and render
+    this.yAxis.updateRange(this.priceScale.minPrice, this.priceScale.maxPrice);
+    if (currentPrice) {
+      this.yAxis.setCurrentValue(currentPrice);
+    }
+    
+    this.yAxis.render(
+      ctx,
+      this.width - this.rightMargin,
+      panel.y,
+      this.rightMargin,
+      panel.height,
+      {
+        showGrid: true,
+        gridWidth: this.width - this.rightMargin,
+        showCurrentValue: true,
+        formatOptions: { isPrice: true }
+      }
+    );
+  }
+  
+  /**
+   * Render indicator panel
+   */
+  renderIndicatorPanel(ctx, indicatorName) {
+    const panel = this.panels[indicatorName];
+    const indicator = this.indicators[indicatorName];
+    
+    if (!indicator || !panel) return;
+    
+    // Set data and time scale
+    indicator.setDataSeries(this.dataSeries);
+    indicator.setTimeScale(this.timeScale);
+    
+    // Render indicator
+    indicator.render(ctx, 0, panel.y, this.width, panel.height);
+    
+    // Panel separator
+    this.renderPanelSeparator(ctx, panel.y + panel.height);
+  }
+  
+  /**
+   * Render panel separator line
+   */
+  renderPanelSeparator(ctx, y) {
+    ctx.strokeStyle = '#1a1a1a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(this.width, y);
+    ctx.stroke();
+  }
+  
+  /**
+   * Handle resize
+   */
+  resize(width, height) {
+    this.width = width;
+    this.height = height;
+    
+    // Update canvas
+    this.setupCanvas();
+    
+    // Update panel heights
+    this.updatePanelHeights();
+    
+    // Update time scale
+    this.timeScale.resize(width, this.rightMargin);
+    
+    // Update price scale
+    this.updatePriceScale();
+    
+    // Force render
+    this.renderImmediate();
+  }
+  
+  /**
+   * Cleanup
+   */
+  destroy() {
+    // Clear references
+    this.canvas = null;
+    this.ctx = null;
+    this.offscreenCanvas = null;
+    this.offscreenCtx = null;
+    this.dataSeries = null;
+    this.timeScale = null;
+    this.priceScale = null;
+    this.yAxis = null;
+    
+    // Destroy indicators
+    for (const indicator of Object.values(this.indicators)) {
+      if (indicator.destroy) indicator.destroy();
+    }
+    this.indicators = null;
+  }
+}

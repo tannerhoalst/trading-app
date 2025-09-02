@@ -1,7 +1,7 @@
 <script>
 	import { onMount, onDestroy } from 'svelte';
-	import { ChartRenderer } from '$lib/trading-charts/ChartRenderer.js';
-	import { OverlayCanvas } from '$lib/trading-charts/OverlayCanvas.js';
+	import { ChartRendererV2 } from '$lib/trading-charts/ChartRendererV2.js';
+	import { OverlayCanvasV2 } from '$lib/trading-charts/OverlayCanvasV2.js';
 	import ChartHeader from './ChartHeader.svelte';
 	import { getWebSocketUrl } from '$lib/config.js';
 
@@ -194,9 +194,18 @@
 		
 		connectionStatus = 'connecting';
 		const wsUrl = getWebSocketUrl();
-		socket = new WebSocket(wsUrl);
+		console.log('[WebSocket] Attempting to connect to:', wsUrl);
+		
+		try {
+			socket = new WebSocket(wsUrl);
+		} catch (error) {
+			console.error('[WebSocket] Failed to create WebSocket:', error);
+			connectionStatus = 'error';
+			return;
+		}
 		
 		socket.onopen = () => {
+			console.log('[WebSocket] Connected successfully');
 			connectionStatus = 'connected';
 			reconnectAttempts = 0;
 		};
@@ -615,11 +624,13 @@
 		};
 		
 		socket.onerror = (error) => {
-			console.error('WebSocket error:', error);
+			console.error('[WebSocket] Error:', error);
+			console.error('[WebSocket] ReadyState:', socket.readyState);
 			connectionStatus = 'error';
 		};
 		
-		socket.onclose = () => {
+		socket.onclose = (event) => {
+			console.log('[WebSocket] Connection closed. Code:', event.code, 'Reason:', event.reason);
 			connectionStatus = 'disconnected';
 			
 			// Attempt to reconnect if we haven't exceeded max attempts
@@ -700,8 +711,9 @@
 			const height = Math.floor(rect.height);
 			
 			try {
+				console.log('[Chart] Creating ChartRendererV2 with dimensions:', width, 'x', height);
 				// Create chart with TradingView-like architecture
-				chartInstance = new ChartRenderer(chartCanvas, {
+				chartInstance = new ChartRendererV2(chartCanvas, {
 					width: width,
 					height: height,
 					candleStyle: 'candles',  // Options: 'candles', 'hollow', 'bars', 'line'
@@ -720,10 +732,10 @@
 					defaultVisibleBars: 200
 				});
 				
-				overlayInstance = new OverlayCanvas(overlayCanvas, chartInstance);
+				overlayInstance = new OverlayCanvasV2(overlayCanvas, chartInstance);
 				
 				// Initialize with disabled states for better performance
-				overlayInstance.setEnabled(crosshairEnabled); // false by default
+				overlayInstance.setCrosshairEnabled(crosshairEnabled); // false by default
 				
 				// Initial render - force immediate render to show empty chart structure
 				chartInstance.forceRender();
@@ -811,7 +823,7 @@
 			bind:crosshairEnabled
 			onCrosshairToggle={(enabled) => {
 				if (overlayInstance) {
-					overlayInstance.setEnabled(enabled);
+					overlayInstance.setCrosshairEnabled(enabled);
 				}
 			}}
 			bind:deviationBandsEnabled

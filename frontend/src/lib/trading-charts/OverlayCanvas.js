@@ -4,12 +4,12 @@ import { Crosshair } from './Crosshair.js';
 export class OverlayCanvas {
 	/**
 	 * @param {HTMLCanvasElement} canvas - The canvas element for the overlay.
-	 * @param {ChartCanvas} chartCanvasInstance - Instance of the ChartCanvas to trigger full re-renders on pan.
+	 * @param {ChartRenderer} chartRenderer - Instance of the ChartRenderer to handle pan/zoom.
 	 */
-	constructor(canvas, chartCanvasInstance) {
+	constructor(canvas, chartRenderer) {
 		this.canvas = canvas;
 		this.ctx = canvas.getContext('2d');
-		this.chartCanvasInstance = chartCanvasInstance;
+		this.chartRenderer = chartRenderer;
 		this.dpr = window.devicePixelRatio || 1;
 
 		// Instantiate the crosshair with an adjusted line width.
@@ -46,12 +46,14 @@ export class OverlayCanvas {
 		this._boundMouseUp = this._handleMouseUp.bind(this);
 		this._boundMouseLeave = this._handleMouseLeave.bind(this);
 		this._boundGlobalMouseUp = this._handleMouseUp.bind(this);
+		this._boundWheel = this._handleWheel.bind(this);
 		
 		// Direct DOM event listeners for better control
 		this.canvas.addEventListener('mousemove', this._boundMouseMove);
 		this.canvas.addEventListener('mousedown', this._boundMouseDown);
 		this.canvas.addEventListener('mouseup', this._boundMouseUp);
 		this.canvas.addEventListener('mouseleave', this._boundMouseLeave);
+		this.canvas.addEventListener('wheel', this._boundWheel, { passive: false });
 		
 		// Global mouseup to handle release outside canvas
 		window.addEventListener('mouseup', this._boundGlobalMouseUp);
@@ -64,12 +66,17 @@ export class OverlayCanvas {
 		
 		
 		if (this.isDragging) {
-			// Drag/pan logic - reversed horizontal direction for more intuitive dragging
-			const deltaX = e.clientX - this.dragStartX;
-			const deltaY = e.clientY - this.dragStartY;
-			this.chartCanvasInstance.panTimeOffset = this.initialPanTimeOffset - deltaX; // Reversed: drag left to see earlier data
-			this.chartCanvasInstance.panPriceOffset = this.initialPanPriceOffset + deltaY;
-			this.chartCanvasInstance.render();
+			// Horizontal panning via TimeScale
+			if (this.chartRenderer && this.chartRenderer.timeScale) {
+				const horizontalDelta = e.clientX - this.dragStartX; // Drag right = positive delta
+				this.chartRenderer.timeScale.pan(this.lastDragX - horizontalDelta); // Invert for correct direction
+				this.lastDragX = horizontalDelta;
+			}
+			
+			// Trigger a re-render
+			if (this.chartRenderer) {
+				this.chartRenderer.render();
+			}
 		} else {
 			// Normal crosshair update
 			this.crosshair.updatePosition(mouseX, mouseY);
@@ -86,13 +93,15 @@ export class OverlayCanvas {
 		this.isDragging = true;
 		this.dragStartX = e.clientX;
 		this.dragStartY = e.clientY;
-		this.initialPanTimeOffset = this.chartCanvasInstance.panTimeOffset;
-		this.initialPanPriceOffset = this.chartCanvasInstance.panPriceOffset;
+		this.lastDragX = 0;
+		// Change cursor to indicate dragging
+		this.canvas.style.cursor = 'grabbing';
 	}
 	
 	_handleMouseUp() {
 		if (this.isDragging) {
 			this.isDragging = false;
+			this.canvas.style.cursor = 'crosshair';
 			this.renderCrosshair();
 		}
 	}
@@ -102,6 +111,26 @@ export class OverlayCanvas {
 		if (!this.isDragging && this.enabled) {
 			this.crosshair.setVisible(false);
 			this.renderCrosshair();
+		}
+	}
+	
+	_handleWheel(e) {
+		e.preventDefault(); // Prevent page scroll
+		
+		if (this.chartRenderer && this.chartRenderer.timeScale) {
+			// Calculate zoom factor based on wheel delta
+			// Negative delta = zoom in, positive delta = zoom out
+			const zoomFactor = e.deltaY > 0 ? 1.1 : 0.9;
+			
+			// Get mouse position for zoom center
+			const rect = this.canvas.getBoundingClientRect();
+			const mouseX = e.clientX - rect.left;
+			
+			// Apply zoom centered at mouse position
+			this.chartRenderer.timeScale.zoom(zoomFactor, mouseX);
+			
+			// Trigger re-render
+			this.chartRenderer.render();
 		}
 	}
 
@@ -154,6 +183,7 @@ export class OverlayCanvas {
 			this.canvas.removeEventListener('mousedown', this._boundMouseDown);
 			this.canvas.removeEventListener('mouseup', this._boundMouseUp);
 			this.canvas.removeEventListener('mouseleave', this._boundMouseLeave);
+			this.canvas.removeEventListener('wheel', this._boundWheel);
 		}
 		
 		// Remove global listener
@@ -164,7 +194,7 @@ export class OverlayCanvas {
 		// Clear references
 		this.canvas = null;
 		this.ctx = null;
-		this.chartCanvasInstance = null;
+		this.chartRenderer = null;
 		this.crosshair = null;
 	}
 }

@@ -166,7 +166,13 @@ export class YAxis {
 		const range = this.maxValue - this.minValue;
 		if (range === 0) return y + this.height / 2;
 		
-		const ratio = (value - this.minValue) / range;
+		// Apply same padding as ScalingEngine (10% by default)
+		const padding = range * 0.1;
+		const paddedMin = this.minValue - padding;
+		const paddedMax = this.maxValue + padding;
+		const paddedRange = paddedMax - paddedMin;
+		
+		const ratio = (value - paddedMin) / paddedRange;
 		// Invert: higher values at top (lower y)
 		// Return absolute position including the y offset
 		return y + (1 - ratio) * this.height;

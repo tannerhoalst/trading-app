@@ -74,17 +74,28 @@ export class TimeScale {
     const visibleBars = this.getVisibleBarCount();
     
     // Calculate visible indices based on pan offset
-    // Pan offset is in bars, not pixels
+    // Pan offset is in pixels, convert to bars
     const panOffsetInBars = Math.floor(this.panOffset / this.getBarTotalWidth());
     
-    // Default: show the most recent data
-    this.visibleEndIndex = Math.min(this.data.length - 1 - panOffsetInBars, this.data.length - 1);
-    this.visibleStartIndex = Math.max(0, this.visibleEndIndex - visibleBars + 1);
+    // Calculate the rightmost visible bar index (accounting for pan)
+    const rightmostBar = this.data.length - 1 - panOffsetInBars;
+    
+    // Calculate start and end indices
+    this.visibleEndIndex = rightmostBar;
+    this.visibleStartIndex = rightmostBar - visibleBars + 1;
+    
+    // Clamp to valid data range for actual data access
+    // But keep the original indices for proper spacing
+    const clampedStart = Math.max(0, this.visibleStartIndex);
+    const clampedEnd = Math.min(this.data.length - 1, this.visibleEndIndex);
     
     // Update time range
-    if (this.visibleStartIndex < this.data.length && this.visibleEndIndex < this.data.length) {
-      this.timeRange.start = this.data[this.visibleStartIndex]?.time || null;
-      this.timeRange.end = this.data[this.visibleEndIndex]?.time || null;
+    if (clampedStart <= clampedEnd && clampedStart < this.data.length && clampedEnd >= 0) {
+      this.timeRange.start = this.data[clampedStart]?.time || null;
+      this.timeRange.end = this.data[clampedEnd]?.time || null;
+    } else {
+      this.timeRange.start = null;
+      this.timeRange.end = null;
     }
     
     this.invalidateCache();
@@ -160,10 +171,8 @@ export class TimeScale {
    * Convert a data index to X pixel coordinate
    */
   indexToX(index) {
-    if (index < 0 || index >= this.data.length) {
-      return null;
-    }
-    
+    // Allow rendering of positions even for indices outside data range
+    // This enables smooth panning beyond data boundaries
     const barTotalWidth = this.getBarTotalWidth();
     const relativeIndex = index - this.visibleStartIndex;
     
@@ -268,9 +277,16 @@ export class TimeScale {
   pan(deltaX) {
     this.panOffset += deltaX;
     
-    // Limit panning to keep data visible
-    const maxPan = (this.data.length - this.getVisibleBarCount()) * this.getBarTotalWidth();
-    this.panOffset = Math.max(-maxPan, Math.min(0, this.panOffset));
+    // Allow panning with some padding on both sides
+    const totalBars = this.data.length;
+    const barWidth = this.getBarTotalWidth();
+    
+    // Allow scrolling past the data on both sides (50% of screen width as padding)
+    const padding = this.width * 0.5;
+    const minPan = -((totalBars - 1) * barWidth) - padding; // Can pan left past all data
+    const maxPan = padding; // Can pan right past the most recent data
+    
+    this.panOffset = Math.max(minPan, Math.min(maxPan, this.panOffset));
     
     this.updateVisibleRange();
   }

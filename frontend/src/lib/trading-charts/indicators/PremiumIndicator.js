@@ -205,7 +205,7 @@ export class PremiumIndicator extends IndicatorRenderer {
     
     // Current premium value box with triangle pointer
     const lastBar = this.dataSeries.getLastBar();
-    if (lastBar && lastBar.premium !== null && lastBar.premium > 0.0) {
+    if (lastBar && lastBar.premium !== null && lastBar.premium !== undefined) {
       const deviation = lastBar.premium - 1.0;
       // Use the maxDeviation we calculated above for consistent scale
       const normalized = maxDeviation === 0 ? 0 : deviation / maxDeviation;

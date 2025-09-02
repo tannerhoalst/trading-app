@@ -24,6 +24,75 @@ export class DataSeries {
   }
   
   /**
+   * Get bars array (alias for data)
+   */
+  get bars() {
+    return this.data;
+  }
+  
+  /**
+   * Get a bar by timestamp
+   */
+  getBarByTime(time) {
+    const index = this.timeIndex.get(time);
+    return index !== undefined ? this.data[index] : null;
+  }
+  
+  /**
+   * Load multiple bars at once (bulk load)
+   */
+  loadBars(bars) {
+    // Clear existing data
+    this.data = [];
+    this.timeIndex.clear();
+    this.fields.clear();
+    this.fields.add('time');
+    this.fields.add('open');
+    this.fields.add('high');
+    this.fields.add('low');
+    this.fields.add('close');
+    this.fields.add('volume');
+    
+    // Add all bars
+    bars.forEach(bar => this.addBar(bar));
+  }
+  
+  /**
+   * Update the last bar (for real-time updates)
+   */
+  updateLastBar(bar) {
+    if (this.data.length === 0) {
+      return this.addBar(bar);
+    }
+    
+    const lastBar = this.data[this.data.length - 1];
+    const barTime = bar.time || bar.openTime || bar.candle_open_time;
+    
+    // Check if this is the same candle or a new one
+    if (lastBar.time === barTime) {
+      // Update the last bar
+      const index = this.data.length - 1;
+      lastBar.open = bar.open;
+      lastBar.high = Math.max(lastBar.high, bar.high);
+      lastBar.low = Math.min(lastBar.low, bar.low);
+      lastBar.close = bar.close;
+      lastBar.volume = bar.volume || lastBar.volume || 0;
+      
+      // Update indicators if provided
+      if (bar.tapeSpeed !== undefined) lastBar.tapeSpeed = bar.tapeSpeed;
+      if (bar.openInterest !== undefined) lastBar.openInterest = bar.openInterest;
+      if (bar.perpImbalance !== undefined) lastBar.perpImbalance = bar.perpImbalance;
+      if (bar.premium !== undefined) lastBar.premium = bar.premium;
+      
+      this.notifyUpdate('updateBar', index);
+      return index;
+    } else {
+      // This is a new bar
+      return this.addBar(bar);
+    }
+  }
+  
+  /**
    * Add or update a bar with OHLCV data
    */
   addBar(bar) {
