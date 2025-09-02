@@ -10,6 +10,10 @@
 	export let onCrosshairToggle = () => {};
 	export let deviationBandsEnabled = true;
 	export let onDeviationBandsToggle = () => {};
+	export let tpoEnabled = false;
+	export let onTPOToggle = () => {};
+	export let volumeProfileEnabled = false;
+	export let onVolumeProfileToggle = () => {};
 	export let selectedTimeframe = '1m';
 	export let onTimeframeChange = () => {};
 
@@ -163,6 +167,16 @@
 		deviationBandsEnabled = !deviationBandsEnabled;
 		onDeviationBandsToggle(deviationBandsEnabled);
 	}
+	
+	function handleTPOToggle() {
+		tpoEnabled = !tpoEnabled;
+		onTPOToggle(tpoEnabled);
+	}
+	
+	function handleVolumeProfileToggle() {
+		volumeProfileEnabled = !volumeProfileEnabled;
+		onVolumeProfileToggle(volumeProfileEnabled);
+	}
 </script>
 
 <!-- Unified horizontal header row -->
@@ -219,6 +233,14 @@
 			<button class="menu-item" on:click={handleDeviationBandsToggle}>
 				<span class="checkbox">{deviationBandsEnabled ? '☑' : '☐'}</span>
 				<span>Deviation Bands</span>
+			</button>
+			<button class="menu-item" on:click={handleTPOToggle}>
+				<span class="checkbox">{tpoEnabled ? '☑' : '☐'}</span>
+				<span>TPO Profile</span>
+			</button>
+			<button class="menu-item" on:click={handleVolumeProfileToggle}>
+				<span class="checkbox">{volumeProfileEnabled ? '☑' : '☐'}</span>
+				<span>Volume Profile</span>
 			</button>
 		</div>
 	</HeaderButton>

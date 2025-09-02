@@ -16,6 +16,8 @@ import { DeviationBands } from './DeviationBands.js';
 import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
 import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
+import { TPOChart } from './TPOChart.js';
+import { VolumeProfile } from './VolumeProfile.js';
 
 // Panel height configuration
 const PANEL_CONFIG = {
@@ -88,6 +90,21 @@ export class ChartRendererV2 {
       perpImbalance: new PerpImbalanceIndicator({ rightMargin: this.rightMargin }),
       premium: new PremiumIndicator({ rightMargin: this.rightMargin })
     };
+    
+    // Market Profile components (initially disabled)
+    this.tpoChart = new TPOChart({
+      width: 200,
+      height: this.panels.price.height,
+      rightMargin: 10
+    });
+    this.tpoEnabled = config.tpoEnabled || false;
+    
+    this.volumeProfile = new VolumeProfile({
+      width: 150,
+      height: this.panels.price.height,
+      mode: 'split'
+    });
+    this.volumeProfileEnabled = config.volumeProfileEnabled || false;
     
     // Rendering state
     this.renderPending = false;
@@ -214,6 +231,116 @@ export class ChartRendererV2 {
   setBandsEnabled(enabled) {
     this.bandsEnabled = enabled;
     this.render();
+  }
+  
+  /**
+   * Toggle TPO chart visibility
+   */
+  setTPOEnabled(enabled) {
+    this.tpoEnabled = enabled;
+    if (enabled) {
+      if (!this.tpoChart.isInitialized) {
+        // Create a canvas for TPO if needed
+        const tpoCanvas = document.createElement('canvas');
+        tpoCanvas.className = 'tpo-canvas';
+        tpoCanvas.style.position = 'absolute';
+        tpoCanvas.style.top = '0';
+        tpoCanvas.style.right = '0';
+        tpoCanvas.style.width = '200px';
+        tpoCanvas.style.height = `${this.panels.price.height}px`;
+        tpoCanvas.style.pointerEvents = 'none';
+        tpoCanvas.style.zIndex = '3';
+        this.canvas.parentElement.appendChild(tpoCanvas);
+        this.tpoChart.init(tpoCanvas, this.priceScale);
+      }
+      // Show the canvas
+      if (this.tpoChart.canvas) {
+        this.tpoChart.canvas.style.display = 'block';
+      }
+    } else {
+      // Hide the canvas
+      if (this.tpoChart.canvas) {
+        this.tpoChart.canvas.style.display = 'none';
+      }
+    }
+    this.render();
+  }
+  
+  /**
+   * Toggle Volume Profile visibility
+   */
+  setVolumeProfileEnabled(enabled) {
+    this.volumeProfileEnabled = enabled;
+    if (enabled) {
+      if (!this.volumeProfile.isInitialized) {
+        // Create a canvas for Volume Profile if needed
+        const vpCanvas = document.createElement('canvas');
+        vpCanvas.className = 'volume-profile-canvas';
+        vpCanvas.style.position = 'absolute';
+        vpCanvas.style.top = '0';
+        vpCanvas.style.left = '0';
+        vpCanvas.style.width = '150px';
+        vpCanvas.style.height = `${this.panels.price.height}px`;
+        vpCanvas.style.pointerEvents = 'none';
+        vpCanvas.style.zIndex = '3';
+        this.canvas.parentElement.appendChild(vpCanvas);
+        this.volumeProfile.init(vpCanvas, this.priceScale);
+      }
+      // Show the canvas
+      if (this.volumeProfile.canvas) {
+        this.volumeProfile.canvas.style.display = 'block';
+      }
+    } else {
+      // Hide the canvas
+      if (this.volumeProfile.canvas) {
+        this.volumeProfile.canvas.style.display = 'none';
+      }
+    }
+    this.render();
+  }
+  
+  /**
+   * Update TPO data
+   */
+  updateTPO(data) {
+    if (this.tpoChart && this.tpoEnabled) {
+      this.tpoChart.updateTPO(data);
+      // Update price scale reference in case it changed
+      this.tpoChart.priceScale = this.priceScale;
+    }
+  }
+  
+  /**
+   * Update full TPO profile
+   */
+  updateTPOFullProfile(data) {
+    if (this.tpoChart && this.tpoEnabled) {
+      this.tpoChart.updateFullProfile(data);
+      // Update price scale reference in case it changed
+      this.tpoChart.priceScale = this.priceScale;
+    }
+  }
+  
+  /**
+   * Update Volume Profile data
+   */
+  updateVolumeProfile(data) {
+    if (this.volumeProfile && this.volumeProfileEnabled) {
+      this.volumeProfile.updateProfile(data);
+      // Update price scale reference in case it changed
+      this.volumeProfile.priceScale = this.priceScale;
+    }
+  }
+  
+  /**
+   * Update full Volume Profile
+   */
+  updateVolumeProfileFull(data) {
+    if (this.volumeProfile && this.volumeProfileEnabled) {
+      this.volumeProfile.updateFullProfile(data);
+      // Update price scale reference in case it changed
+      this.volumeProfile.priceScale = this.priceScale;
+    }
   }
   
   /**
@@ -523,6 +650,20 @@ export class ChartRendererV2 {
     // Update price scale
     this.updatePriceScale();
     
+    // Update TPO and Volume Profile if enabled
+    if (this.tpoChart) {
+      this.tpoChart.resize(200, this.panels.price.height);
+      if (this.tpoChart.canvas) {
+        this.tpoChart.canvas.style.height = `${this.panels.price.height}px`;
+      }
+    }
+    if (this.volumeProfile) {
+      this.volumeProfile.resize(150, this.panels.price.height);
+      if (this.volumeProfile.canvas) {
+        this.volumeProfile.canvas.style.height = `${this.panels.price.height}px`;
+      }
+    }
+    
     // Force render
     this.renderImmediate();
   }
@@ -546,5 +687,15 @@ export class ChartRendererV2 {
       if (indicator.destroy) indicator.destroy();
     }
     this.indicators = null;
+    
+    // Destroy TPO and Volume Profile
+    if (this.tpoChart) {
+      this.tpoChart.dispose();
+      this.tpoChart = null;
+    }
+    if (this.volumeProfile) {
+      this.volumeProfile.dispose();
+      this.volumeProfile = null;
+    }
   }
 }

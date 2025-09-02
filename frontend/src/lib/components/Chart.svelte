@@ -17,6 +17,8 @@
 	let isInitialized = false;
 	let crosshairEnabled = false;  // Start disabled for better performance
 	let deviationBandsEnabled = false;  // Start disabled for better performance
+	let tpoEnabled = false;  // TPO chart disabled by default
+	let volumeProfileEnabled = false;  // Volume Profile disabled by default
 	let currentTimeframe = '1m';  // Current selected timeframe
 	let minuteData = [];  // Store all 1-minute candle data
 
@@ -780,6 +782,30 @@
 						// Batch update indicator value with raw tape speed
 						batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
 					}
+				} else if (payload.type === 'TpoUpdate' || payload.type === 'tpo') {
+					// Handle TPO profile updates
+					if (chartInstance && tpoEnabled) {
+						console.log('[WebSocket] TPO update received:', payload);
+						chartInstance.updateTPO(payload);
+					}
+				} else if (payload.type === 'TpoFullProfile' || payload.type === 'tpo_full') {
+					// Handle full TPO profile data
+					if (chartInstance && tpoEnabled) {
+						console.log('[WebSocket] Full TPO profile received:', payload);
+						chartInstance.updateTPOFullProfile(payload);
+					}
+				} else if (payload.type === 'VolumeProfileUpdate' || payload.type === 'volume_profile') {
+					// Handle Volume Profile updates
+					if (chartInstance && volumeProfileEnabled) {
+						console.log('[WebSocket] Volume Profile update received:', payload);
+						chartInstance.updateVolumeProfile(payload);
+					}
+				} else if (payload.type === 'VolumeProfileFull' || payload.type === 'volume_profile_full') {
+					// Handle full Volume Profile data
+					if (chartInstance && volumeProfileEnabled) {
+						console.log('[WebSocket] Full Volume Profile received:', payload);
+						chartInstance.updateVolumeProfileFull(payload);
+					}
 				}
 			} catch (error) {
 				console.error('Error processing WebSocket data:', error);
@@ -892,6 +918,8 @@
 					premiumUpColor: '#651319',
 					premiumDownColor: '#196513',
 					bandsEnabled: deviationBandsEnabled,
+					tpoEnabled: tpoEnabled,
+					volumeProfileEnabled: volumeProfileEnabled,
 					defaultVisibleBars: 200
 				});
 				
@@ -996,6 +1024,28 @@
 					chartInstance.setBandsEnabled(enabled);
 				}
 			}}
+			bind:tpoEnabled
+			onTPOToggle={(enabled) => {
+				console.log('[Chart] TPO toggle:', enabled);
+				if (chartInstance) {
+					chartInstance.setTPOEnabled(enabled);
+					// Request TPO data from backend if enabling
+					if (enabled && socket && socket.readyState === WebSocket.OPEN) {
+						socket.send(JSON.stringify({ type: 'request_tpo' }));
+					}
+				}
+			}}
+			bind:volumeProfileEnabled
+			onVolumeProfileToggle={(enabled) => {
+				console.log('[Chart] Volume Profile toggle:', enabled);
+				if (chartInstance) {
+					chartInstance.setVolumeProfileEnabled(enabled);
+					// Request Volume Profile data from backend if enabling
+					if (enabled && socket && socket.readyState === WebSocket.OPEN) {
+						socket.send(JSON.stringify({ type: 'request_volume_profile' }));
+					}
+				}
+			}}
 			onTimeframeChange={handleTimeframeChange}
 		/>
 	</div>
@@ -1064,5 +1114,28 @@
 		font-size: 12px;
 		z-index: 2;
 		border: 1px solid #333;
+	}
+	
+	/* TPO and Volume Profile canvases */
+	:global(.tpo-canvas) {
+		position: absolute;
+		top: 0;
+		right: 0;
+		z-index: 3;
+		pointer-events: none;
+		border-left: 1px solid #1a1a1a;
+		background: rgba(10, 10, 10, 0.95);
+		box-shadow: -2px 0 8px rgba(0, 0, 0, 0.5);
+	}
+	
+	:global(.volume-profile-canvas) {
+		position: absolute;
+		top: 0;
+		left: 0;
+		z-index: 3;
+		pointer-events: none;
+		border-right: 1px solid #1a1a1a;
+		background: rgba(10, 10, 10, 0.95);
+		box-shadow: 2px 0 8px rgba(0, 0, 0, 0.5);
 	}
 </style>
