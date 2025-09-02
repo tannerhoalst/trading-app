@@ -18,6 +18,10 @@ import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
 import { TPOChart } from './TPOChart.js';
 import { VolumeProfile } from './VolumeProfile.js';
+import { MonteCarloPaths } from './MonteCarloPaths.js';
+import { ProbabilityCone } from './ProbabilityCone.js';
+import { GreeksPanel } from './GreeksPanel.js';
+import { StochasticDashboard } from './StochasticDashboard.js';
 
 // Panel height configuration
 const PANEL_CONFIG = {
@@ -105,6 +109,32 @@ export class ChartRendererV2 {
       mode: 'split'
     });
     this.volumeProfileEnabled = config.volumeProfileEnabled || false;
+    
+    // Stochastic visualization components
+    this.monteCarloPaths = new MonteCarloPaths({
+      opacity: 0.15,
+      pathDecimationFactor: 2,
+      maxVisiblePaths: 100
+    });
+    this.monteCarloEnabled = config.monteCarloEnabled || false;
+    
+    this.probabilityCone = new ProbabilityCone({
+      gradientSteps: 10,
+      animationDuration: 800
+    });
+    this.probabilityConeEnabled = config.probabilityConeEnabled || false;
+    
+    this.greeksPanel = new GreeksPanel({
+      width: 250,
+      height: 400
+    });
+    this.greeksPanelEnabled = config.greeksPanelEnabled || false;
+    
+    this.stochasticDashboard = new StochasticDashboard({
+      width: 300,
+      height: 200
+    });
+    this.stochasticDashboardEnabled = config.stochasticDashboardEnabled || false;
     
     // Rendering state
     this.renderPending = false;
@@ -344,6 +374,136 @@ export class ChartRendererV2 {
   }
   
   /**
+   * Toggle Monte Carlo paths visibility
+   */
+  setMonteCarloEnabled(enabled) {
+    this.monteCarloEnabled = enabled;
+    if (enabled) {
+      // Initialize Monte Carlo paths with scales
+      this.monteCarloPaths.init(this.priceScale, this.timeScale);
+    }
+    this.render();
+  }
+  
+  /**
+   * Toggle Probability Cone visibility
+   */
+  setProbabilityConeEnabled(enabled) {
+    this.probabilityConeEnabled = enabled;
+    if (enabled) {
+      // Initialize probability cone with scales
+      this.probabilityCone.init(this.priceScale, this.timeScale);
+    }
+    this.render();
+  }
+  
+  /**
+   * Toggle Greeks Panel visibility
+   */
+  setGreeksPanelEnabled(enabled) {
+    this.greeksPanelEnabled = enabled;
+    if (enabled && !this.greeksPanel.isInitialized) {
+      // Create a canvas for Greeks panel
+      const greeksCanvas = document.createElement('canvas');
+      greeksCanvas.className = 'greeks-panel-canvas';
+      greeksCanvas.style.position = 'absolute';
+      greeksCanvas.style.top = '60px';
+      greeksCanvas.style.right = '10px';
+      greeksCanvas.style.width = '250px';
+      greeksCanvas.style.height = '400px';
+      greeksCanvas.style.pointerEvents = 'auto';
+      greeksCanvas.style.zIndex = '4';
+      greeksCanvas.style.backdropFilter = 'blur(10px)';
+      this.canvas.parentElement.appendChild(greeksCanvas);
+      this.greeksPanel.init(greeksCanvas);
+      
+      // Set up strike change callback
+      this.greeksPanel.setStrikeChangeCallback((strike) => {
+        // Send strike change to backend
+        if (this.onStrikeChange) {
+          this.onStrikeChange(strike);
+        }
+      });
+    }
+    
+    if (this.greeksPanel.canvas) {
+      this.greeksPanel.canvas.style.display = enabled ? 'block' : 'none';
+    }
+  }
+  
+  /**
+   * Toggle Stochastic Dashboard visibility
+   */
+  setStochasticDashboardEnabled(enabled) {
+    this.stochasticDashboardEnabled = enabled;
+    if (enabled && !this.stochasticDashboard.isInitialized) {
+      // Create a canvas for stochastic dashboard
+      const dashboardCanvas = document.createElement('canvas');
+      dashboardCanvas.className = 'stochastic-dashboard-canvas';
+      dashboardCanvas.style.position = 'absolute';
+      dashboardCanvas.style.bottom = '10px';
+      dashboardCanvas.style.left = '10px';
+      dashboardCanvas.style.width = '300px';
+      dashboardCanvas.style.height = '200px';
+      dashboardCanvas.style.pointerEvents = 'auto';
+      dashboardCanvas.style.zIndex = '4';
+      dashboardCanvas.style.backdropFilter = 'blur(10px)';
+      this.canvas.parentElement.appendChild(dashboardCanvas);
+      this.stochasticDashboard.init(dashboardCanvas);
+      
+      // Set up model change callback
+      this.stochasticDashboard.setModelChangeCallback((model) => {
+        // Send model change to backend
+        if (this.onModelChange) {
+          this.onModelChange(model);
+        }
+      });
+    }
+    
+    if (this.stochasticDashboard.canvas) {
+      this.stochasticDashboard.canvas.style.display = enabled ? 'block' : 'none';
+    }
+  }
+  
+  /**
+   * Update Monte Carlo paths data
+   */
+  updateMonteCarloPaths(data) {
+    if (this.monteCarloPaths && this.monteCarloEnabled) {
+      this.monteCarloPaths.updatePaths(data);
+      this.render();
+    }
+  }
+  
+  /**
+   * Update probability cone data
+   */
+  updateProbabilityCone(data) {
+    if (this.probabilityCone && this.probabilityConeEnabled) {
+      this.probabilityCone.updateProbabilities(data);
+      this.render();
+    }
+  }
+  
+  /**
+   * Update Greeks data
+   */
+  updateGreeks(data) {
+    if (this.greeksPanel && this.greeksPanelEnabled) {
+      this.greeksPanel.updateGreeks(data);
+    }
+  }
+  
+  /**
+   * Update stochastic parameters
+   */
+  updateStochasticParameters(data) {
+    if (this.stochasticDashboard && this.stochasticDashboardEnabled) {
+      this.stochasticDashboard.updateParameters(data);
+    }
+  }
+  
+  /**
    * Clear all chart data
    */
   clearData() {
@@ -450,6 +610,15 @@ export class ChartRendererV2 {
     ctx.clip();
     
     if (visible.data.length > 0) {
+      // Render stochastic overlays first (behind candles)
+      if (this.probabilityConeEnabled) {
+        this.probabilityCone.render(ctx, 0, panel.y, this.width - this.rightMargin, panel.height);
+      }
+      
+      if (this.monteCarloEnabled) {
+        this.monteCarloPaths.render(ctx, 0, panel.y, this.width - this.rightMargin, panel.height);
+      }
+      
       // Render candles
       this.renderCandles(ctx, visible, panel);
       

@@ -1,4 +1,5 @@
 use crate::math::spot_pressure::SpotPressureCalculator;
+use crate::math::stochastic::{StochasticEngine, EngineConfig};
 use crate::math::tpo::TpoProfileManager;
 use crate::math::volume_profile::VolumeProfileManager;
 use crate::math::types::{
@@ -88,6 +89,9 @@ pub struct EnhancedCandlestickBuilder {
     // TPO and Volume Profile managers
     tpo_manager: Arc<TpoProfileManager>,
     volume_manager: Arc<VolumeProfileManager>,
+    
+    // Stochastic engine
+    stochastic_engine: Arc<StochasticEngine>,
 
     // Configuration
     interval: Duration,
@@ -104,6 +108,16 @@ impl EnhancedCandlestickBuilder {
     pub fn new(interval_secs: u64) -> Self {
         // Use 10 cent tick size for BTC/USDT
         let tick_size = 0.1;
+        
+        // Configure stochastic engine for real-time trading
+        let stochastic_config = EngineConfig {
+            paths_per_simulation: 5000,  // Balance between speed and accuracy
+            time_steps: 60,  // 60 steps for hourly projections
+            max_horizon_hours: 24.0,
+            cache_ttl_millis: 500,  // 0.5 second cache for real-time updates
+            use_antithetic: true,
+            use_control_variates: false,  // Disable for speed
+        };
         
         Self {
             current_candle: None,
@@ -130,6 +144,7 @@ impl EnhancedCandlestickBuilder {
             current_book_balance: BookBalance::default(),
             tpo_manager: Arc::new(TpoProfileManager::new(tick_size)),
             volume_manager: Arc::new(VolumeProfileManager::new(tick_size)),
+            stochastic_engine: Arc::new(StochasticEngine::new(stochastic_config)),
             interval: Duration::from_secs(interval_secs),
             last_computed_bands: DeviationBand {
                 vwap: 0.0,
@@ -391,6 +406,9 @@ impl EnhancedCandlestickBuilder {
                 // Compute deviation bands using VWAP candles (weekly reset)
                 self.last_computed_bands =
                     super::deviation::calculate_deviation_band(&self.vwap_candles, 2.5);
+                
+                // Update stochastic engine with new parameters
+                self.update_stochastic_parameters();
 
                 // Store the close price before moving finalized
                 let finalized_close = finalized.close;
@@ -531,5 +549,37 @@ impl EnhancedCandlestickBuilder {
     /// Get the Volume profile manager  
     pub fn get_volume_manager(&self) -> Arc<VolumeProfileManager> {
         self.volume_manager.clone()
+    }
+    
+    /// Get the Stochastic engine
+    pub fn get_stochastic_engine(&self) -> Arc<StochasticEngine> {
+        self.stochastic_engine.clone()
+    }
+    
+    /// Update stochastic engine parameters after each candle completion
+    fn update_stochastic_parameters(&self) {
+        if let Some(candle) = &self.current_candle {
+            let tpo_summary = self.get_tpo_summary();
+            let volume_summary = self.get_volume_profile_summary();
+            
+            self.stochastic_engine.update_parameters(
+                candle.close,
+                &self.last_computed_bands,
+                &TapeSpeed {
+                    number_of_trades: self.current_trade_count,
+                    relative_tape_speed: 0.0, // Will be calculated by buffer
+                },
+                &PerpImbalance {
+                    perp_imbalance: self.cumulative_perp_volume_delta - self.cumulative_spot_volume_delta,
+                    relative_perp_imbalance: 0.0,
+                    open_interest: self.latest_open_interest,
+                    relative_open_interest: 0.0,
+                    perp_volume_delta: self.current_perp_volume_delta,
+                    spot_volume_delta: self.current_spot_volume_delta,
+                },
+                &tpo_summary,
+                &volume_summary,
+            );
+        }
     }
 }

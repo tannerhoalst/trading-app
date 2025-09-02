@@ -14,6 +14,14 @@
 	export let onTPOToggle = () => {};
 	export let volumeProfileEnabled = false;
 	export let onVolumeProfileToggle = () => {};
+	export let monteCarloEnabled = false;
+	export let onMonteCarloToggle = () => {};
+	export let probabilityConeEnabled = false;
+	export let onProbabilityConeToggle = () => {};
+	export let greeksPanelEnabled = false;
+	export let onGreeksPanelToggle = () => {};
+	export let stochasticDashboardEnabled = false;
+	export let onStochasticDashboardToggle = () => {};
 	export let selectedTimeframe = '1m';
 	export let onTimeframeChange = () => {};
 
@@ -177,6 +185,26 @@
 		volumeProfileEnabled = !volumeProfileEnabled;
 		onVolumeProfileToggle(volumeProfileEnabled);
 	}
+	
+	function handleMonteCarloToggle() {
+		monteCarloEnabled = !monteCarloEnabled;
+		onMonteCarloToggle(monteCarloEnabled);
+	}
+	
+	function handleProbabilityConeToggle() {
+		probabilityConeEnabled = !probabilityConeEnabled;
+		onProbabilityConeToggle(probabilityConeEnabled);
+	}
+	
+	function handleGreeksPanelToggle() {
+		greeksPanelEnabled = !greeksPanelEnabled;
+		onGreeksPanelToggle(greeksPanelEnabled);
+	}
+	
+	function handleStochasticDashboardToggle() {
+		stochasticDashboardEnabled = !stochasticDashboardEnabled;
+		onStochasticDashboardToggle(stochasticDashboardEnabled);
+	}
 </script>
 
 <!-- Unified horizontal header row -->
@@ -241,6 +269,24 @@
 			<button class="menu-item" on:click={handleVolumeProfileToggle}>
 				<span class="checkbox">{volumeProfileEnabled ? '☑' : '☐'}</span>
 				<span>Volume Profile</span>
+			</button>
+			<div class="menu-separator"></div>
+			<div class="menu-label">Stochastic Models</div>
+			<button class="menu-item" on:click={handleMonteCarloToggle}>
+				<span class="checkbox">{monteCarloEnabled ? '☑' : '☐'}</span>
+				<span>Monte Carlo Paths</span>
+			</button>
+			<button class="menu-item" on:click={handleProbabilityConeToggle}>
+				<span class="checkbox">{probabilityConeEnabled ? '☑' : '☐'}</span>
+				<span>Probability Cone</span>
+			</button>
+			<button class="menu-item" on:click={handleGreeksPanelToggle}>
+				<span class="checkbox">{greeksPanelEnabled ? '☑' : '☐'}</span>
+				<span>Greeks Panel</span>
+			</button>
+			<button class="menu-item" on:click={handleStochasticDashboardToggle}>
+				<span class="checkbox">{stochasticDashboardEnabled ? '☑' : '☐'}</span>
+				<span>Parameters Dashboard</span>
 			</button>
 		</div>
 	</HeaderButton>
@@ -356,12 +402,27 @@
 	}
 	
 	.settings-menu {
-		min-width: 120px;
+		min-width: 180px;
 	}
 	
 	.checkbox {
 		margin-right: 4px;
 		font-family: monospace;
+	}
+	
+	.menu-separator {
+		height: 1px;
+		background: rgba(255, 255, 255, 0.1);
+		margin: 4px 0;
+	}
+	
+	.menu-label {
+		color: #666;
+		font-size: 10px;
+		text-transform: uppercase;
+		padding: 4px 8px;
+		font-weight: 600;
+		letter-spacing: 0.5px;
 	}
 	
 	.connection-button {

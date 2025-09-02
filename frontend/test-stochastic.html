@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stochastic Visualization Test</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            background: #000;
+            color: #fff;
+            font-family: monospace;
+        }
+        #chart-container {
+            width: 100%;
+            height: 600px;
+            position: relative;
+            background: #0a0a0a;
+            border: 1px solid #333;
+        }
+        .control-panel {
+            margin: 20px 0;
+            padding: 20px;
+            background: #111;
+            border: 1px solid #333;
+            border-radius: 8px;
+        }
+        button {
+            margin: 5px;
+            padding: 10px 20px;
+            background: #1a1a1a;
+            color: #fff;
+            border: 1px solid #333;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover {
+            background: #2a2a2a;
+        }
+        button.active {
+            background: #2a4a8a;
+            border-color: #4a8aff;
+        }
+    </style>
+</head>
+<body>
+    <h1>Stochastic Calculus Visualization Test</h1>
+    
+    <div class="control-panel">
+        <h3>Test Controls</h3>
+        <button id="test-monte-carlo">Test Monte Carlo Paths</button>
+        <button id="test-probability-cone">Test Probability Cone</button>
+        <button id="test-greeks">Test Greeks Panel</button>
+        <button id="test-dashboard">Test Stochastic Dashboard</button>
+        <button id="send-mock-data">Send Mock Stochastic Data</button>
+    </div>
+    
+    <div id="chart-container">
+        <canvas id="main-canvas"></canvas>
+    </div>
+    
+    <div id="log" style="margin-top: 20px; padding: 10px; background: #111; border: 1px solid #333; max-height: 200px; overflow-y: auto;">
+        <h3>Log Output</h3>
+    </div>
+
+    <script type="module">
+        // Import the visualization components
+        const log = (msg) => {
+            const logDiv = document.getElementById('log');
+            const entry = document.createElement('div');
+            entry.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+            logDiv.appendChild(entry);
+            logDiv.scrollTop = logDiv.scrollHeight;
+        };
+
+        // Generate mock Monte Carlo paths
+        function generateMockMonteCarloPaths(numPaths = 50, numSteps = 100) {
+            const currentPrice = 90000;
+            const drift = 0.05;
+            const volatility = 0.2;
+            const dt = 1 / 365; // Daily steps
+            
+            const paths = [];
+            for (let i = 0; i < numPaths; i++) {
+                const values = [currentPrice];
+                const times = [Date.now()];
+                
+                let price = currentPrice;
+                for (let j = 1; j < numSteps; j++) {
+                    const randomShock = Math.random() - 0.5;
+                    const driftComponent = drift * dt;
+                    const volComponent = volatility * Math.sqrt(dt) * randomShock * 2;
+                    price = price * (1 + driftComponent + volComponent);
+                    
+                    values.push(price);
+                    times.push(Date.now() + j * 86400000); // Add days
+                }
+                
+                paths.push({ values, times });
+            }
+            
+            // Calculate confidence bands
+            const confidenceBands = {
+                times: paths[0].times,
+                p50: { upper: [], lower: [] },
+                p75: { upper: [], lower: [] },
+                p90: { upper: [], lower: [] },
+                p95: { upper: [], lower: [] },
+                p99: { upper: [], lower: [] }
+            };
+            
+            for (let t = 0; t < numSteps; t++) {
+                const pricesAtTime = paths.map(p => p.values[t]).sort((a, b) => a - b);
+                
+                confidenceBands.p50.upper.push(pricesAtTime[Math.floor(numPaths * 0.75)]);
+                confidenceBands.p50.lower.push(pricesAtTime[Math.floor(numPaths * 0.25)]);
+                confidenceBands.p75.upper.push(pricesAtTime[Math.floor(numPaths * 0.875)]);
+                confidenceBands.p75.lower.push(pricesAtTime[Math.floor(numPaths * 0.125)]);
+                confidenceBands.p90.upper.push(pricesAtTime[Math.floor(numPaths * 0.95)]);
+                confidenceBands.p90.lower.push(pricesAtTime[Math.floor(numPaths * 0.05)]);
+                confidenceBands.p95.upper.push(pricesAtTime[Math.floor(numPaths * 0.975)]);
+                confidenceBands.p95.lower.push(pricesAtTime[Math.floor(numPaths * 0.025)]);
+                confidenceBands.p99.upper.push(pricesAtTime[Math.floor(numPaths * 0.995)]);
+                confidenceBands.p99.lower.push(pricesAtTime[Math.floor(numPaths * 0.005)]);
+            }
+            
+            return {
+                model: 'gbm',
+                paths,
+                confidence_bands: confidenceBands
+            };
+        }
+
+        // Generate mock probability distribution
+        function generateMockProbabilityData() {
+            const currentPrice = 90000;
+            const times = [];
+            const distributions = [];
+            
+            for (let t = 0; t < 30; t++) { // 30 days
+                times.push(Date.now() + t * 86400000);
+                
+                // Generate normal distribution around expected price
+                const expectedPrice = currentPrice * Math.exp(0.05 * (t / 365));
+                const std = expectedPrice * 0.2 * Math.sqrt(t / 365);
+                
+                const prices = [];
+                const probabilities = [];
+                
+                for (let i = -3; i <= 3; i += 0.1) {
+                    const price = expectedPrice + i * std;
+                    const prob = Math.exp(-0.5 * i * i) / Math.sqrt(2 * Math.PI);
+                    
+                    prices.push(price);
+                    probabilities.push(prob);
+                }
+                
+                distributions.push({ prices, probabilities });
+            }
+            
+            return {
+                probabilities: { times, distributions }
+            };
+        }
+
+        // Generate mock Greeks data
+        function generateMockGreeksData() {
+            const spot = 90000;
+            const strike = 92000;
+            const timeToExpiry = 30 / 365;
+            const volatility = 0.25;
+            const riskFreeRate = 0.05;
+            
+            // Simplified Black-Scholes Greeks
+            const d1 = (Math.log(spot / strike) + (riskFreeRate + 0.5 * volatility * volatility) * timeToExpiry) / (volatility * Math.sqrt(timeToExpiry));
+            const delta = 0.5 + 0.5 * Math.tanh(d1 * 0.8); // Approximate normal CDF
+            const gamma = Math.exp(-0.5 * d1 * d1) / (spot * volatility * Math.sqrt(2 * Math.PI * timeToExpiry));
+            const theta = -(spot * volatility * Math.exp(-0.5 * d1 * d1)) / (2 * Math.sqrt(2 * Math.PI * timeToExpiry));
+            const vega = spot * Math.exp(-0.5 * d1 * d1) * Math.sqrt(timeToExpiry) / Math.sqrt(2 * Math.PI);
+            const rho = strike * timeToExpiry * Math.exp(-riskFreeRate * timeToExpiry) * (0.5 + 0.5 * Math.tanh(d1 * 0.8));
+            
+            return {
+                spot,
+                strike,
+                delta,
+                gamma,
+                theta: theta / 365, // Daily theta
+                vega: vega / 100, // Vega per 1% vol change
+                rho: rho / 100, // Rho per 1% rate change
+                implied_volatility: volatility
+            };
+        }
+
+        // Generate mock stochastic parameters
+        function generateMockStochasticParams() {
+            return {
+                model: 'gbm',
+                drift: 0.05 + (Math.random() - 0.5) * 0.02,
+                volatility: 0.25 + (Math.random() - 0.5) * 0.05,
+                jump_intensity: Math.random() * 0.1,
+                jump_size: (Math.random() - 0.5) * 0.1,
+                mean_reversion_rate: 0.5,
+                mean_reversion_level: 90000,
+                drift_contributors: {
+                    riskFreeRate: 0.03,
+                    dividendYield: -0.01,
+                    costOfCarry: 0.02,
+                    convexityAdjustment: 0.01
+                }
+            };
+        }
+
+        // Test buttons
+        document.getElementById('test-monte-carlo').addEventListener('click', () => {
+            log('Testing Monte Carlo paths visualization...');
+            const mockData = generateMockMonteCarloPaths();
+            log(`Generated ${mockData.paths.length} paths with ${mockData.paths[0].values.length} steps each`);
+            // In real implementation, this would call chartInstance.updateMonteCarloPaths(mockData)
+        });
+
+        document.getElementById('test-probability-cone').addEventListener('click', () => {
+            log('Testing Probability Cone visualization...');
+            const mockData = generateMockProbabilityData();
+            log(`Generated probability distributions for ${mockData.probabilities.times.length} time points`);
+            // In real implementation, this would call chartInstance.updateProbabilityCone(mockData)
+        });
+
+        document.getElementById('test-greeks').addEventListener('click', () => {
+            log('Testing Greeks Panel...');
+            const mockData = generateMockGreeksData();
+            log(`Generated Greeks: Delta=${mockData.delta.toFixed(4)}, Gamma=${mockData.gamma.toFixed(6)}`);
+            // In real implementation, this would call chartInstance.updateGreeks(mockData)
+        });
+
+        document.getElementById('test-dashboard').addEventListener('click', () => {
+            log('Testing Stochastic Dashboard...');
+            const mockData = generateMockStochasticParams();
+            log(`Generated parameters: μ=${mockData.drift.toFixed(3)}, σ=${mockData.volatility.toFixed(3)}`);
+            // In real implementation, this would call chartInstance.updateStochasticParameters(mockData)
+        });
+
+        document.getElementById('send-mock-data').addEventListener('click', () => {
+            log('Sending all mock stochastic data...');
+            
+            // Simulate WebSocket message
+            const stochasticUpdate = {
+                type: 'StochasticUpdate',
+                ...generateMockMonteCarloPaths(),
+                ...generateMockProbabilityData()
+            };
+            
+            const greeksUpdate = {
+                type: 'GreeksUpdate',
+                ...generateMockGreeksData()
+            };
+            
+            log('Mock data packages created and ready for WebSocket transmission');
+            console.log('Stochastic Update:', stochasticUpdate);
+            console.log('Greeks Update:', greeksUpdate);
+        });
+
+        log('Test interface loaded. Click buttons to generate mock data.');
+    </script>
+</body>
+</html>
