@@ -12,6 +12,7 @@ import { DataSeries } from './DataSeries.js';
 import { TimeScaleV2 } from './TimeScaleV2.js';
 import { YAxis } from './YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
+import { DeviationBands } from './DeviationBands.js';
 import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
 import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
@@ -73,6 +74,13 @@ export class ChartRendererV2 {
       priceMargin: 0.1
     });
     this.yAxis = new YAxis();
+    
+    // Deviation bands renderer
+    this.bandsRenderer = new DeviationBands({
+      lineColor: config.bandsLineColor || '#333',
+      lineWidth: config.bandsLineWidth || 1
+    });
+    this.bandsEnabled = config.bandsEnabled || false;
     
     // Indicators
     this.indicators = {
@@ -203,8 +211,7 @@ export class ChartRendererV2 {
    * Set bands enabled (compatibility method)
    */
   setBandsEnabled(enabled) {
-    // This would control deviation bands rendering
-    // For now, this is a no-op
+    this.bandsEnabled = enabled;
     this.render();
   }
   
@@ -296,6 +303,11 @@ export class ChartRendererV2 {
       // Render candles
       this.renderCandles(ctx, visible, panel);
       
+      // Render deviation bands if enabled
+      if (this.bandsEnabled) {
+        this.renderDeviationBands(ctx, visible, panel);
+      }
+      
       // Render volume bars (if needed)
       // this.renderVolume(ctx, visible, panel);
     }
@@ -307,6 +319,50 @@ export class ChartRendererV2 {
     
     // Panel separator
     this.renderPanelSeparator(ctx, panel.y + panel.height);
+  }
+  
+  /**
+   * Render deviation bands
+   */
+  renderDeviationBands(ctx, visible, panel) {
+    // Prepare bands data with the expected structure
+    const bandsData = [];
+    
+    for (let i = 0; i < visible.data.length; i++) {
+      const bar = visible.data[i];
+      // Check if this bar has band data
+      if (bar.vwap !== null && bar.vwap !== undefined && bar.vwap > 0) {
+        bandsData.push({
+          time: bar.time,
+          vwap: bar.vwap,
+          inner_upper: bar.innerUpperBand,
+          inner_lower: bar.innerLowerBand,
+          outer_upper: bar.upperBand,
+          outer_lower: bar.lowerBand
+        });
+      }
+    }
+    
+    if (bandsData.length === 0) return;
+    
+    // Create mapper functions for DeviationBands
+    const xMapper = (time) => {
+      // Find the index for this timestamp
+      for (let i = 0; i < visible.data.length; i++) {
+        if (visible.data[i].time === time) {
+          const dataIndex = visible.fromIndex + i;
+          return this.timeScale.indexToX(dataIndex);
+        }
+      }
+      return null;
+    };
+    
+    const yMapper = (value) => {
+      return panel.y + this.priceScale.priceToY(value);
+    };
+    
+    // Render the bands
+    this.bandsRenderer.render(ctx, bandsData, xMapper, yMapper);
   }
   
   /**

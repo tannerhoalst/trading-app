@@ -305,6 +305,7 @@
 								tapeSpeed: historicalData.tape.number_of_trades,  // Raw count
 								openInterest: historicalData.imbalance.open_interest || 0,  // Default to 0 if missing
 								perpImbalance: historicalData.imbalance.perp_imbalance || 0,  // Default to 0 if missing
+								relativePerpImbalance: historicalData.imbalance.relative_perp_imbalance || 0,  // Normalized -1 to 1
 								premium: historicalData.premium.premium || null,  // Don't default, use null if missing
 								// Bands data
 								vwap: historicalData.bands?.vwap,
@@ -364,6 +365,7 @@
 										tapeSpeed: historicalData.tape.number_of_trades,  // Raw count
 										openInterest: historicalData.imbalance.open_interest,  // Raw OI value
 										perpImbalance: historicalData.imbalance.perp_imbalance,  // Raw imbalance value
+										relativePerpImbalance: historicalData.imbalance.relative_perp_imbalance || 0,  // Normalized -1 to 1
 										premium: historicalData.premium.premium || null,  // Raw premium value, null if missing
 										// Bands data
 										vwap: historicalData.bands?.vwap,

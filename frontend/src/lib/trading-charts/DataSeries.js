@@ -82,6 +82,7 @@ export class DataSeries {
       if (bar.tapeSpeed !== undefined) lastBar.tapeSpeed = bar.tapeSpeed;
       if (bar.openInterest !== undefined) lastBar.openInterest = bar.openInterest;
       if (bar.perpImbalance !== undefined) lastBar.perpImbalance = bar.perpImbalance;
+      if (bar.relativePerpImbalance !== undefined) lastBar.relativePerpImbalance = bar.relativePerpImbalance;
       if (bar.premium !== undefined) lastBar.premium = bar.premium;
       
       this.notifyUpdate('updateBar', index);
@@ -114,6 +115,7 @@ export class DataSeries {
         tapeSpeed: bar.tapeSpeed !== undefined ? bar.tapeSpeed : null,
         openInterest: bar.openInterest !== undefined ? bar.openInterest : null,
         perpImbalance: bar.perpImbalance !== undefined ? bar.perpImbalance : null,
+        relativePerpImbalance: bar.relativePerpImbalance !== undefined ? bar.relativePerpImbalance : null,
         premium: bar.premium !== undefined ? bar.premium : null,
         vwap: bar.vwap !== undefined ? bar.vwap : null,
         upperBand: bar.upperBand !== undefined ? bar.upperBand : null,
@@ -156,6 +158,7 @@ export class DataSeries {
       if (bar.tapeSpeed !== undefined) existingBar.tapeSpeed = bar.tapeSpeed;
       if (bar.openInterest !== undefined) existingBar.openInterest = bar.openInterest;
       if (bar.perpImbalance !== undefined) existingBar.perpImbalance = bar.perpImbalance;
+      if (bar.relativePerpImbalance !== undefined) existingBar.relativePerpImbalance = bar.relativePerpImbalance;
       if (bar.premium !== undefined) existingBar.premium = bar.premium;
       if (bar.vwap !== undefined) existingBar.vwap = bar.vwap;
       if (bar.upperBand !== undefined) existingBar.upperBand = bar.upperBand;

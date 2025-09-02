@@ -158,19 +158,16 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
         ctx.fillStyle = 'rgba(128, 128, 128, 0.05)';
         ctx.fillRect(xPos - barWidth/2, y, barWidth, height);
       } else {
-        // Use actual imbalance value
-        const imbalanceValue = bar.perpImbalance;
-        
-        // Normalize imbalance to -1 to 1 range
-        const maxAbsValue = Math.max(Math.abs(imbMin), Math.abs(imbMax));
-        const normalizedImbalance = maxAbsValue === 0 ? 0 : imbalanceValue / maxAbsValue;
+        // Use relative imbalance value from backend (already normalized to -1 to 1)
+        const relativeImbalance = bar.relativePerpImbalance || 0;
+        const rawImbalance = bar.perpImbalance;
         
         // Calculate opacity - use absolute value and square for better visibility
-        const absNormalized = Math.abs(normalizedImbalance);
+        const absNormalized = Math.abs(relativeImbalance);
         const opacity = Math.min(0.8, absNormalized * absNormalized * 0.8 + 0.1); // Min 0.1, max 0.8
         
-        // Color based on sign, opacity based on squared value
-        const color = imbalanceValue >= 0 ? 
+        // Color based on sign of raw imbalance, opacity based on relative value
+        const color = rawImbalance >= 0 ? 
           `rgba(255, 0, 0, ${opacity})` :      // Pure red for positive (perps overbought)
           `rgba(0, 255, 255, ${opacity})`;     // Pure cyan for negative (perps oversold)
         
