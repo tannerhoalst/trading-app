@@ -29,29 +29,29 @@ impl ProfileBroadcaster {
     pub async fn start_periodic_broadcasts(self: Arc<Self>) {
         // Spawn task for TPO updates (every 30 minutes on period change)
         let tpo_broadcaster = self.clone();
-        tokio::spawn(async move {
+        let _ = tokio::spawn(async move {
             let mut interval = interval(Duration::from_secs(30 * 60)); // 30 minutes
             loop {
-                interval.tick().await;
+                let _ = interval.tick().await;
                 tpo_broadcaster.broadcast_tpo_update().await;
             }
         });
         
         // Spawn task for Volume Profile updates (every 5 minutes)
         let volume_broadcaster = self.clone();
-        tokio::spawn(async move {
+        let _ = tokio::spawn(async move {
             let mut interval = interval(Duration::from_secs(5 * 60)); // 5 minutes
             loop {
-                interval.tick().await;
+                let _ = interval.tick().await;
                 volume_broadcaster.broadcast_volume_profile_update().await;
             }
         });
         
         // Spawn task for full profile data (every 15 minutes)
-        tokio::spawn(async move {
+        let _ = tokio::spawn(async move {
             let mut interval = interval(Duration::from_secs(15 * 60)); // 15 minutes
             loop {
-                interval.tick().await;
+                let _ = interval.tick().await;
                 self.broadcast_full_profiles().await;
             }
         });
@@ -145,50 +145,3 @@ fn current_time_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// Example integration with existing trade processing
-pub async fn example_integration() {
-    use crate::math::trades::{EnhancedCandlestickBuilder, TradeType};
-    use tokio::sync::broadcast;
-    
-    // Create broadcast channel for WebSocket
-    let (_tx, _rx) = broadcast::channel::<String>(1000);
-    
-    // Create candlestick builder with TPO/Volume Profile
-    let mut builder = EnhancedCandlestickBuilder::new(60); // 1-minute candles
-    
-    // Get the managers from the builder (you'd need to expose these via getters)
-    // let tpo_manager = builder.get_tpo_manager();
-    // let volume_manager = builder.get_volume_manager();
-    
-    // Create profile broadcaster
-    // let broadcaster = Arc::new(ProfileBroadcaster::new(
-    //     tpo_manager,
-    //     volume_manager,
-    //     tx.clone(),
-    // ));
-    
-    // Start periodic broadcasts
-    // broadcaster.clone().start_periodic_broadcasts().await;
-    
-    // Process trades (this would be in your main trading loop)
-    let price = 100000.0;
-    let quantity = 0.5;
-    let is_buy = true;
-    let timestamp = current_time_ms();
-    
-    // Process the trade
-    if let Some(total_data) = builder.process_trade(
-        price,
-        quantity,
-        is_buy,
-        timestamp,
-        TradeType::Perp,
-    ) {
-        // The total_data now includes TPO and Volume Profile summaries
-        println!("TPO POC: {}", total_data.tpo.poc);
-        println!("Volume POC: {}", total_data.volume_profile.poc);
-        
-        // Check for significant changes and broadcast if needed
-        // broadcaster.broadcast_on_significant_change().await;
-    }
-}

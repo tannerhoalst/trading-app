@@ -104,7 +104,9 @@ impl VolumeProfile {
     }
     
     /// Add a trade to the volume profile
-    pub fn add_trade(&mut self, price: f64, volume: f64, is_buy: bool, _timestamp_ms: u64) {
+    /// Returns true if POC changed significantly
+    pub fn add_trade(&mut self, price: f64, volume: f64, is_buy: bool, _timestamp_ms: u64) -> bool {
+        let old_poc = self.poc_price;
         let normalized_price = self.normalize_price(price);
         
         // Update or create volume node
@@ -125,6 +127,13 @@ impl VolumeProfile {
         // Recalculate POC, Value Area, and HVN/LVN
         self.calculate_poc_and_value_area();
         self.identify_hvn_lvn();
+        
+        // Check if POC changed significantly (more than 0.1%)
+        if old_poc > 0.0 {
+            (old_poc - self.poc_price).abs() > old_poc * 0.001
+        } else {
+            false
+        }
     }
     
     /// Calculate Point of Control and Value Area
@@ -307,6 +316,8 @@ pub struct VolumeProfileManager {
     pub session_profile: Arc<RwLock<VolumeProfile>>,
     pub daily_profile: Arc<RwLock<VolumeProfile>>,
     pub weekly_profile: Arc<RwLock<VolumeProfile>>,
+    pub monthly_profile: Arc<RwLock<VolumeProfile>>,
+    pub custom_profile: Arc<RwLock<VolumeProfile>>, // 4-hour profile for scalping
     pub tick_size: f64,
 }
 
@@ -316,6 +327,8 @@ impl VolumeProfileManager {
         let session_start = Self::get_session_start(now);
         let daily_start = Self::get_daily_start(now);
         let weekly_start = Self::get_weekly_start(now);
+        let monthly_start = Self::get_monthly_start(now);
+        let custom_start = now - (4 * 60 * 60 * 1000); // 4 hours ago
         
         Self {
             session_profile: Arc::new(RwLock::new(
@@ -327,12 +340,33 @@ impl VolumeProfileManager {
             weekly_profile: Arc::new(RwLock::new(
                 VolumeProfile::new(weekly_start, AggregationPeriod::Week, tick_size)
             )),
+            monthly_profile: Arc::new(RwLock::new(
+                VolumeProfile::new(monthly_start, AggregationPeriod::Month, tick_size)
+            )),
+            custom_profile: Arc::new(RwLock::new(
+                VolumeProfile::new(custom_start, AggregationPeriod::Custom(4 * 60 * 60 * 1000), tick_size)
+            )),
             tick_size,
         }
     }
     
+    /// Get the start of the current month in milliseconds
+    fn get_monthly_start(timestamp_ms: u64) -> u64 {
+        use chrono::{Utc, TimeZone, Datelike, Timelike};
+        let dt = Utc.timestamp_millis_opt(timestamp_ms as i64).unwrap();
+        let start = dt.with_day(1).unwrap()
+            .with_hour(0).unwrap()
+            .with_minute(0).unwrap()
+            .with_second(0).unwrap()
+            .with_nanosecond(0).unwrap();
+        start.timestamp_millis() as u64
+    }
+    
     /// Process a new trade
-    pub fn process_trade(&self, price: f64, volume: f64, is_buy: bool, timestamp_ms: u64) {
+    /// Returns true if POC or value area changed significantly
+    pub fn process_trade(&self, price: f64, volume: f64, is_buy: bool, timestamp_ms: u64) -> bool {
+        let mut significant_change = false;
+        
         // Update session profile (resets every 24 hours)
         let session_start = Self::get_session_start(timestamp_ms);
         {
@@ -340,7 +374,9 @@ impl VolumeProfileManager {
             if session.period_start != session_start {
                 *session = VolumeProfile::new(session_start, AggregationPeriod::Session, self.tick_size);
             }
-            session.add_trade(price, volume, is_buy, timestamp_ms);
+            if session.add_trade(price, volume, is_buy, timestamp_ms) {
+                significant_change = true;
+            }
         }
         
         // Update daily profile
@@ -350,6 +386,7 @@ impl VolumeProfileManager {
             if daily.period_start != daily_start {
                 *daily = VolumeProfile::new(daily_start, AggregationPeriod::Day, self.tick_size);
             }
+            // We don't track daily changes for broadcasts
             daily.add_trade(price, volume, is_buy, timestamp_ms);
         }
         
@@ -362,6 +399,28 @@ impl VolumeProfileManager {
             }
             weekly.add_trade(price, volume, is_buy, timestamp_ms);
         }
+        
+        // Update monthly profile
+        let monthly_start = Self::get_monthly_start(timestamp_ms);
+        {
+            let mut monthly = self.monthly_profile.write();
+            if monthly.period_start != monthly_start {
+                *monthly = VolumeProfile::new(monthly_start, AggregationPeriod::Month, self.tick_size);
+            }
+            monthly.add_trade(price, volume, is_buy, timestamp_ms);
+        }
+        
+        // Update custom 4-hour profile
+        let custom_start = (timestamp_ms / (4 * 60 * 60 * 1000)) * (4 * 60 * 60 * 1000);
+        {
+            let mut custom = self.custom_profile.write();
+            if custom.period_start != custom_start {
+                *custom = VolumeProfile::new(custom_start, AggregationPeriod::Custom(4 * 60 * 60 * 1000), self.tick_size);
+            }
+            custom.add_trade(price, volume, is_buy, timestamp_ms);
+        }
+        
+        significant_change
     }
     
     /// Get session start (e.g., 00:00 UTC for crypto)

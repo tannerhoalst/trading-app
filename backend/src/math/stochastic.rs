@@ -154,6 +154,9 @@ impl StochasticEngine {
         let drift = params.gbm_drift;
         let volatility = params.gbm_volatility;
         
+        // Limit horizon to max_horizon_hours
+        let limited_horizon = horizon_hours.min(self.config.max_horizon_hours);
+        
         // Check cache
         let now = current_unix_time();
         let use_cache = {
@@ -172,7 +175,7 @@ impl StochasticEngine {
                 current_price,
                 drift,
                 volatility,
-                horizon_hours,
+                limited_horizon,
             );
             
             // Update cache
@@ -204,14 +207,36 @@ impl StochasticEngine {
         let volatility = params.gbm_volatility;
         let jump_params = params.jump_parameters.clone();
         
+        // Limit horizon to max_horizon_hours
+        let limited_horizon = horizon_hours.min(self.config.max_horizon_hours);
+        
+        // Check cache
         let now = current_unix_time();
-        let paths = self.generate_jump_diffusion_paths(
-            current_price,
-            drift,
-            volatility,
-            jump_params,
-            horizon_hours,
-        );
+        let use_cache = {
+            let cache = self.cache.read();
+            if let Some((timestamp, _)) = &cache.jump_paths {
+                now - timestamp < self.config.cache_ttl_millis
+            } else {
+                false
+            }
+        };
+        
+        let paths = if use_cache {
+            self.cache.read().jump_paths.as_ref().unwrap().1.clone()
+        } else {
+            let paths = self.generate_jump_diffusion_paths(
+                current_price,
+                drift,
+                volatility,
+                jump_params,
+                limited_horizon,
+            );
+            
+            // Update cache
+            let mut cache = self.cache.write();
+            cache.jump_paths = Some((now, paths.clone()));
+            paths
+        };
         
         let confidence_bands = self.calculate_confidence_bands(&paths);
         let probabilities = self.calculate_probability_distribution(&paths);
@@ -235,12 +260,34 @@ impl StochasticEngine {
         let mr_params = params.mean_reversion.clone();
         let volatility = mr_params.sigma; // Store before moving
         
+        // Limit horizon to max_horizon_hours
+        let limited_horizon = horizon_hours.min(self.config.max_horizon_hours);
+        
+        // Check cache
         let now = current_unix_time();
-        let paths = self.generate_ou_paths(
-            current_price,
-            mr_params,
-            horizon_hours,
-        );
+        let use_cache = {
+            let cache = self.cache.read();
+            if let Some((timestamp, _)) = &cache.ou_paths {
+                now - timestamp < self.config.cache_ttl_millis
+            } else {
+                false
+            }
+        };
+        
+        let paths = if use_cache {
+            self.cache.read().ou_paths.as_ref().unwrap().1.clone()
+        } else {
+            let paths = self.generate_ou_paths(
+                current_price,
+                mr_params,
+                limited_horizon,
+            );
+            
+            // Update cache
+            let mut cache = self.cache.write();
+            cache.ou_paths = Some((now, paths.clone()));
+            paths
+        };
         
         let confidence_bands = self.calculate_confidence_bands(&paths);
         let probabilities = self.calculate_probability_distribution(&paths);

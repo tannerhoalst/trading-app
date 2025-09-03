@@ -81,18 +81,18 @@ impl StochasticParameters {
         let price_return = (current_price / prev_price).ln();
         self.price_returns.push_back(price_return);
         if self.price_returns.len() > ESTIMATION_WINDOW_SIZE {
-            self.price_returns.pop_front();
+            let _ = self.price_returns.pop_front();
         }
         
         // Update rolling windows
         self.tape_speeds.push_back(tape.relative_tape_speed);
         if self.tape_speeds.len() > ESTIMATION_WINDOW_SIZE {
-            self.tape_speeds.pop_front();
+            let _ = self.tape_speeds.pop_front();
         }
         
         self.imbalances.push_back(imbalance.relative_perp_imbalance);
         if self.imbalances.len() > ESTIMATION_WINDOW_SIZE {
-            self.imbalances.pop_front();
+            let _ = self.imbalances.pop_front();
         }
         
         // Calculate volatility from deviation bands
@@ -100,7 +100,7 @@ impl StochasticParameters {
             let vol = bands.std / bands.vwap;
             self.volatilities.push_back(vol);
             if self.volatilities.len() > ESTIMATION_WINDOW_SIZE {
-                self.volatilities.pop_front();
+                let _ = self.volatilities.pop_front();
             }
         }
         

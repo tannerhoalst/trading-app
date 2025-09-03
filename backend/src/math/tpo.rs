@@ -94,7 +94,7 @@ impl TpoProfile {
     }
     
     /// Add a trade to the TPO profile
-    pub fn add_trade(&mut self, price: f64, volume: f64, timestamp_ms: u64) {
+    pub fn add_trade(&mut self, price: f64, volume: f64, timestamp_ms: u64) -> bool {
         let period = TpoPeriod::from_timestamp(timestamp_ms);
         let normalized_price = self.normalize_price(price);
         
@@ -136,14 +136,16 @@ impl TpoProfile {
             }
         }
         
-        // Recalculate POC and Value Area
-        self.calculate_poc_and_value_area();
+        // Recalculate POC and Value Area and return if significant change
+        self.calculate_poc_and_value_area()
     }
     
     /// Calculate Point of Control and Value Area
-    fn calculate_poc_and_value_area(&mut self) {
+    /// Returns true if POC changed significantly
+    fn calculate_poc_and_value_area(&mut self) -> bool {
+        let old_poc = self.poc_price;
         if self.price_levels.is_empty() {
-            return;
+            return false;
         }
         
         // Reset all POC and VA flags
@@ -222,6 +224,9 @@ impl TpoProfile {
                 level.in_value_area = true;
             }
         }
+        
+        // Check if POC changed significantly (more than 0.1% move)
+        (old_poc - self.poc_price).abs() > old_poc * 0.001
     }
     
     /// Get a compact representation for WebSocket transmission
@@ -286,7 +291,10 @@ impl TpoProfileManager {
     }
     
     /// Process a new trade
-    pub fn process_trade(&self, price: f64, volume: f64, timestamp_ms: u64) {
+    /// Returns true if POC changed significantly
+    pub fn process_trade(&self, price: f64, volume: f64, timestamp_ms: u64) -> bool {
+        let mut significant_change = false;
+        
         // Check if we need to reset daily profile
         let daily_start = Self::get_daily_session_start(timestamp_ms);
         {
@@ -294,7 +302,9 @@ impl TpoProfileManager {
             if daily.session_start != daily_start {
                 *daily = TpoProfile::new(daily_start, self.tick_size);
             }
-            daily.add_trade(price, volume, timestamp_ms);
+            if daily.add_trade(price, volume, timestamp_ms) {
+                significant_change = true;
+            }
         }
         
         // Check if we need to reset weekly profile
@@ -304,8 +314,11 @@ impl TpoProfileManager {
             if weekly.session_start != weekly_start {
                 *weekly = TpoProfile::new(weekly_start, self.tick_size);
             }
+            // We don't need to track weekly changes for broadcasts
             weekly.add_trade(price, volume, timestamp_ms);
         }
+        
+        significant_change
     }
     
     /// Get daily session start (00:00 UTC)

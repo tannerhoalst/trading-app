@@ -96,6 +96,9 @@ pub struct EnhancedCandlestickBuilder {
     // Configuration
     interval: Duration,
     last_computed_bands: DeviationBand,
+    
+    // Profile change tracking
+    profile_change_pending: bool,
 }
 
 #[derive(Debug)]
@@ -154,6 +157,7 @@ impl EnhancedCandlestickBuilder {
                 inner_upper: 0.0,
                 inner_lower: 0.0,
             },
+            profile_change_pending: false,
         }
     }
 
@@ -309,10 +313,22 @@ impl EnhancedCandlestickBuilder {
         
         // Update TPO and Volume Profile with trade data
         // Use perp price for market profile as it's the primary trading instrument
+        let mut profile_changed = false;
         if let TradeType::Perp = trade_type {
             let volume = price * quantity;
-            self.tpo_manager.process_trade(price, volume, trade_time_ms);
-            self.volume_manager.process_trade(price, volume, is_buy, trade_time_ms);
+            // Check if TPO POC changed significantly
+            if self.tpo_manager.process_trade(price, volume, trade_time_ms) {
+                profile_changed = true;
+            }
+            // Check if Volume Profile POC changed significantly
+            if self.volume_manager.process_trade(price, volume, is_buy, trade_time_ms) {
+                profile_changed = true;
+            }
+            
+            // Store flag for later broadcast trigger
+            if profile_changed {
+                self.profile_change_pending = true;
+            }
         }
 
         let timestamp = trade_time_ms / 1000;
@@ -549,6 +565,13 @@ impl EnhancedCandlestickBuilder {
     /// Get the Volume profile manager  
     pub fn get_volume_manager(&self) -> Arc<VolumeProfileManager> {
         self.volume_manager.clone()
+    }
+    
+    /// Check if profile change is pending and reset flag
+    pub fn check_profile_change(&mut self) -> bool {
+        let changed = self.profile_change_pending;
+        self.profile_change_pending = false;
+        changed
     }
     
     /// Get the Stochastic engine

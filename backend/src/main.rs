@@ -504,6 +504,9 @@ async fn main() -> Result<()> {
                 profile_tx,
             ));
             
+            // Set the broadcaster in the binance module for significant change triggers
+            websocket::binance::set_profile_broadcaster(broadcaster.clone()).await;
+            
             tracing::info!("Starting TPO and Volume Profile broadcasts...");
             broadcaster.start_periodic_broadcasts().await;
         });

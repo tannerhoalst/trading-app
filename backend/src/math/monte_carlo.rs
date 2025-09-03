@@ -167,9 +167,16 @@ impl MonteCarloEngine {
         let mut paths = SmallVec::new();
         
         // Generate random numbers for the path
-        let randoms: Vec<f64> = (0..self.config.time_steps)
-            .map(|_| rng.sample(StandardNormal))
-            .collect();
+        let randoms: Vec<f64> = if self.config.use_sobol {
+            // Simple quasi-random sequence (Halton sequence as a substitute for Sobol)
+            // This provides better coverage of the probability space
+            self.generate_halton_sequence(seed, self.config.time_steps)
+        } else {
+            // Standard Monte Carlo with random numbers
+            (0..self.config.time_steps)
+                .map(|_| rng.sample(StandardNormal))
+                .collect()
+        };
         
         // Generate primary path
         let primary_path = self.generate_single_path(s0, mu, sigma, dt, sqrt_dt, &randoms, false);
@@ -346,9 +353,38 @@ impl MonteCarloEngine {
     
     /// Calculate statistics from simulation paths
     fn calculate_statistics(&self, paths: Vec<Vec<f64>>) -> MonteCarloResult {
-        let terminal_values: Vec<f64> = paths.iter()
+        let mut terminal_values: Vec<f64> = paths.iter()
             .map(|p| *p.last().unwrap())
             .collect();
+        
+        // Apply control variates if enabled to reduce variance
+        if self.config.use_control_variates && !paths.is_empty() {
+            let s0 = paths[0][0];
+            // Use average price as control variate
+            let control_values: Vec<f64> = paths.iter()
+                .map(|path| path.iter().sum::<f64>() / path.len() as f64)
+                .collect();
+            
+            let control_mean = control_values.iter().sum::<f64>() / control_values.len() as f64;
+            let terminal_mean = terminal_values.iter().sum::<f64>() / terminal_values.len() as f64;
+            
+            // Calculate optimal beta coefficient
+            let covariance = terminal_values.iter().zip(control_values.iter())
+                .map(|(t, c)| (t - terminal_mean) * (c - control_mean))
+                .sum::<f64>() / terminal_values.len() as f64;
+            
+            let control_variance = control_values.iter()
+                .map(|c| (c - control_mean).powi(2))
+                .sum::<f64>() / control_values.len() as f64;
+            
+            if control_variance > 0.0 {
+                let beta = covariance / control_variance;
+                // Adjust terminal values using control variate
+                terminal_values = terminal_values.iter().zip(control_values.iter())
+                    .map(|(t, c)| t - beta * (c - s0))
+                    .collect();
+            }
+        }
         
         let n = terminal_values.len() as f64;
         let mean = terminal_values.iter().sum::<f64>() / n;
@@ -409,6 +445,34 @@ impl MonteCarloEngine {
     }
     
     /// Calculate maximum drawdown for a single path
+    /// Generate Halton sequence for quasi-random numbers
+    fn generate_halton_sequence(&self, seed: u64, length: usize) -> Vec<f64> {
+        use statrs::function::erf::erf_inv;
+        
+        let mut sequence = Vec::with_capacity(length);
+        let base = 2; // Use base 2 for simplicity
+        
+        for i in 0..length {
+            let n = seed as usize + i + 1;
+            let mut halton_value = 0.0;
+            let mut f = 1.0 / base as f64;
+            let mut index = n;
+            
+            while index > 0 {
+                halton_value += f * ((index % base) as f64);
+                index /= base;
+                f /= base as f64;
+            }
+            
+            // Transform uniform to normal distribution
+            let uniform = halton_value.max(0.001).min(0.999);
+            let normal = 2.0_f64.sqrt() * erf_inv(2.0 * uniform - 1.0);
+            sequence.push(normal);
+        }
+        
+        sequence
+    }
+    
     fn calculate_max_drawdown(&self, path: &[f64]) -> f64 {
         let mut max_price = path[0];
         let mut max_dd = 0.0;

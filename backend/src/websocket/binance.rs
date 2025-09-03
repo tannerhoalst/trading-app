@@ -12,6 +12,7 @@ use super::connection_manager::{ConnectionManager, ReconnectionConfig, current_u
 use super::outbound::WebSocketMessage;
 
 // === MATH MODULES ===
+use crate::math::profile_broadcaster::ProfileBroadcaster;
 use crate::math::rolling_week::RollingWeeklyData;
 use crate::math::trades::{EnhancedCandlestickBuilder, TradeType};
 use crate::math::types::TotalData;
@@ -122,6 +123,8 @@ pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
 pub static STORAGE: Lazy<Mutex<DataStorage>> =
     Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
+pub static PROFILE_BROADCASTER: Lazy<Mutex<Option<Arc<ProfileBroadcaster>>>> =
+    Lazy::new(|| Mutex::new(None));
 static RELATIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
     Lazy::new(|| Mutex::new(None));
 static LIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
@@ -156,6 +159,12 @@ pub async fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
 pub async fn set_live_tx(tx: tokio::sync::broadcast::Sender<String>) {
     let mut live_tx = LIVE_TX.lock().await;
     *live_tx = Some(tx);
+}
+
+/// Set the ProfileBroadcaster once it's created
+pub async fn set_profile_broadcaster(broadcaster: Arc<ProfileBroadcaster>) {
+    let mut pb = PROFILE_BROADCASTER.lock().await;
+    *pb = Some(broadcaster);
 }
 
 /// Initialize metrics collector (updates the global static)
