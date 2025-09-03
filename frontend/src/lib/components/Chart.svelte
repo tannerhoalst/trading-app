@@ -152,6 +152,58 @@
 		relativeCache.premium.clear();
 	}
 	
+	// Function to fill gaps in historical data
+	function fillHistoricalGaps(data) {
+		if (!data || data.length < 2) return data;
+		
+		const filled = [];
+		const sorted = [...data].sort((a, b) => a.candle_open_time - b.candle_open_time);
+		
+		let lastCandle = sorted[0];
+		filled.push(lastCandle);
+		
+		for (let i = 1; i < sorted.length; i++) {
+			const currentCandle = sorted[i];
+			const timeDiff = currentCandle.candle_open_time - lastCandle.candle_open_time;
+			
+			// If gap is more than 90 seconds (1.5 minutes), fill with placeholder candles
+			// We use 90 seconds to account for small delays but still fill actual gaps
+			if (timeDiff > 90) {
+				const gapsToFill = Math.floor(timeDiff / 60) - 1;
+				
+				for (let j = 1; j <= gapsToFill; j++) {
+					const gapTime = lastCandle.candle_open_time + (j * 60);
+					// Create placeholder with previous close as OHLC
+					const placeholder = {
+						...lastCandle,
+						candle_open_time: gapTime,
+						current_time: gapTime * 1000,
+						candle: {
+							open: lastCandle.candle.close,
+							high: lastCandle.candle.close,
+							low: lastCandle.candle.close,
+							close: lastCandle.candle.close,
+							spot_close: lastCandle.candle.spot_close || lastCandle.candle.close,
+							volume: 0
+						},
+						tape: {
+							number_of_trades: 0,
+							relative_tape_speed: 0
+						},
+						isPlaceholder: true
+					};
+					filled.push(placeholder);
+				}
+			}
+			
+			filled.push(currentCandle);
+			lastCandle = currentCandle;
+		}
+		
+		console.log(`[Chart] Filled ${filled.length - data.length} gaps in historical data (${data.length} -> ${filled.length} candles)`);
+		return filled;
+	}
+	
 	// Batch indicator updates to reduce renders
 	function batchIndicatorUpdate(time, indicatorName, value) {
 		// Get or create update batch for this timestamp
@@ -331,8 +383,11 @@
 					
 					// Load historical data using the new clean API
 					if (chartInstance) {
+						// First, fill any gaps in the historical data
+						const filledData = fillHistoricalGaps(initialData);
+						
 						// Convert historical data to bars
-						const bars = initialData.map(historicalData => {
+						const bars = filledData.map(historicalData => {
 							const openMs = historicalData.candle_open_time * 1000;
 							
 							// Store raw values for relative calculations

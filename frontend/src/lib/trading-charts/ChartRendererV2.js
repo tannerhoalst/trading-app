@@ -262,6 +262,7 @@ export class ChartRendererV2 {
       // Historical data load
       console.log('[ChartRendererV2] Loading', data.length, 'bars');
       this.dataSeries.loadBars(data);
+      console.log('[ChartRendererV2] After loading, DataSeries has', this.dataSeries.bars.length, 'bars');
     } else {
       // Single bar update
       this.dataSeries.addBar(data);
@@ -776,16 +777,25 @@ export class ChartRendererV2 {
    */
   renderCandles(ctx, visible, panel) {
     const barWidth = this.timeScale.getBarWidth();
-    const wickWidth = Math.max(1, barWidth * 0.1);
+    const barSpacing = this.timeScale.barSpacing || 0.5;
+    const effectiveBarWidth = Math.max(1, barWidth - barSpacing);
+    const wickWidth = Math.max(1, effectiveBarWidth * 0.1);
+    
+    // Debug log first few renders
+    if (this.renderCount === undefined) this.renderCount = 0;
+    if (this.renderCount < 3) {
+      console.log(`[Render ${this.renderCount}] Rendering ${visible.data.length} candles, barWidth: ${barWidth.toFixed(2)}, effectiveBarWidth: ${effectiveBarWidth.toFixed(2)}, fromIndex: ${visible.fromIndex}, toIndex: ${visible.toIndex}`);
+      this.renderCount++;
+    }
     
     // Iterate through visible data
     for (let i = 0; i < visible.data.length; i++) {
       const bar = visible.data[i];
       const dataIndex = visible.fromIndex + i;
       
-      // Get X position for this bar
+      // Get X position for this bar - this should be the center of where the candle goes
       const x = this.timeScale.indexToX(dataIndex);
-      if (x < -barWidth || x > this.width) continue; // Skip off-screen bars
+      if (x < -effectiveBarWidth || x > this.width) continue; // Skip off-screen bars
       
       // Get Y positions
       const yOpen = panel.y + this.priceScale.priceToY(bar.open);
@@ -793,31 +803,43 @@ export class ChartRendererV2 {
       const yLow = panel.y + this.priceScale.priceToY(bar.low);
       const yClose = panel.y + this.priceScale.priceToY(bar.close);
       
-      // Determine color
+      // Determine color and style based on whether it's a placeholder
+      const isPlaceholder = bar.isPlaceholder || (bar.volume === 0 && bar.open === bar.close && bar.high === bar.low);
       const isBullish = bar.close >= bar.open;
-      const bodyColor = isBullish ? '#26a69a' : '#ef5350';
-      const wickColor = isBullish ? '#26a69a' : '#ef5350';
+      const bodyColor = isPlaceholder ? '#1a1a1a' : (isBullish ? '#26a69a' : '#ef5350');
+      const wickColor = isPlaceholder ? '#1a1a1a' : (isBullish ? '#26a69a' : '#ef5350');
       
-      // Draw wick
-      ctx.strokeStyle = wickColor;
-      ctx.lineWidth = wickWidth;
-      ctx.beginPath();
-      ctx.moveTo(x, yHigh);
-      ctx.lineTo(x, yLow);
-      ctx.stroke();
-      
-      // Draw body
-      const bodyTop = Math.min(yOpen, yClose);
-      const bodyHeight = Math.abs(yClose - yOpen) || 1;
-      
-      ctx.fillStyle = bodyColor;
-      ctx.fillRect(x - barWidth/2, bodyTop, barWidth, bodyHeight);
-      
-      // Draw body border for hollow candles (optional)
-      if (isBullish && barWidth > 3) {
-        ctx.strokeStyle = bodyColor;
+      // For placeholder candles, just draw a thin line at the close price
+      if (isPlaceholder) {
+        ctx.strokeStyle = '#333333';
         ctx.lineWidth = 1;
-        ctx.strokeRect(x - barWidth/2, bodyTop, barWidth, bodyHeight);
+        ctx.beginPath();
+        ctx.moveTo(x - effectiveBarWidth/2, yClose);
+        ctx.lineTo(x + effectiveBarWidth/2, yClose);
+        ctx.stroke();
+      } else {
+        // Draw normal candle
+        // Draw wick
+        ctx.strokeStyle = wickColor;
+        ctx.lineWidth = wickWidth;
+        ctx.beginPath();
+        ctx.moveTo(x, yHigh);
+        ctx.lineTo(x, yLow);
+        ctx.stroke();
+        
+        // Draw body
+        const bodyTop = Math.min(yOpen, yClose);
+        const bodyHeight = Math.max(1, Math.abs(yClose - yOpen));
+        
+        ctx.fillStyle = bodyColor;
+        ctx.fillRect(x - effectiveBarWidth/2, bodyTop, effectiveBarWidth, bodyHeight);
+        
+        // Draw body border for better visibility
+        if (effectiveBarWidth > 2) {
+          ctx.strokeStyle = bodyColor;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x - effectiveBarWidth/2, bodyTop, effectiveBarWidth, bodyHeight);
+        }
       }
     }
   }

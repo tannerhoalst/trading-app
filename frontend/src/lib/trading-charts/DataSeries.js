@@ -41,7 +41,7 @@ export class DataSeries {
   /**
    * Load multiple bars at once (bulk load)
    */
-  loadBars(bars) {
+  loadBars(bars, autoFillGaps = true) {
     // Clear existing data
     this.data = [];
     this.timeIndex.clear();
@@ -55,6 +55,11 @@ export class DataSeries {
     
     // Add all bars
     bars.forEach(bar => this.addBar(bar));
+    
+    // Auto-fill gaps if enabled and we have enough data
+    if (autoFillGaps && this.data.length > 1) {
+      this.fillGaps(60000); // Fill 1-minute gaps
+    }
   }
   
   /**
@@ -65,28 +70,37 @@ export class DataSeries {
       return this.addBar(bar);
     }
     
-    const lastBar = this.data[this.data.length - 1];
     const barTime = bar.time || bar.openTime || bar.candle_open_time;
     
-    // Check if this is the same candle or a new one
-    if (lastBar.time === barTime) {
-      // Update the last bar
-      const index = this.data.length - 1;
-      lastBar.open = bar.open;
-      lastBar.high = Math.max(lastBar.high, bar.high);
-      lastBar.low = Math.min(lastBar.low, bar.low);
-      lastBar.close = bar.close;
-      lastBar.volume = bar.volume || lastBar.volume || 0;
+    // Find the bar with this timestamp (might not be the last one if messages arrived out of order)
+    let targetBar = null;
+    let targetIndex = -1;
+    
+    // Check if we already have this bar
+    const existingIndex = this.timeIndex.get(barTime);
+    if (existingIndex !== undefined) {
+      targetBar = this.data[existingIndex];
+      targetIndex = existingIndex;
+    }
+    
+    // Check if this is an update to an existing bar
+    if (targetBar) {
+      // Update the existing bar
+      targetBar.open = bar.open;
+      targetBar.high = Math.max(targetBar.high, bar.high);
+      targetBar.low = Math.min(targetBar.low, bar.low);
+      targetBar.close = bar.close;
+      targetBar.volume = bar.volume || targetBar.volume || 0;
       
       // Update indicators if provided
-      if (bar.tapeSpeed !== undefined) lastBar.tapeSpeed = bar.tapeSpeed;
-      if (bar.openInterest !== undefined) lastBar.openInterest = bar.openInterest;
-      if (bar.perpImbalance !== undefined) lastBar.perpImbalance = bar.perpImbalance;
-      if (bar.relativePerpImbalance !== undefined) lastBar.relativePerpImbalance = bar.relativePerpImbalance;
-      if (bar.premium !== undefined) lastBar.premium = bar.premium;
+      if (bar.tapeSpeed !== undefined) targetBar.tapeSpeed = bar.tapeSpeed;
+      if (bar.openInterest !== undefined) targetBar.openInterest = bar.openInterest;
+      if (bar.perpImbalance !== undefined) targetBar.perpImbalance = bar.perpImbalance;
+      if (bar.relativePerpImbalance !== undefined) targetBar.relativePerpImbalance = bar.relativePerpImbalance;
+      if (bar.premium !== undefined) targetBar.premium = bar.premium;
       
-      this.notifyUpdate('updateBar', index);
-      return index;
+      this.notifyUpdate('updateBar', targetIndex);
+      return targetIndex;
     } else {
       // This is a new bar
       return this.addBar(bar);
@@ -124,9 +138,17 @@ export class DataSeries {
         innerLowerBand: bar.innerLowerBand !== undefined ? bar.innerLowerBand : null
       };
       
+      // Insert in sorted order to handle out-of-order messages
       this.data.push(newBar);
-      index = this.data.length - 1;
-      this.timeIndex.set(time, index);
+      
+      // Sort by time to maintain chronological order
+      this.data.sort((a, b) => a.time - b.time);
+      
+      // Rebuild index after sorting
+      this.rebuildTimeIndex();
+      
+      // Find the actual index of the newly added bar
+      index = this.timeIndex.get(time);
       
       // Track fields that have values
       Object.keys(newBar).forEach(key => {
@@ -347,6 +369,59 @@ export class DataSeries {
     this.data.forEach((bar, index) => {
       this.timeIndex.set(bar.time, index);
     });
+  }
+  
+  /**
+   * Fill gaps in data with placeholder candles
+   */
+  fillGaps(intervalMs = 60000) {
+    if (this.data.length < 2) return;
+    
+    const filledData = [];
+    let lastBar = this.data[0];
+    filledData.push(lastBar);
+    
+    for (let i = 1; i < this.data.length; i++) {
+      const currentBar = this.data[i];
+      const timeDiff = currentBar.time - lastBar.time;
+      
+      // If there's a gap larger than 1.5 intervals, fill it with placeholder candles
+      if (timeDiff > intervalMs * 1.5) {
+        const gapsToFill = Math.floor(timeDiff / intervalMs) - 1;
+        
+        for (let j = 1; j <= gapsToFill; j++) {
+          const gapTime = lastBar.time + (j * intervalMs);
+          // Create a placeholder bar with the previous close as OHLC
+          const placeholderBar = {
+            time: gapTime,
+            open: lastBar.close,
+            high: lastBar.close,
+            low: lastBar.close,
+            close: lastBar.close,
+            volume: 0,
+            isPlaceholder: true,
+            // Preserve indicator values as null or copy from previous
+            tapeSpeed: null,
+            openInterest: lastBar.openInterest, // Carry forward OI
+            perpImbalance: null,
+            relativePerpImbalance: null,
+            premium: lastBar.premium, // Carry forward premium
+            vwap: lastBar.vwap,
+            upperBand: lastBar.upperBand,
+            lowerBand: lastBar.lowerBand,
+            innerUpperBand: lastBar.innerUpperBand,
+            innerLowerBand: lastBar.innerLowerBand
+          };
+          filledData.push(placeholderBar);
+        }
+      }
+      
+      filledData.push(currentBar);
+      lastBar = currentBar;
+    }
+    
+    this.data = filledData;
+    this.rebuildTimeIndex();
   }
   
   /**

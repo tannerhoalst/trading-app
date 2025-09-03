@@ -67,8 +67,12 @@ export class TimeScaleV2 {
   getBarWidth() {
     if (this._barWidth === null) {
       const chartWidth = this.getChartWidth();
-      const barsInView = this.logicalRange.to - this.logicalRange.from;
-      this._barWidth = Math.max(1, (chartWidth / barsInView) - this.barSpacing);
+      const barsInView = Math.max(1, this.logicalRange.to - this.logicalRange.from);
+      // Ensure minimum bar width and proper spacing
+      const totalWidthPerBar = chartWidth / barsInView;
+      this._barWidth = Math.max(1, totalWidthPerBar - this.barSpacing);
+      // Cap maximum bar width for aesthetics
+      this._barWidth = Math.min(this._barWidth, 50);
     }
     return this._barWidth;
   }
@@ -77,7 +81,9 @@ export class TimeScaleV2 {
    * Get total width per bar (including spacing)
    */
   getBarTotalWidth() {
-    return this.getBarWidth() + this.barSpacing;
+    const chartWidth = this.getChartWidth();
+    const barsInView = Math.max(1, this.logicalRange.to - this.logicalRange.from);
+    return chartWidth / barsInView;
   }
   
   /**
@@ -87,10 +93,10 @@ export class TimeScaleV2 {
   indexToX(index) {
     const barTotalWidth = this.getBarTotalWidth();
     const relativeIndex = index - this.logicalRange.from;
-    const x = relativeIndex * barTotalWidth;
+    // Position at the center of the bar slot
+    const x = (relativeIndex + 0.5) * barTotalWidth;
     
-    // Return center of the bar
-    return x + this.getBarWidth() / 2;
+    return x;
   }
   
   /**
@@ -196,10 +202,12 @@ export class TimeScaleV2 {
   fitContent() {
     if (this.data.length === 0) return;
     
-    // Add some padding
-    const padding = Math.min(10, this.data.length * 0.05);
-    this.logicalRange.from = -padding;
+    // Show a reasonable default view - last 100-200 bars with some padding
+    const defaultBarsToShow = Math.min(150, this.data.length);
+    const padding = 5; // Small padding on the right
+    
     this.logicalRange.to = this.data.length - 1 + padding;
+    this.logicalRange.from = Math.max(0, this.data.length - defaultBarsToShow);
     this.invalidateCache();
   }
   
