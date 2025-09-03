@@ -797,13 +797,22 @@ async fn start_enhanced_spot_stream() {
                                             buffer.cleanup_old_data();
                                         }
 
-                                        if let Some(mut total_data) = builder.process_trade(
+                                        let result = builder.process_trade(
                                             trade.price,
                                             trade.quantity,
                                             !trade.is_buyer_maker,
                                             trade.timestamp,
                                             TradeType::Spot,
-                                        ) {
+                                        );
+                                        
+                                        // Check for profile changes and trigger broadcast if needed
+                                        if builder.check_profile_change() {
+                                            if let Some(broadcaster) = &*PROFILE_BROADCASTER.lock().await {
+                                                broadcaster.broadcast_on_significant_change().await;
+                                            }
+                                        }
+                                        
+                                        if let Some(mut total_data) = result {
                                             total_data.candle.spot_close = trade.price;
                                             let recalculated = buffer.push(total_data.clone());
 
@@ -1039,13 +1048,22 @@ async fn start_enhanced_futures_stream() {
                                                 let mut builder = BUILDER.lock().await;
                                                 let mut buffer = DATA.lock().await;
 
-                                                if let Some(mut total_data) = builder.process_trade(
+                                                let result = builder.process_trade(
                                                     trade.price,
                                                     trade.quantity,
                                                     !trade.is_buyer_maker,
                                                     trade.timestamp,
                                                     TradeType::Perp,
-                                                ) {
+                                                );
+                                                
+                                                // Check for profile changes and trigger broadcast if needed
+                                                if builder.check_profile_change() {
+                                                    if let Some(broadcaster) = &*PROFILE_BROADCASTER.lock().await {
+                                                        broadcaster.broadcast_on_significant_change().await;
+                                                    }
+                                                }
+                                                
+                                                if let Some(mut total_data) = result {
                                                     let spot_price = {
                                                         let ls = LATEST_SPOT_PRICE.lock().await;
                                                         *ls

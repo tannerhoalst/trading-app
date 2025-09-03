@@ -387,7 +387,7 @@ impl VolumeProfileManager {
                 *daily = VolumeProfile::new(daily_start, AggregationPeriod::Day, self.tick_size);
             }
             // We don't track daily changes for broadcasts
-            daily.add_trade(price, volume, is_buy, timestamp_ms);
+            let _ = daily.add_trade(price, volume, is_buy, timestamp_ms);
         }
         
         // Update weekly profile
@@ -397,7 +397,7 @@ impl VolumeProfileManager {
             if weekly.period_start != weekly_start {
                 *weekly = VolumeProfile::new(weekly_start, AggregationPeriod::Week, self.tick_size);
             }
-            weekly.add_trade(price, volume, is_buy, timestamp_ms);
+            let _ = weekly.add_trade(price, volume, is_buy, timestamp_ms);
         }
         
         // Update monthly profile
@@ -407,7 +407,7 @@ impl VolumeProfileManager {
             if monthly.period_start != monthly_start {
                 *monthly = VolumeProfile::new(monthly_start, AggregationPeriod::Month, self.tick_size);
             }
-            monthly.add_trade(price, volume, is_buy, timestamp_ms);
+            let _ = monthly.add_trade(price, volume, is_buy, timestamp_ms);
         }
         
         // Update custom 4-hour profile
@@ -417,7 +417,7 @@ impl VolumeProfileManager {
             if custom.period_start != custom_start {
                 *custom = VolumeProfile::new(custom_start, AggregationPeriod::Custom(4 * 60 * 60 * 1000), self.tick_size);
             }
-            custom.add_trade(price, volume, is_buy, timestamp_ms);
+            let _ = custom.add_trade(price, volume, is_buy, timestamp_ms);
         }
         
         significant_change

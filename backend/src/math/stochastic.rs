@@ -83,7 +83,6 @@ pub struct EngineConfig {
     pub max_horizon_hours: f64,
     pub cache_ttl_millis: u64,
     pub use_antithetic: bool,
-    pub use_control_variates: bool,
 }
 
 impl Default for EngineConfig {
@@ -94,7 +93,6 @@ impl Default for EngineConfig {
             max_horizon_hours: 24.0,
             cache_ttl_millis: 1000, // 1 second cache
             use_antithetic: true,
-            use_control_variates: true,
         }
     }
 }

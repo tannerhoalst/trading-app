@@ -119,7 +119,6 @@ impl EnhancedCandlestickBuilder {
             max_horizon_hours: 24.0,
             cache_ttl_millis: 500,  // 0.5 second cache for real-time updates
             use_antithetic: true,
-            use_control_variates: false,  // Disable for speed
         };
         
         Self {

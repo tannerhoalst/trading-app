@@ -315,7 +315,7 @@ impl TpoProfileManager {
                 *weekly = TpoProfile::new(weekly_start, self.tick_size);
             }
             // We don't need to track weekly changes for broadcasts
-            weekly.add_trade(price, volume, timestamp_ms);
+            let _ = weekly.add_trade(price, volume, timestamp_ms);
         }
         
         significant_change
