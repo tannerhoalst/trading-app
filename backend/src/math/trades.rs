@@ -368,7 +368,7 @@ impl EnhancedCandlestickBuilder {
                             self.current_trade_count += 1;
                         }
                         TradeType::Spot => {
-                            // For spot trades, only update spot price
+                            // For spot trades, only update spot price (don't count in tape speed)
                             self.latest_spot_price = price;
                             candle.spot_close = price;
                             
@@ -379,6 +379,7 @@ impl EnhancedCandlestickBuilder {
                             };
                             self.current_spot_volume_delta += delta;
                             self.cumulative_spot_volume_delta += delta;
+                            // Don't count spot trades in tape speed (only perp trades)
                         }
                     }
                 }
@@ -496,7 +497,8 @@ impl EnhancedCandlestickBuilder {
         self.current_trade_count = 0;
         self.current_candle_liquidations = 0.0;
 
-        // Count the current trade if it's a Perp trade
+        // Count the current trade only if it's a Perp trade
+        // (This allows spot trades to initialize candles but only perp trades count for tape speed)
         if let TradeType::Perp = trade_type {
             self.current_trade_count += 1;
         }
