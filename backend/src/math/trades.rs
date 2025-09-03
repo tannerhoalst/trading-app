@@ -544,13 +544,21 @@ impl EnhancedCandlestickBuilder {
             }
             TradeType::Spot => {
                 self.latest_spot_price = price;
-                // For spot-initiated candles, use last perp price for OHLC
-                // The OHLC will be updated when the first perp trade arrives
+                // For spot-initiated candles, use spot price as initial values if we don't have a perp price yet
+                // This avoids huge candles when starting with default values
+                let initial_price = if self.latest_perp_price > 0.0 && (self.latest_perp_price - price).abs() < price * 0.1 {
+                    // Use perp price if it's valid and within 10% of spot
+                    self.latest_perp_price
+                } else {
+                    // Use spot price as fallback to avoid distortion
+                    price
+                };
+                
                 self.current_candle = Some(Candle {
-                    open: self.latest_perp_price,   // Use last perp price
-                    high: self.latest_perp_price,
-                    low: self.latest_perp_price,
-                    close: self.latest_perp_price,  // Will be overwritten by first perp trade
+                    open: initial_price,
+                    high: initial_price,
+                    low: initial_price,
+                    close: initial_price,  // Will be overwritten by first perp trade
                     spot_close: self.latest_spot_price,
                     volume: 0.0,  // No perp volume yet
                 });

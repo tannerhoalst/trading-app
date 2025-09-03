@@ -764,27 +764,6 @@
 						batchIndicatorUpdate(openMs, 'innerUpperBand', payload.inner_upper);
 						batchIndicatorUpdate(openMs, 'innerLowerBand', payload.inner_lower);
 					}
-				} else if (payload.type === 'tape_speed') {
-					// Handle tape speed updates (sent with every perp trade)
-					// Backend sends time in seconds, convert to milliseconds
-					const openMs = payload.time * 1000;
-					const rawTapeSpeed = payload.value;
-					
-					// Store raw value for relative calculations
-					rawIndicatorData.tapeSpeed.set(openMs, rawTapeSpeed);
-					
-					if (chartInstance) {
-						// Accept tape speed updates for the current candle OR recent past candles
-						if (currentCandleTime && payload.time < currentCandleTime - 300) {
-							// Ignore tape speed updates that are more than 5 minutes old
-							return;
-						}
-						
-						trimRawDataIfNeeded();
-						
-						// Batch update indicator value with raw tape speed
-						batchIndicatorUpdate(openMs, 'tapeSpeed', rawTapeSpeed);
-					}
 				} else if (payload.type === 'TpoUpdate' || payload.type === 'tpo') {
 					// Handle TPO profile updates
 					if (chartInstance && tpoEnabled) {

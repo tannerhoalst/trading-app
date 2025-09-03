@@ -67,7 +67,8 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
       return [];
     }
     
-    const { data, startIndex } = visibleData;
+    const { data, fromIndex } = visibleData;
+    const startIndex = fromIndex || 0; // Use fromIndex, fallback to 0
     const result = [];
     
     // First pass: get min/max for relative calculation from visible data only
