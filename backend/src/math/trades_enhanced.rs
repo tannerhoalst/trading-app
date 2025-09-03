@@ -1,0 +1,410 @@
+use crate::math::spot_pressure::SpotPressureCalculator;
+use crate::math::types::{
+    BookBalance, Candle, DeviationBand, LiquidationDelta, PerpImbalance, PremiumIndex, TapeSpeed,
+    TotalData,
+};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Helper function to get the current Unix timestamp (in milli-seconds)
+fn current_unix_time() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Enhanced candlestick builder with all indicators from PDF
+#[derive(Debug)]
+pub struct EnhancedCandlestickBuilder {
+    current_candle: Option<Candle>,
+    current_interval_time: Option<u64>,
+    previous_candles: Vec<Candle>,
+
+    // Trade counts and volume deltas
+    current_trade_count: u64,
+    current_perp_volume_delta: f64,
+    current_spot_volume_delta: f64,
+    cumulative_perp_volume_delta: f64,
+    cumulative_spot_volume_delta: f64,
+
+    // Price tracking
+    latest_spot_price: f64,
+    latest_bid: f64,
+    latest_ask: f64,
+
+    // Open interest tracking
+    latest_open_interest: f64,
+    open_interest_at_candle_start: f64,
+    last_open_interest_update_time: u64,
+
+    // Liquidations tracking
+    cumulative_buy_liquidations: f64,
+    cumulative_sell_liquidations: f64,
+    current_candle_liquidations: f64,
+
+    // Spot pressure calculator
+    spot_pressure_calc: Arc<SpotPressureCalculator>,
+
+    // Book balance tracking
+    current_book_balance: BookBalance,
+
+    // Configuration
+    interval: Duration,
+    last_computed_bands: DeviationBand,
+}
+
+#[derive(Debug)]
+pub enum TradeType {
+    Perp,
+    Spot,
+}
+
+impl EnhancedCandlestickBuilder {
+    pub fn new(interval_secs: u64) -> Self {
+        Self {
+            current_candle: None,
+            current_interval_time: None,
+            previous_candles: Vec::with_capacity(1440), // 24 hours of 1-min candles
+            current_trade_count: 0,
+            current_perp_volume_delta: 0.0,
+            current_spot_volume_delta: 0.0,
+            cumulative_perp_volume_delta: 0.0,
+            cumulative_spot_volume_delta: 0.0,
+            latest_spot_price: 0.0,
+            latest_bid: 0.0,
+            latest_ask: 0.0,
+            latest_open_interest: 0.0,
+            open_interest_at_candle_start: 0.0,
+            last_open_interest_update_time: 0,
+            cumulative_buy_liquidations: 0.0,
+            cumulative_sell_liquidations: 0.0,
+            current_candle_liquidations: 0.0,
+            spot_pressure_calc: Arc::new(SpotPressureCalculator::new()),
+            current_book_balance: BookBalance::default(),
+            interval: Duration::from_secs(interval_secs),
+            last_computed_bands: DeviationBand {
+                vwap: 0.0,
+                std: 0.0,
+                outer_upper: 0.0,
+                outer_lower: 0.0,
+                inner_upper: 0.0,
+                inner_lower: 0.0,
+            },
+        }
+    }
+
+    /// Update order book metrics (bid/ask prices)
+    pub fn update_order_book(&mut self, bid: f64, ask: f64) {
+        self.latest_bid = bid;
+        self.latest_ask = ask;
+        self.spot_pressure_calc.update_mid_price(bid, ask);
+    }
+
+    /// Update book balance from order book depth
+    pub fn update_book_balance(&mut self, balance: BookBalance) {
+        self.current_book_balance = balance;
+    }
+
+    /// Process a liquidation event
+    pub fn process_liquidation(&mut self, amount: f64, is_buy_liquidation: bool) {
+        let signed_amount = if is_buy_liquidation { amount } else { -amount };
+
+        if is_buy_liquidation {
+            self.cumulative_buy_liquidations += amount;
+        } else {
+            self.cumulative_sell_liquidations += amount;
+        }
+
+        self.current_candle_liquidations += signed_amount;
+    }
+
+    /// Update open interest
+    pub fn update_open_interest(&mut self, open_interest: f64) {
+        let now = current_unix_time();
+
+        // Log significant changes (> 0.01% change)
+        let change_pct = if self.latest_open_interest != 0.0 {
+            ((open_interest - self.latest_open_interest) / self.latest_open_interest * 100.0).abs()
+        } else {
+            100.0
+        };
+
+        if change_pct > 0.01 {
+            tracing::debug!(
+                "[OI UPDATE] {} -> {} BTC ({:.3}% change) at {}",
+                self.latest_open_interest,
+                open_interest,
+                change_pct,
+                now
+            );
+        }
+
+        self.latest_open_interest = open_interest;
+        self.last_open_interest_update_time = now;
+    }
+
+    /// Get latest open interest
+    pub fn get_latest_open_interest(&self) -> f64 {
+        self.latest_open_interest
+    }
+
+    /// Get the current in-progress candle as TotalData (for real-time updates)
+    pub fn get_current_candle_data(&self) -> Option<TotalData> {
+        if let (Some(candle), Some(interval_time)) =
+            (&self.current_candle, self.current_interval_time)
+        {
+            Some(TotalData {
+                candle_open_time: interval_time,
+                current_time: current_unix_time(),
+                candle: candle.clone(),
+                bands: self.last_computed_bands.clone(),
+                tape: TapeSpeed {
+                    number_of_trades: self.current_trade_count,
+                    relative_tape_speed: 0.0, // Will be calculated by buffer
+                },
+                imbalance: PerpImbalance {
+                    perp_imbalance: self.cumulative_perp_volume_delta
+                        - self.cumulative_spot_volume_delta,
+                    relative_perp_imbalance: 0.0,
+                    open_interest: self.latest_open_interest,
+                    relative_open_interest: 0.0,
+                    perp_volume_delta: self.current_perp_volume_delta,
+                    spot_volume_delta: self.current_spot_volume_delta,
+                },
+                premium: PremiumIndex {
+                    premium: if self.latest_spot_price != 0.0 {
+                        candle.close / self.latest_spot_price
+                    } else {
+                        0.0
+                    },
+                    relative_premium: 0.0,
+                },
+                spot_pressure: self.spot_pressure_calc.current_pressure(),
+                book_balance: self.current_book_balance.clone(),
+                liquidations: LiquidationDelta {
+                    cumulative_delta: self.cumulative_buy_liquidations
+                        - self.cumulative_sell_liquidations,
+                    buy_liquidations: self.cumulative_buy_liquidations,
+                    sell_liquidations: self.cumulative_sell_liquidations.abs(),
+                    relative_delta: 0.0,
+                },
+                cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
+                cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Process a trade and update indicators
+    pub fn process_trade(
+        &mut self,
+        price: f64,
+        quantity: f64,
+        is_buy: bool,
+        trade_time_ms: u64,
+        trade_type: TradeType,
+    ) -> Option<TotalData> {
+        // Guard against invalid prices
+        if price <= 0.0 {
+            tracing::warn!("Invalid price {} received, skipping trade", price);
+            return None;
+        }
+
+        let timestamp = trade_time_ms / 1000;
+        let interval_start = timestamp - (timestamp % self.interval.as_secs());
+
+        // Process spot pressure for spot trades
+        if let TradeType::Spot = trade_type {
+            if self.latest_bid > 0.0 && self.latest_ask > 0.0 {
+                let _ = self.spot_pressure_calc.process_trade(
+                    price,
+                    quantity,
+                    is_buy,
+                    self.latest_bid,
+                    self.latest_ask,
+                );
+            }
+        }
+
+        match self.current_interval_time {
+            // Same interval: update existing candle
+            Some(current_time) if current_time == interval_start => {
+                if let Some(candle) = &mut self.current_candle {
+                    candle.high = candle.high.max(price);
+                    candle.low = candle.low.min(price);
+                    candle.close = price;
+
+                    if let TradeType::Spot = trade_type {
+                        self.latest_spot_price = price;
+                        candle.spot_close = price;
+                    }
+
+                    match trade_type {
+                        TradeType::Perp => {
+                            candle.volume += price * quantity;
+                            let delta = if is_buy {
+                                price * quantity
+                            } else {
+                                -price * quantity
+                            };
+                            self.current_perp_volume_delta += delta;
+                            self.cumulative_perp_volume_delta += delta;
+                            self.current_trade_count += 1;
+                        }
+                        TradeType::Spot => {
+                            let delta = if is_buy {
+                                price * quantity
+                            } else {
+                                -price * quantity
+                            };
+                            self.current_spot_volume_delta += delta;
+                            self.cumulative_spot_volume_delta += delta;
+                        }
+                    }
+                }
+                None
+            }
+            // New interval: finalize old candle, start new
+            Some(_) => {
+                let candle_open_time = self.current_interval_time.unwrap();
+                let mut finalized = self.current_candle.take().unwrap();
+
+                // Clamp any zero or negative lows
+                if finalized.low <= 0.0 {
+                    finalized.low = finalized.open;
+                }
+
+                self.previous_candles.push(finalized.clone());
+
+                // Keep only last 1440 candles (24 hours of 1-min candles)
+                if self.previous_candles.len() > 1440 {
+                    let _ = self.previous_candles.remove(0);
+                }
+
+                let now = current_unix_time();
+
+                // Compute deviation bands including the just-finalized candle
+                self.last_computed_bands =
+                    super::deviation::calculate_deviation_band(&self.previous_candles, 2.5);
+
+                // Store the close price before moving finalized
+                let finalized_close = finalized.close;
+
+                let total_data = TotalData {
+                    candle_open_time,
+                    current_time: now,
+                    candle: finalized,
+                    bands: self.last_computed_bands.clone(),
+                    tape: TapeSpeed {
+                        number_of_trades: self.current_trade_count,
+                        relative_tape_speed: 0.0,
+                    },
+                    imbalance: PerpImbalance {
+                        perp_imbalance: self.cumulative_perp_volume_delta
+                            - self.cumulative_spot_volume_delta,
+                        relative_perp_imbalance: 0.0,
+                        open_interest: self.latest_open_interest,
+                        relative_open_interest: 0.0,
+                        perp_volume_delta: self.current_perp_volume_delta,
+                        spot_volume_delta: self.current_spot_volume_delta,
+                    },
+                    premium: PremiumIndex {
+                        premium: if self.latest_spot_price != 0.0 {
+                            finalized_close / self.latest_spot_price
+                        } else {
+                            0.0
+                        },
+                        relative_premium: 0.0,
+                    },
+                    spot_pressure: self.spot_pressure_calc.current_pressure(),
+                    book_balance: self.current_book_balance.clone(),
+                    liquidations: LiquidationDelta {
+                        cumulative_delta: self.cumulative_buy_liquidations
+                            - self.cumulative_sell_liquidations,
+                        buy_liquidations: self.cumulative_buy_liquidations,
+                        sell_liquidations: self.cumulative_sell_liquidations.abs(),
+                        relative_delta: 0.0,
+                    },
+                    cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
+                    cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
+                };
+
+                // Start new candle
+                self.start_new_candle(interval_start, price, quantity, is_buy, trade_type);
+
+                Some(total_data)
+            }
+            // First trade ever: initialize candle
+            None => {
+                self.start_new_candle(interval_start, price, quantity, is_buy, trade_type);
+                None
+            }
+        }
+    }
+
+    /// Helper to start a new candle
+    fn start_new_candle(
+        &mut self,
+        interval_start: u64,
+        price: f64,
+        quantity: f64,
+        is_buy: bool,
+        trade_type: TradeType,
+    ) {
+        self.current_interval_time = Some(interval_start);
+        self.open_interest_at_candle_start = self.latest_open_interest;
+        self.current_trade_count = 0;
+        self.current_candle_liquidations = 0.0;
+
+        // Count the current trade if it's a Perp trade
+        if let TradeType::Perp = trade_type {
+            self.current_trade_count += 1;
+        }
+
+        // Calculate deltas for the new trade
+        let perp_delta = if let TradeType::Perp = trade_type {
+            if is_buy {
+                price * quantity
+            } else {
+                -price * quantity
+            }
+        } else {
+            0.0
+        };
+
+        let spot_delta = if let TradeType::Spot = trade_type {
+            if is_buy {
+                price * quantity
+            } else {
+                -price * quantity
+            }
+        } else {
+            0.0
+        };
+
+        self.current_perp_volume_delta = perp_delta;
+        self.current_spot_volume_delta = spot_delta;
+        self.cumulative_perp_volume_delta += perp_delta;
+        self.cumulative_spot_volume_delta += spot_delta;
+
+        if let TradeType::Spot = trade_type {
+            self.latest_spot_price = price;
+        }
+
+        self.current_candle = Some(Candle {
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            spot_close: self.latest_spot_price,
+            volume: if let TradeType::Perp = trade_type {
+                price * quantity
+            } else {
+                0.0
+            },
+        });
+    }
+}

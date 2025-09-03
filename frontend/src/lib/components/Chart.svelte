@@ -21,7 +21,6 @@
 	let volumeProfileEnabled = false;  // Volume Profile disabled by default
 	let monteCarloEnabled = false;  // Monte Carlo paths disabled by default
 	let probabilityConeEnabled = false;  // Probability cone disabled by default
-	let greeksPanelEnabled = false;  // Greeks panel disabled by default
 	let stochasticDashboardEnabled = false;  // Stochastic dashboard disabled by default
 	let currentTimeframe = '1m';  // Current selected timeframe
 	let minuteData = [];  // Store all 1-minute candle data
@@ -830,12 +829,6 @@
 							chartInstance.updateStochasticParameters(payload);
 						}
 					}
-				} else if (payload.type === 'GreeksUpdate') {
-					// Handle Greeks update
-					if (chartInstance && greeksPanelEnabled) {
-						console.log('[WebSocket] Greeks update received:', payload);
-						chartInstance.updateGreeks(payload);
-					}
 				}
 			} catch (error) {
 				console.error('Error processing WebSocket data:', error);
@@ -952,7 +945,6 @@
 					volumeProfileEnabled: volumeProfileEnabled,
 					monteCarloEnabled: monteCarloEnabled,
 					probabilityConeEnabled: probabilityConeEnabled,
-					greeksPanelEnabled: greeksPanelEnabled,
 					stochasticDashboardEnabled: stochasticDashboardEnabled,
 					defaultVisibleBars: 200
 				});
@@ -1123,17 +1115,6 @@
 					}
 				}
 			}}
-			bind:greeksPanelEnabled
-			onGreeksPanelToggle={(enabled) => {
-				console.log('[Chart] Greeks Panel toggle:', enabled);
-				if (chartInstance) {
-					chartInstance.setGreeksPanelEnabled(enabled);
-					// Request Greeks data from backend if enabling
-					if (enabled && socket && socket.readyState === WebSocket.OPEN) {
-						socket.send(JSON.stringify({ type: 'request_greeks' }));
-					}
-				}
-			}}
 			bind:stochasticDashboardEnabled
 			onStochasticDashboardToggle={(enabled) => {
 				console.log('[Chart] Stochastic Dashboard toggle:', enabled);
@@ -1238,19 +1219,6 @@
 		box-shadow: 2px 0 8px rgba(0, 0, 0, 0.5);
 	}
 	
-	:global(.greeks-panel-canvas) {
-		position: absolute;
-		top: 60px;
-		right: 10px;
-		z-index: 4;
-		pointer-events: auto;
-		border: 1px solid #1a1a1a;
-		background: rgba(10, 10, 10, 0.95);
-		backdrop-filter: blur(10px);
-		-webkit-backdrop-filter: blur(10px);
-		box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-		border-radius: 8px;
-	}
 	
 	:global(.stochastic-dashboard-canvas) {
 		position: absolute;

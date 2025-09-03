@@ -121,6 +121,11 @@ impl StochasticEngine {
         }
     }
     
+    /// Get current parameters
+    pub fn get_parameters(&self) -> StochasticParameters {
+        self.params.read().clone()
+    }
+    
     /// Update parameters from market data
     pub fn update_parameters(
         &self,

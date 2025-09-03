@@ -1,5 +1,5 @@
-use crate::math::tpo::{TpoProfileManager, CompactTpoProfile};
-use crate::math::volume_profile::{VolumeProfileManager, CompactVolumeProfile};
+use crate::math::tpo::TpoProfileManager;
+use crate::math::volume_profile::VolumeProfileManager;
 use crate::websocket::outbound::WebSocketMessage;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -151,7 +151,7 @@ pub async fn example_integration() {
     use tokio::sync::broadcast;
     
     // Create broadcast channel for WebSocket
-    let (tx, _rx) = broadcast::channel::<String>(1000);
+    let (_tx, _rx) = broadcast::channel::<String>(1000);
     
     // Create candlestick builder with TPO/Volume Profile
     let mut builder = EnhancedCandlestickBuilder::new(60); // 1-minute candles

@@ -49,6 +49,20 @@ export class ProbabilityCone {
   }
   
   /**
+   * Set price scale for coordinate transformation
+   */
+  setPriceScale(priceScale) {
+    this.priceScale = priceScale;
+  }
+  
+  /**
+   * Set time scale for coordinate transformation
+   */
+  setTimeScale(timeScale) {
+    this.timeScale = timeScale;
+  }
+  
+  /**
    * Create offscreen canvas for tooltip rendering
    */
   createTooltipCanvas() {
@@ -68,6 +82,15 @@ export class ProbabilityCone {
     
     this.probabilityData = this.processProbabilityData(data.probabilities);
     this.startAnimation();
+  }
+  
+  /**
+   * Reset animation state
+   */
+  resetAnimation() {
+    this.animationStartTime = null;
+    this.isAnimating = false;
+    this.animationProgress = 0;
   }
   
   /**

@@ -1,11 +1,11 @@
 pub mod deviation;
 pub mod math_utils;
 pub mod monte_carlo;
-pub mod options;
 pub mod profile_broadcaster;
 pub mod rolling_week;
 pub mod spot_pressure;
 pub mod stochastic;
+pub mod stochastic_broadcaster;
 pub mod stochastic_params;
 pub mod tpo;
 pub mod trades;

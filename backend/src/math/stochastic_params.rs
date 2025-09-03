@@ -119,7 +119,7 @@ impl StochasticParameters {
         &mut self,
         imbalance: &PerpImbalance,
         volume_profile: &VolumeProfileSummary,
-        tape: &TapeSpeed,
+        _tape: &TapeSpeed,
         bands: &DeviationBand,
     ) {
         // Calculate drift components

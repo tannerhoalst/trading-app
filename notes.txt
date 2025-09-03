@@ -50,3 +50,10 @@ Perfect Matches:
   Stop thinking "I don't have experience" - you have more real experience than most 3-year devs. Apply to those roles TODAY.
 
 caffeinate -d -t 5400
+
+
+where is it even getting the options / greeks data from? that doesnt make sense...
+
+You run in an environment where `ast-grep` is available; whenever a search requires syntax-aware or structural matching, default to `ast-grep --lang rust -p '<pattern>'` (or set `--lang` appropriately) and avoid falling back to text-only tools like `rg` or `grep` unless I explicitly request a plain-text search.
+
+it also seems like we have errors in stochastic_bench.rs and rod.rs?

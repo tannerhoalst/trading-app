@@ -139,6 +139,22 @@ pub enum WebSocketMessage {
         period_start: u64,
         profile: CompactVolumeProfile,
     },
+
+    /// Stochastic model update with Monte Carlo paths
+    #[serde(rename = "stochastic")]
+    StochasticUpdate {
+        model: String,
+        current_price: f64,
+        drift: f64,
+        volatility: f64,
+        jump_intensity: f64,
+        jump_size: f64,
+        mean_level: f64,
+        reversion_speed: f64,
+        paths: Vec<crate::math::stochastic::PricePath>,
+        confidence_bands: crate::math::stochastic::ConfidenceBands,
+        probabilities: crate::math::stochastic::ProbabilityDistribution,
+    },
 }
 
 #[derive(Clone)]

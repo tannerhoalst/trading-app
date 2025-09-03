@@ -20,7 +20,6 @@ import { TPOChart } from './TPOChart.js';
 import { VolumeProfile } from './VolumeProfile.js';
 import { MonteCarloPaths } from './MonteCarloPaths.js';
 import { ProbabilityCone } from './ProbabilityCone.js';
-import { GreeksPanel } from './GreeksPanel.js';
 import { StochasticDashboard } from './StochasticDashboard.js';
 
 // Panel height configuration
@@ -124,11 +123,8 @@ export class ChartRendererV2 {
     });
     this.probabilityConeEnabled = config.probabilityConeEnabled || false;
     
-    this.greeksPanel = new GreeksPanel({
-      width: 250,
-      height: 400
-    });
-    this.greeksPanelEnabled = config.greeksPanelEnabled || false;
+    // this.greeksPanel = new GreeksPanel({ width: 250, height: 400 }); // Removed - options not needed
+    // this.greeksPanelEnabled = config.greeksPanelEnabled || false; // Removed - options not needed
     
     this.stochasticDashboard = new StochasticDashboard({
       width: 300,
@@ -142,6 +138,68 @@ export class ChartRendererV2 {
     
     // Initialize canvas
     this.setupCanvas();
+    
+    // Initialize overlay components that need their own canvases
+    this.initializeOverlayComponents();
+  }
+  
+  /**
+   * Initialize overlay components with their own canvases
+   */
+  initializeOverlayComponents() {
+    // Greeks panel removed - not needed for crypto
+    
+    // Create canvas for Stochastic dashboard if enabled
+    if (this.stochasticDashboardEnabled) {
+      this.createStochasticDashboardCanvas();
+    }
+  }
+  
+  /**
+   * Create and attach Greeks panel canvas
+   */
+  /* Removed - Greeks not needed for crypto
+  createGreeksPanelCanvas() {
+    if (!this.greeksPanel || this.greeksPanel.canvas) return;
+    
+    const canvas = document.createElement('canvas');
+    canvas.className = 'greeks-panel-canvas';
+    canvas.style.position = 'absolute';
+    canvas.style.top = '60px';
+    canvas.style.right = '10px';
+    canvas.style.width = `${this.greeksPanel.width}px`;
+    canvas.style.height = `${this.greeksPanel.height}px`;
+    canvas.style.zIndex = '4';
+    canvas.style.pointerEvents = 'auto';
+    
+    // Append to chart container (parent of main canvas)
+    if (this.canvas && this.canvas.parentElement) {
+      this.canvas.parentElement.appendChild(canvas);
+      this.greeksPanel.init(canvas);
+    }
+  } */
+  
+  /**
+   * Create and attach Stochastic dashboard canvas
+   */
+  createStochasticDashboardCanvas() {
+    if (!this.stochasticDashboard || this.stochasticDashboard.canvas) return;
+    
+    const canvas = document.createElement('canvas');
+    canvas.className = 'stochastic-dashboard-canvas';
+    canvas.style.position = 'absolute';
+    canvas.style.bottom = '10px';
+    canvas.style.left = '10px';
+    canvas.style.width = `${this.stochasticDashboard.width}px`;
+    canvas.style.height = `${this.stochasticDashboard.height}px`;
+    canvas.style.zIndex = '4';
+    canvas.style.pointerEvents = 'auto';
+    
+    // Append to chart container (parent of main canvas)
+    if (this.canvas && this.canvas.parentElement) {
+      this.canvas.parentElement.appendChild(canvas);
+      this.stochasticDashboard.init(canvas);
+    }
   }
   
   /**
@@ -261,6 +319,54 @@ export class ChartRendererV2 {
   setBandsEnabled(enabled) {
     this.bandsEnabled = enabled;
     this.render();
+  }
+  
+  /**
+   * Set Monte Carlo paths enabled state
+   */
+  setMonteCarloEnabled(enabled) {
+    this.monteCarloEnabled = enabled;
+    if (enabled && this.monteCarloPaths) {
+      this.monteCarloPaths.resetAnimation();
+    }
+    this.render();
+  }
+  
+  /**
+   * Set probability cone enabled state
+   */
+  setProbabilityConeEnabled(enabled) {
+    this.probabilityConeEnabled = enabled;
+    if (enabled && this.probabilityCone) {
+      this.probabilityCone.resetAnimation();
+    }
+    this.render();
+  }
+  
+  /* Removed - Greeks not needed for crypto
+  setGreeksPanelEnabled(enabled) {
+    this.greeksPanelEnabled = enabled;
+    if (enabled) {
+      this.createGreeksPanelCanvas();
+    } else if (this.greeksPanel && this.greeksPanel.canvas) {
+      // Remove canvas from DOM
+      this.greeksPanel.canvas.remove();
+      this.greeksPanel.canvas = null;
+    }
+  } */
+  
+  /**
+   * Set stochastic dashboard enabled state
+   */
+  setStochasticDashboardEnabled(enabled) {
+    this.stochasticDashboardEnabled = enabled;
+    if (enabled) {
+      this.createStochasticDashboardCanvas();
+    } else if (this.stochasticDashboard && this.stochasticDashboard.canvas) {
+      // Remove canvas from DOM
+      this.stochasticDashboard.canvas.remove();
+      this.stochasticDashboard.canvas = null;
+    }
   }
   
   /**
@@ -397,39 +503,10 @@ export class ChartRendererV2 {
     this.render();
   }
   
-  /**
-   * Toggle Greeks Panel visibility
-   */
+  /* Removed duplicate - Greeks not needed for crypto
   setGreeksPanelEnabled(enabled) {
-    this.greeksPanelEnabled = enabled;
-    if (enabled && !this.greeksPanel.isInitialized) {
-      // Create a canvas for Greeks panel
-      const greeksCanvas = document.createElement('canvas');
-      greeksCanvas.className = 'greeks-panel-canvas';
-      greeksCanvas.style.position = 'absolute';
-      greeksCanvas.style.top = '60px';
-      greeksCanvas.style.right = '10px';
-      greeksCanvas.style.width = '250px';
-      greeksCanvas.style.height = '400px';
-      greeksCanvas.style.pointerEvents = 'auto';
-      greeksCanvas.style.zIndex = '4';
-      greeksCanvas.style.backdropFilter = 'blur(10px)';
-      this.canvas.parentElement.appendChild(greeksCanvas);
-      this.greeksPanel.init(greeksCanvas);
-      
-      // Set up strike change callback
-      this.greeksPanel.setStrikeChangeCallback((strike) => {
-        // Send strike change to backend
-        if (this.onStrikeChange) {
-          this.onStrikeChange(strike);
-        }
-      });
-    }
-    
-    if (this.greeksPanel.canvas) {
-      this.greeksPanel.canvas.style.display = enabled ? 'block' : 'none';
-    }
-  }
+    // Implementation removed
+  } */
   
   /**
    * Toggle Stochastic Dashboard visibility
@@ -469,9 +546,14 @@ export class ChartRendererV2 {
    * Update Monte Carlo paths data
    */
   updateMonteCarloPaths(data) {
-    if (this.monteCarloPaths && this.monteCarloEnabled) {
+    if (this.monteCarloPaths) {
+      // Pass price scale and time scale for coordinate transformation
+      this.monteCarloPaths.setPriceScale(this.priceScale);
+      this.monteCarloPaths.setTimeScale(this.timeScale);
       this.monteCarloPaths.updatePaths(data);
-      this.render();
+      if (this.monteCarloEnabled) {
+        this.render();
+      }
     }
   }
   
@@ -479,27 +561,32 @@ export class ChartRendererV2 {
    * Update probability cone data
    */
   updateProbabilityCone(data) {
-    if (this.probabilityCone && this.probabilityConeEnabled) {
+    if (this.probabilityCone) {
+      // Pass price scale and time scale for coordinate transformation
+      this.probabilityCone.setPriceScale(this.priceScale);
+      this.probabilityCone.setTimeScale(this.timeScale);
       this.probabilityCone.updateProbabilities(data);
-      this.render();
+      if (this.probabilityConeEnabled) {
+        this.render();
+      }
     }
   }
   
-  /**
-   * Update Greeks data
-   */
+  /* Removed - Greeks not needed for crypto
   updateGreeks(data) {
-    if (this.greeksPanel && this.greeksPanelEnabled) {
+    if (this.greeksPanel) {
       this.greeksPanel.updateGreeks(data);
+      // Greeks panel renders itself when data is updated
     }
-  }
+  } */
   
   /**
    * Update stochastic parameters
    */
   updateStochasticParameters(data) {
-    if (this.stochasticDashboard && this.stochasticDashboardEnabled) {
+    if (this.stochasticDashboard) {
       this.stochasticDashboard.updateParameters(data);
+      // Stochastic dashboard renders itself when data is updated
     }
   }
   
@@ -865,6 +952,21 @@ export class ChartRendererV2 {
     if (this.volumeProfile) {
       this.volumeProfile.dispose();
       this.volumeProfile = null;
+    }
+    
+    // Clean up stochastic components
+    // Greeks panel cleanup removed - not needed for crypto
+    if (this.stochasticDashboard) {
+      if (this.stochasticDashboard.canvas) {
+        this.stochasticDashboard.canvas.remove();
+      }
+      this.stochasticDashboard = null;
+    }
+    if (this.monteCarloPaths) {
+      this.monteCarloPaths = null;
+    }
+    if (this.probabilityCone) {
+      this.probabilityCone = null;
     }
   }
 }

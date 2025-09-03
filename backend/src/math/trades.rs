@@ -265,7 +265,7 @@ impl EnhancedCandlestickBuilder {
     }
 
     /// Get current TPO summary
-    fn get_tpo_summary(&self) -> TpoSummary {
+    pub fn get_tpo_summary(&self) -> TpoSummary {
         let daily_profile = self.tpo_manager.daily_profile.read();
         TpoSummary {
             poc: daily_profile.poc_price,
@@ -279,7 +279,7 @@ impl EnhancedCandlestickBuilder {
     }
     
     /// Get current Volume Profile summary
-    fn get_volume_profile_summary(&self) -> VolumeProfileSummary {
+    pub fn get_volume_profile_summary(&self) -> VolumeProfileSummary {
         let session_profile = self.volume_manager.session_profile.read();
         VolumeProfileSummary {
             poc: session_profile.poc_price,

@@ -63,6 +63,20 @@ export class MonteCarloPaths {
   }
   
   /**
+   * Set price scale for coordinate transformation
+   */
+  setPriceScale(priceScale) {
+    this.priceScale = priceScale;
+  }
+  
+  /**
+   * Set time scale for coordinate transformation
+   */
+  setTimeScale(timeScale) {
+    this.timeScale = timeScale;
+  }
+  
+  /**
    * Update Monte Carlo paths data
    */
   updatePaths(data) {
@@ -141,6 +155,15 @@ export class MonteCarloPaths {
   startAnimation() {
     this.animationStartTime = performance.now();
     this.isAnimating = true;
+    this.animationProgress = 0;
+  }
+  
+  /**
+   * Reset animation state
+   */
+  resetAnimation() {
+    this.animationStartTime = null;
+    this.isAnimating = false;
     this.animationProgress = 0;
   }
   

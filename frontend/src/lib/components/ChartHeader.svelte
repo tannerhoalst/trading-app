@@ -18,8 +18,6 @@
 	export let onMonteCarloToggle = () => {};
 	export let probabilityConeEnabled = false;
 	export let onProbabilityConeToggle = () => {};
-	export let greeksPanelEnabled = false;
-	export let onGreeksPanelToggle = () => {};
 	export let stochasticDashboardEnabled = false;
 	export let onStochasticDashboardToggle = () => {};
 	export let selectedTimeframe = '1m';
@@ -196,10 +194,6 @@
 		onProbabilityConeToggle(probabilityConeEnabled);
 	}
 	
-	function handleGreeksPanelToggle() {
-		greeksPanelEnabled = !greeksPanelEnabled;
-		onGreeksPanelToggle(greeksPanelEnabled);
-	}
 	
 	function handleStochasticDashboardToggle() {
 		stochasticDashboardEnabled = !stochasticDashboardEnabled;
@@ -279,10 +273,6 @@
 			<button class="menu-item" on:click={handleProbabilityConeToggle}>
 				<span class="checkbox">{probabilityConeEnabled ? '☑' : '☐'}</span>
 				<span>Probability Cone</span>
-			</button>
-			<button class="menu-item" on:click={handleGreeksPanelToggle}>
-				<span class="checkbox">{greeksPanelEnabled ? '☑' : '☐'}</span>
-				<span>Greeks Panel</span>
 			</button>
 			<button class="menu-item" on:click={handleStochasticDashboardToggle}>
 				<span class="checkbox">{stochasticDashboardEnabled ? '☑' : '☐'}</span>
