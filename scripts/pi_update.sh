@@ -166,13 +166,19 @@ echo -e "${GREEN}       Update Complete!               ${NC}"
 echo -e "${GREEN}======================================${NC}"
 echo ""
 
-# Show current status
-echo "Current Status:"
-echo "─────────────────"
+# Always ensure backend is running after update
+echo -e "${YELLOW}Checking backend status...${NC}"
 
 # Check for systemd service first
 if systemctl list-units --full -all | grep -Fq "trade-collector.service"; then
     SERVICE_STATUS=$(systemctl is-active trade-collector 2>/dev/null || echo "not-running")
+    if [ "$SERVICE_STATUS" != "active" ]; then
+        echo -e "${YELLOW}Service not running, starting it...${NC}"
+        sudo systemctl start trade-collector
+        sleep 2
+        SERVICE_STATUS=$(systemctl is-active trade-collector 2>/dev/null || echo "not-running")
+    fi
+    
     if [ "$SERVICE_STATUS" = "active" ]; then
         echo -e "Service: ${GREEN}● Running (systemd)${NC}"
     else
@@ -185,6 +191,30 @@ if systemctl list-units --full -all | grep -Fq "trade-collector.service"; then
 else
     # Check for direct process
     BACKEND_PID=$(pgrep -f "/mnt/ssd/cargo-target/release/backend" | head -1)
+    if [ -z "$BACKEND_PID" ]; then
+        echo -e "${YELLOW}Backend not running, starting it...${NC}"
+        
+        # Create log directory if it doesn't exist
+        mkdir -p /mnt/ssd/trading-app/logs
+        
+        # Start backend
+        cd /mnt/ssd/trading-app/backend
+        nohup /mnt/ssd/cargo-target/release/backend > /mnt/ssd/trading-app/logs/backend.log 2>&1 &
+        NEW_PID=$!
+        sleep 3
+        
+        # Check if it's running
+        if kill -0 $NEW_PID 2>/dev/null; then
+            echo -e "${GREEN}Backend started successfully (PID: $NEW_PID)${NC}"
+            BACKEND_PID=$NEW_PID
+        else
+            echo -e "${RED}Failed to start backend${NC}"
+            echo "Check logs at: /mnt/ssd/trading-app/logs/backend.log"
+            tail -20 /mnt/ssd/trading-app/logs/backend.log
+        fi
+        cd ..
+    fi
+    
     if [ ! -z "$BACKEND_PID" ]; then
         echo -e "Backend: ${GREEN}● Running (PID: $BACKEND_PID)${NC}"
         # Show recent logs if log file exists
@@ -197,6 +227,10 @@ else
         echo -e "Backend: ${RED}● Not running${NC}"
     fi
 fi
+
+echo ""
+echo "Current Status:"
+echo "─────────────────"
 
 echo ""
 echo "Backend API: http://$(hostname -I | awk '{print $1}'):3001"
