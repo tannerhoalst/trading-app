@@ -41,7 +41,25 @@ export class DataSeries {
   /**
    * Load multiple bars at once (bulk load)
    */
-  loadBars(bars, autoFillGaps = true) {
+  loadBars(bars, autoFillGaps = false) {
+    console.log('[DataSeries.loadBars] Loading', bars.length, 'bars, autoFillGaps:', autoFillGaps);
+    
+    // Log first few bars to see their timestamps
+    if (bars.length > 0) {
+      console.log('[DataSeries.loadBars] First 5 bars:', bars.slice(0, 5).map(b => ({
+        time: b.time,
+        date: new Date(b.time).toISOString(),
+        open: b.open,
+        close: b.close
+      })));
+      console.log('[DataSeries.loadBars] Last 5 bars:', bars.slice(-5).map(b => ({
+        time: b.time,
+        date: new Date(b.time).toISOString(),
+        open: b.open,
+        close: b.close
+      })));
+    }
+    
     // Clear existing data
     this.data = [];
     this.timeIndex.clear();
@@ -56,8 +74,29 @@ export class DataSeries {
     // Add all bars
     bars.forEach(bar => this.addBar(bar));
     
+    // Check for time gaps after adding
+    console.log('[DataSeries.loadBars] After adding bars, data length:', this.data.length);
+    if (this.data.length > 1) {
+      const gaps = [];
+      for (let i = 1; i < Math.min(10, this.data.length); i++) {
+        const gap = this.data[i].time - this.data[i-1].time;
+        if (gap !== 60000) { // Not exactly 1 minute
+          gaps.push({
+            index: i,
+            gap: gap / 1000 / 60, // Convert to minutes
+            from: new Date(this.data[i-1].time).toISOString(),
+            to: new Date(this.data[i].time).toISOString()
+          });
+        }
+      }
+      if (gaps.length > 0) {
+        console.warn('[DataSeries.loadBars] Found time gaps:', JSON.stringify(gaps, null, 2));
+      }
+    }
+    
     // Auto-fill gaps if enabled and we have enough data
     if (autoFillGaps && this.data.length > 1) {
+      console.log('[DataSeries.loadBars] Calling fillGaps...');
       this.fillGaps(60000); // Fill 1-minute gaps
     }
   }
@@ -112,7 +151,10 @@ export class DataSeries {
    */
   addBar(bar) {
     const time = bar.time || bar.openTime || bar.candle_open_time;
-    if (!time) return null;
+    if (!time) {
+      console.warn('[DataSeries.addBar] Bar has no time:', bar);
+      return null;
+    }
     
     let index = this.timeIndex.get(time);
     

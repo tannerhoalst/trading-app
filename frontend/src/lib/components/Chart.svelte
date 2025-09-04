@@ -156,11 +156,18 @@
 	function fillHistoricalGaps(data) {
 		if (!data || data.length < 2) return data;
 		
+		console.log('[fillHistoricalGaps] Input data length:', data.length);
+		console.log('[fillHistoricalGaps] First candle time:', data[0].candle_open_time, 'date:', new Date(data[0].candle_open_time * 1000).toISOString());
+		console.log('[fillHistoricalGaps] Last candle time:', data[data.length-1].candle_open_time, 'date:', new Date(data[data.length-1].candle_open_time * 1000).toISOString());
+		
 		const filled = [];
 		const sorted = [...data].sort((a, b) => a.candle_open_time - b.candle_open_time);
 		
 		let lastCandle = sorted[0];
 		filled.push(lastCandle);
+		
+		let totalGapsFilled = 0;
+		const gapDetails = [];
 		
 		for (let i = 1; i < sorted.length; i++) {
 			const currentCandle = sorted[i];
@@ -170,6 +177,16 @@
 			// We use 90 seconds to account for small delays but still fill actual gaps
 			if (timeDiff > 90) {
 				const gapsToFill = Math.floor(timeDiff / 60) - 1;
+				totalGapsFilled += gapsToFill;
+				
+				if (i < 10) { // Log first few gaps for debugging
+					gapDetails.push({
+						from: new Date(lastCandle.candle_open_time * 1000).toISOString(),
+						to: new Date(currentCandle.candle_open_time * 1000).toISOString(),
+						gapMinutes: timeDiff / 60,
+						filledCount: gapsToFill
+					});
+				}
 				
 				for (let j = 1; j <= gapsToFill; j++) {
 					const gapTime = lastCandle.candle_open_time + (j * 60);
@@ -200,7 +217,10 @@
 			lastCandle = currentCandle;
 		}
 		
-		console.log(`[Chart] Filled ${filled.length - data.length} gaps in historical data (${data.length} -> ${filled.length} candles)`);
+		console.log(`[fillHistoricalGaps] Filled ${totalGapsFilled} gaps in historical data (${data.length} -> ${filled.length} candles)`);
+		if (gapDetails.length > 0) {
+			console.log('[fillHistoricalGaps] Gap details:', JSON.stringify(gapDetails, null, 2));
+		}
 		return filled;
 	}
 	
@@ -383,12 +403,19 @@
 					
 					// Load historical data using the new clean API
 					if (chartInstance) {
-						// First, fill any gaps in the historical data
+						// Fill gaps to create continuous chart
 						const filledData = fillHistoricalGaps(initialData);
 						
 						// Convert historical data to bars
-						const bars = filledData.map(historicalData => {
+						console.log('[Chart] Converting', filledData.length, 'data items to bars');
+						const bars = filledData.map((historicalData, idx) => {
 							const openMs = historicalData.candle_open_time * 1000;
+							
+							if (idx < 5) { // Log first few conversions
+								console.log('[Chart] Bar', idx, '- time (seconds):', historicalData.candle_open_time, 
+									'-> time (ms):', openMs, 
+									'-> date:', new Date(openMs).toISOString());
+							}
 							
 							// Store raw values for relative calculations
 							rawIndicatorData.tapeSpeed.set(openMs, historicalData.tape.number_of_trades);
