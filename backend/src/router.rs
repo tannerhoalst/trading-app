@@ -53,8 +53,9 @@ where
         .route("/api/trades/date/{date}", get(get_trades_by_date))
         .route("/api/trades/range", get(get_trades_range))
         .route("/api/trades/export", get(export_trades))
-        .route("/api/volume/delta-profile", get(get_delta_profile))
-        .route("/api/volume/cumulative-delta", get(get_cumulative_delta))
+        // Volume profile routes temporarily disabled
+        // .route("/api/volume/delta-profile", get(get_delta_profile))
+        // .route("/api/volume/cumulative-delta", get(get_cumulative_delta))
 }
 
 pub fn create_api_router_with_metrics(
@@ -72,8 +73,9 @@ pub fn create_api_router_with_metrics(
         .route("/trades/date/{date}", get(get_trades_by_date_with_metrics))
         .route("/trades/range", get(get_trades_range_with_metrics))
         .route("/trades/export", get(export_trades_with_metrics))
-        .route("/volume/delta-profile", get(get_delta_profile_with_metrics))
-        .route("/volume/cumulative-delta", get(get_cumulative_delta_with_metrics))
+        // Volume profile routes temporarily disabled
+        // .route("/volume/delta-profile", get(get_delta_profile_with_metrics))
+        // .route("/volume/cumulative-delta", get(get_cumulative_delta_with_metrics))
         .with_state(state)
 }
 
@@ -253,45 +255,46 @@ async fn export_trades_with_metrics(
         .join("\n")
 }
 
-async fn get_delta_profile() -> Json<Vec<(f64, f64)>> {
-    let builder = BUILDER.lock().await;
-    let volume_manager = builder.get_volume_manager();
-    let session_profile = volume_manager.session_profile.read();
-    Json(session_profile.get_delta_profile())
-}
+// Volume profile functions temporarily disabled
+// async fn get_delta_profile() -> Json<Vec<(f64, f64)>> {
+//     let builder = BUILDER.lock().await;
+//     let volume_manager = builder.get_volume_manager();
+//     let session_profile = volume_manager.session_profile.read();
+//     Json(session_profile.get_delta_profile())
+// }
 
-async fn get_cumulative_delta() -> Json<Vec<(f64, f64)>> {
-    let builder = BUILDER.lock().await;
-    let volume_manager = builder.get_volume_manager();
-    let session_profile = volume_manager.session_profile.read();
-    Json(session_profile.get_cumulative_delta())
-}
+// async fn get_cumulative_delta() -> Json<Vec<(f64, f64)>> {
+//     let builder = BUILDER.lock().await;
+//     let volume_manager = builder.get_volume_manager();
+//     let session_profile = volume_manager.session_profile.read();
+//     Json(session_profile.get_cumulative_delta())
+// }
 
-async fn get_delta_profile_with_metrics(State(state): State<ApiState>) -> Json<Vec<(f64, f64)>> {
-    let start = Instant::now();
-    
-    let builder = BUILDER.lock().await;
-    let volume_manager = builder.get_volume_manager();
-    let session_profile = volume_manager.session_profile.read();
-    let delta_profile = session_profile.get_delta_profile();
-    
-    let duration_ms = start.elapsed().as_millis() as f64;
-    state.metrics.record_api_request("/api/volume/delta-profile", "GET", duration_ms, 200);
-    
-    Json(delta_profile)
-}
+// async fn get_delta_profile_with_metrics(State(state): State<ApiState>) -> Json<Vec<(f64, f64)>> {
+//     let start = Instant::now();
+//     
+//     let builder = BUILDER.lock().await;
+//     let volume_manager = builder.get_volume_manager();
+//     let session_profile = volume_manager.session_profile.read();
+//     let delta_profile = session_profile.get_delta_profile();
+//     
+//     let duration_ms = start.elapsed().as_millis() as f64;
+//     state.metrics.record_api_request("/api/volume/delta-profile", "GET", duration_ms, 200);
+//     
+//     Json(delta_profile)
+// }
 
-async fn get_cumulative_delta_with_metrics(State(state): State<ApiState>) -> Json<Vec<(f64, f64)>> {
-    let start = Instant::now();
-    
-    let builder = BUILDER.lock().await;
-    let volume_manager = builder.get_volume_manager();
-    let session_profile = volume_manager.session_profile.read();
-    let cumulative_delta = session_profile.get_cumulative_delta();
-    
-    let duration_ms = start.elapsed().as_millis() as f64;
-    state.metrics.record_api_request("/api/volume/cumulative-delta", "GET", duration_ms, 200);
-    
-    Json(cumulative_delta)
-}
+// async fn get_cumulative_delta_with_metrics(State(state): State<ApiState>) -> Json<Vec<(f64, f64)>> {
+//     let start = Instant::now();
+//     
+//     let builder = BUILDER.lock().await;
+//     let volume_manager = builder.get_volume_manager();
+//     let session_profile = volume_manager.session_profile.read();
+//     let cumulative_delta = session_profile.get_cumulative_delta();
+//     
+//     let duration_ms = start.elapsed().as_millis() as f64;
+//     state.metrics.record_api_request("/api/volume/cumulative-delta", "GET", duration_ms, 200);
+//     
+//     Json(cumulative_delta)
+// }
 

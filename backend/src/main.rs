@@ -454,63 +454,6 @@ async fn main() -> Result<()> {
 
     // Start WebSocket server for frontend
     let _ = tokio::spawn(run_ws_server(app_state.clone()));
-    
-    // Start stochastic broadcasts
-    {
-        use websocket::binance::BUILDER;
-        use math::stochastic_broadcaster::start_stochastic_broadcasts;
-        
-        let stochastic_tx = tx.clone();
-        let _ = tokio::spawn(async move {
-            // Wait for system to stabilize
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            
-            // Get the stochastic engine from the builder
-            let stochastic_engine = {
-                let builder = BUILDER.lock().await;
-                builder.get_stochastic_engine()
-            };
-            
-            tracing::info!("Starting stochastic model broadcasts...");
-            start_stochastic_broadcasts(
-                stochastic_engine,
-                stochastic_tx
-            ).await;
-        });
-    }
-    
-    // Start TPO and Volume Profile broadcasts using ProfileBroadcaster
-    {
-        use websocket::binance::BUILDER;
-        use math::profile_broadcaster::ProfileBroadcaster;
-        
-        let profile_tx = tx.clone();
-        let _ = tokio::spawn(async move {
-            // Wait for system to stabilize
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            
-            // Get the managers from the builder
-            let (tpo_manager, volume_manager) = {
-                let builder = BUILDER.lock().await;
-                let tpo = builder.get_tpo_manager();
-                let vol = builder.get_volume_manager();
-                (tpo, vol)
-            };
-            
-            // Create and start the ProfileBroadcaster
-            let broadcaster = Arc::new(ProfileBroadcaster::new(
-                tpo_manager,
-                volume_manager,
-                profile_tx,
-            ));
-            
-            // Set the broadcaster in the binance module for significant change triggers
-            websocket::binance::set_profile_broadcaster(broadcaster.clone()).await;
-            
-            tracing::info!("Starting TPO and Volume Profile broadcasts...");
-            broadcaster.start_periodic_broadcasts().await;
-        });
-    }
 
     // Monitor memory usage and trigger cleanup if needed
     {

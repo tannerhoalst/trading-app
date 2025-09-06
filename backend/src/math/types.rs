@@ -128,6 +128,4 @@ pub struct TotalData {
     pub liquidations: LiquidationDelta,
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
-    pub tpo: TpoSummary,
-    pub volume_profile: VolumeProfileSummary,
 }

@@ -1,10 +1,11 @@
 use crate::math::spot_pressure::SpotPressureCalculator;
-use crate::math::stochastic::{StochasticEngine, EngineConfig};
-use crate::math::tpo::TpoProfileManager;
-use crate::math::volume_profile::VolumeProfileManager;
+// Temporarily disabled stochastic features
+// use crate::math::stochastic::{StochasticEngine, EngineConfig};
+// use crate::math::tpo::TpoProfileManager;
+// use crate::math::volume_profile::VolumeProfileManager;
 use crate::math::types::{
     BookBalance, Candle, DeviationBand, LiquidationDelta, PerpImbalance, PremiumIndex, TapeSpeed,
-    TotalData, TpoSummary, VolumeProfileSummary,
+    TotalData,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -86,19 +87,9 @@ pub struct EnhancedCandlestickBuilder {
     // Book balance tracking
     current_book_balance: BookBalance,
 
-    // TPO and Volume Profile managers
-    tpo_manager: Arc<TpoProfileManager>,
-    volume_manager: Arc<VolumeProfileManager>,
-    
-    // Stochastic engine
-    stochastic_engine: Arc<StochasticEngine>,
-
     // Configuration
     interval: Duration,
     last_computed_bands: DeviationBand,
-    
-    // Profile change tracking
-    profile_change_pending: bool,
 }
 
 #[derive(Debug)]
@@ -109,18 +100,6 @@ pub enum TradeType {
 
 impl EnhancedCandlestickBuilder {
     pub fn new(interval_secs: u64) -> Self {
-        // Use 10 cent tick size for BTC/USDT
-        let tick_size = 0.1;
-        
-        // Configure stochastic engine for real-time trading
-        let stochastic_config = EngineConfig {
-            paths_per_simulation: 5000,  // Balance between speed and accuracy
-            time_steps: 60,  // 60 steps for hourly projections
-            max_horizon_hours: 24.0,
-            cache_ttl_millis: 500,  // 0.5 second cache for real-time updates
-            use_antithetic: true,
-        };
-        
         Self {
             current_candle: None,
             current_interval_time: None,
@@ -144,9 +123,6 @@ impl EnhancedCandlestickBuilder {
             current_candle_liquidations: 0.0,
             spot_pressure_calc: Arc::new(SpotPressureCalculator::new()),
             current_book_balance: BookBalance::default(),
-            tpo_manager: Arc::new(TpoProfileManager::new(tick_size)),
-            volume_manager: Arc::new(VolumeProfileManager::new(tick_size)),
-            stochastic_engine: Arc::new(StochasticEngine::new(stochastic_config)),
             interval: Duration::from_secs(interval_secs),
             last_computed_bands: DeviationBand {
                 vwap: 0.0,
@@ -156,7 +132,6 @@ impl EnhancedCandlestickBuilder {
                 inner_upper: 0.0,
                 inner_lower: 0.0,
             },
-            profile_change_pending: false,
         }
     }
 
@@ -259,41 +234,12 @@ impl EnhancedCandlestickBuilder {
                 },
                 cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                 cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
-                tpo: self.get_tpo_summary(),
-                volume_profile: self.get_volume_profile_summary(),
             })
         } else {
             None
         }
     }
 
-    /// Get current TPO summary
-    pub fn get_tpo_summary(&self) -> TpoSummary {
-        let daily_profile = self.tpo_manager.daily_profile.read();
-        TpoSummary {
-            poc: daily_profile.poc_price,
-            value_area_high: daily_profile.value_area_high,
-            value_area_low: daily_profile.value_area_low,
-            initial_balance_high: daily_profile.initial_balance_high,
-            initial_balance_low: daily_profile.initial_balance_low,
-            current_period: daily_profile.current_period.letter,
-            total_tpos: daily_profile.total_tpos,
-        }
-    }
-    
-    /// Get current Volume Profile summary
-    pub fn get_volume_profile_summary(&self) -> VolumeProfileSummary {
-        let session_profile = self.volume_manager.session_profile.read();
-        VolumeProfileSummary {
-            poc: session_profile.poc_price,
-            value_area_high: session_profile.value_area_high,
-            value_area_low: session_profile.value_area_low,
-            total_volume: session_profile.total_volume,
-            delta: session_profile.total_buy_volume - session_profile.total_sell_volume,
-            high_volume_nodes: session_profile.high_volume_nodes.clone(),
-            low_volume_nodes: session_profile.low_volume_nodes.clone(),
-        }
-    }
 
     /// Process a trade and update indicators
     pub fn process_trade(
@@ -308,26 +254,6 @@ impl EnhancedCandlestickBuilder {
         if price <= 0.0 {
             tracing::warn!("Invalid price {} received, skipping trade", price);
             return None;
-        }
-        
-        // Update TPO and Volume Profile with trade data
-        // Use perp price for market profile as it's the primary trading instrument
-        let mut profile_changed = false;
-        if let TradeType::Perp = trade_type {
-            let volume = price * quantity;
-            // Check if TPO POC changed significantly
-            if self.tpo_manager.process_trade(price, volume, trade_time_ms) {
-                profile_changed = true;
-            }
-            // Check if Volume Profile POC changed significantly
-            if self.volume_manager.process_trade(price, volume, is_buy, trade_time_ms) {
-                profile_changed = true;
-            }
-            
-            // Store flag for later broadcast trigger
-            if profile_changed {
-                self.profile_change_pending = true;
-            }
         }
 
         let timestamp = trade_time_ms / 1000;
@@ -368,7 +294,7 @@ impl EnhancedCandlestickBuilder {
                             self.current_trade_count += 1;
                         }
                         TradeType::Spot => {
-                            // For spot trades, only update spot price (don't count in tape speed)
+                            // For spot trades, only update spot price
                             self.latest_spot_price = price;
                             candle.spot_close = price;
                             
@@ -379,7 +305,8 @@ impl EnhancedCandlestickBuilder {
                             };
                             self.current_spot_volume_delta += delta;
                             self.cumulative_spot_volume_delta += delta;
-                            // Don't count spot trades in tape speed (only perp trades)
+                            // Count spot trades for tape speed as well
+                            self.current_trade_count += 1;
                         }
                     }
                 }
@@ -422,9 +349,6 @@ impl EnhancedCandlestickBuilder {
                 // Compute deviation bands using VWAP candles (weekly reset)
                 self.last_computed_bands =
                     super::deviation::calculate_deviation_band(&self.vwap_candles, 2.5);
-                
-                // Update stochastic engine with new parameters
-                self.update_stochastic_parameters();
 
                 // Store the close price before moving finalized
                 let finalized_close = finalized.close;
@@ -466,8 +390,6 @@ impl EnhancedCandlestickBuilder {
                     },
                     cumulative_perp_volume_delta: self.cumulative_perp_volume_delta,
                     cumulative_spot_volume_delta: self.cumulative_spot_volume_delta,
-                    tpo: self.get_tpo_summary(),
-                    volume_profile: self.get_volume_profile_summary(),
                 };
 
                 // Start new candle
@@ -497,11 +419,8 @@ impl EnhancedCandlestickBuilder {
         self.current_trade_count = 0;
         self.current_candle_liquidations = 0.0;
 
-        // Count the current trade only if it's a Perp trade
-        // (This allows spot trades to initialize candles but only perp trades count for tape speed)
-        if let TradeType::Perp = trade_type {
-            self.current_trade_count += 1;
-        }
+        // Count the current trade for tape speed regardless of type
+        self.current_trade_count += 1;
 
         // Calculate deltas for the new trade
         let perp_delta = if let TradeType::Perp = trade_type {
@@ -544,74 +463,17 @@ impl EnhancedCandlestickBuilder {
             }
             TradeType::Spot => {
                 self.latest_spot_price = price;
-                // For spot-initiated candles, use spot price as initial values if we don't have a perp price yet
-                // This avoids huge candles when starting with default values
-                let initial_price = if self.latest_perp_price > 0.0 && (self.latest_perp_price - price).abs() < price * 0.1 {
-                    // Use perp price if it's valid and within 10% of spot
-                    self.latest_perp_price
-                } else {
-                    // Use spot price as fallback to avoid distortion
-                    price
-                };
-                
+                // For spot-initiated candles, use last perp price for OHLC
+                // The OHLC will be updated when the first perp trade arrives
                 self.current_candle = Some(Candle {
-                    open: initial_price,
-                    high: initial_price,
-                    low: initial_price,
-                    close: initial_price,  // Will be overwritten by first perp trade
+                    open: self.latest_perp_price,   // Use last perp price
+                    high: self.latest_perp_price,
+                    low: self.latest_perp_price,
+                    close: self.latest_perp_price,  // Will be overwritten by first perp trade
                     spot_close: self.latest_spot_price,
                     volume: 0.0,  // No perp volume yet
                 });
             }
-        }
-    }
-    
-    /// Get the TPO profile manager
-    pub fn get_tpo_manager(&self) -> Arc<TpoProfileManager> {
-        self.tpo_manager.clone()
-    }
-    
-    /// Get the Volume profile manager  
-    pub fn get_volume_manager(&self) -> Arc<VolumeProfileManager> {
-        self.volume_manager.clone()
-    }
-    
-    /// Check if profile change is pending and reset flag
-    pub fn check_profile_change(&mut self) -> bool {
-        let changed = self.profile_change_pending;
-        self.profile_change_pending = false;
-        changed
-    }
-    
-    /// Get the Stochastic engine
-    pub fn get_stochastic_engine(&self) -> Arc<StochasticEngine> {
-        self.stochastic_engine.clone()
-    }
-    
-    /// Update stochastic engine parameters after each candle completion
-    fn update_stochastic_parameters(&self) {
-        if let Some(candle) = &self.current_candle {
-            let tpo_summary = self.get_tpo_summary();
-            let volume_summary = self.get_volume_profile_summary();
-            
-            self.stochastic_engine.update_parameters(
-                candle.close,
-                &self.last_computed_bands,
-                &TapeSpeed {
-                    number_of_trades: self.current_trade_count,
-                    relative_tape_speed: 0.0, // Will be calculated by buffer
-                },
-                &PerpImbalance {
-                    perp_imbalance: self.cumulative_perp_volume_delta - self.cumulative_spot_volume_delta,
-                    relative_perp_imbalance: 0.0,
-                    open_interest: self.latest_open_interest,
-                    relative_open_interest: 0.0,
-                    perp_volume_delta: self.current_perp_volume_delta,
-                    spot_volume_delta: self.current_spot_volume_delta,
-                },
-                &tpo_summary,
-                &volume_summary,
-            );
         }
     }
 }
