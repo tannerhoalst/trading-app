@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>WebSocket Test</title>
+    <style>
+        body {
+            font-family: monospace;
+            padding: 20px;
+            background: #1e1e1e;
+            color: #e0e0e0;
+        }
+        #status {
+            padding: 10px;
+            margin-bottom: 20px;
+            border-radius: 4px;
+        }
+        .connected {
+            background: #2d5016;
+            color: #90ee90;
+        }
+        .disconnected {
+            background: #5d1616;
+            color: #ff6b6b;
+        }
+        #messages {
+            max-height: 600px;
+            overflow-y: auto;
+            border: 1px solid #444;
+            padding: 10px;
+            border-radius: 4px;
+        }
+        .message {
+            margin-bottom: 10px;
+            padding: 5px;
+            border-left: 3px solid #4a9eff;
+            background: #2a2a2a;
+        }
+        .indicator {
+            display: inline-block;
+            margin: 0 10px;
+            padding: 5px 10px;
+            border-radius: 4px;
+            background: #333;
+        }
+        .has-value {
+            background: #2d5016;
+            color: #90ee90;
+        }
+        h3 { color: #4a9eff; }
+    </style>
+</head>
+<body>
+    <h1>WebSocket Connection Test</h1>
+    <div id="status" class="disconnected">Disconnected</div>
+    
+    <h3>Indicators Status:</h3>
+    <div>
+        <span class="indicator" id="candles">Candles: --</span>
+        <span class="indicator" id="tape-speed">Tape Speed: --</span>
+        <span class="indicator" id="perp-imbalance">Perp Imbalance: --</span>
+        <span class="indicator" id="premium">Premium: --</span>
+        <span class="indicator" id="open-interest">Open Interest: --</span>
+    </div>
+    
+    <h3>Latest Data:</h3>
+    <div id="messages"></div>
+
+    <script>
+        const ws = new WebSocket('ws://192.168.68.111:3001/ws');
+        const statusEl = document.getElementById('status');
+        const messagesEl = document.getElementById('messages');
+        let messageCount = 0;
+
+        ws.onopen = () => {
+            statusEl.textContent = 'Connected to Raspberry Pi';
+            statusEl.className = 'connected';
+            console.log('WebSocket connected');
+        };
+
+        ws.onmessage = (event) => {
+            try {
+                const data = JSON.parse(event.data);
+                messageCount++;
+                
+                // Update indicators
+                if (data.candles && data.candles.length > 0) {
+                    const lastCandle = data.candles[data.candles.length - 1];
+                    document.getElementById('candles').textContent = 
+                        `Candles: ${data.candles.length} (Last: $${lastCandle.close.toFixed(2)})`;
+                    document.getElementById('candles').className = 'indicator has-value';
+                }
+                
+                if (data.tape_speed) {
+                    document.getElementById('tape-speed').textContent = 
+                        `Tape Speed: ${data.tape_speed.speed.toFixed(2)} (${data.tape_speed.strength})`;
+                    document.getElementById('tape-speed').className = 'indicator has-value';
+                }
+                
+                if (data.perp_imbalance) {
+                    document.getElementById('perp-imbalance').textContent = 
+                        `Perp Imbalance: ${data.perp_imbalance.net_delta.toFixed(2)} (${data.perp_imbalance.ratio.toFixed(2)})`;
+                    document.getElementById('perp-imbalance').className = 'indicator has-value';
+                }
+                
+                if (data.premium !== undefined && data.premium !== null) {
+                    document.getElementById('premium').textContent = 
+                        `Premium: ${data.premium.toFixed(4)}%`;
+                    document.getElementById('premium').className = 'indicator has-value';
+                }
+                
+                if (data.open_interest !== undefined && data.open_interest !== null) {
+                    document.getElementById('open-interest').textContent = 
+                        `Open Interest: ${(data.open_interest / 1000000).toFixed(2)}M`;
+                    document.getElementById('open-interest').className = 'indicator has-value';
+                }
+                
+                // Add to message log (limit to last 10)
+                const messageDiv = document.createElement('div');
+                messageDiv.className = 'message';
+                messageDiv.innerHTML = `
+                    <strong>Message #${messageCount}</strong> at ${new Date().toLocaleTimeString()}<br>
+                    <pre>${JSON.stringify(data, null, 2).substring(0, 500)}...</pre>
+                `;
+                
+                messagesEl.insertBefore(messageDiv, messagesEl.firstChild);
+                
+                // Keep only last 10 messages
+                while (messagesEl.children.length > 10) {
+                    messagesEl.removeChild(messagesEl.lastChild);
+                }
+                
+                console.log('Received data:', data);
+            } catch (error) {
+                console.error('Error parsing message:', error);
+            }
+        };
+
+        ws.onerror = (error) => {
+            statusEl.textContent = 'Connection Error';
+            statusEl.className = 'disconnected';
+            console.error('WebSocket error:', error);
+        };
+
+        ws.onclose = () => {
+            statusEl.textContent = 'Disconnected';
+            statusEl.className = 'disconnected';
+            console.log('WebSocket closed');
+        };
+    </script>
+</body>
+</html>

@@ -315,7 +315,7 @@ mod tests {
         for i in 0..100 {
             params.price_returns.push_back(i as f64);
             if params.price_returns.len() > ESTIMATION_WINDOW_SIZE {
-                params.price_returns.pop_front();
+                let _ = params.price_returns.pop_front();
             }
         }
         
