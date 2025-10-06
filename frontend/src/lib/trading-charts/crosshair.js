@@ -44,7 +44,7 @@ export class Crosshair {
 	 */
 	render(ctx, canvasWidth, canvasHeight) {
 		if (!this.visible) return;
-		
+
 		const dpr = window.devicePixelRatio || 1;
 
 		ctx.save();
@@ -61,19 +61,19 @@ export class Crosshair {
 		// Draw vertical line
 		ctx.moveTo(crispX, 0);
 		ctx.lineTo(crispX, canvasHeight);
-		
+
 		// Draw horizontal line
 		ctx.moveTo(0, crispY);
 		ctx.lineTo(canvasWidth, crispY);
-		
+
 		ctx.stroke();
-		
+
 		// Draw position label
 		// this._drawPositionLabel(ctx, crispX, crispY, canvasWidth, canvasHeight);
-		
+
 		ctx.restore();
 	}
-	
+
 	/**
 	 * Draw a small label with position information
 	 * @private
@@ -82,25 +82,25 @@ export class Crosshair {
 		const padding = 5;
 		const labelHeight = 20;
 		const labelWidth = 80;
-		
+
 		// Format coordinates for display
 		const xDisplay = Math.round(x);
 		const yDisplay = Math.round(y);
 		const text = `${xDisplay},${yDisplay}`;
-		
+
 		// Calculate position to ensure label stays within canvas
 		let labelX = x + padding;
 		let labelY = y + padding;
-		
+
 		// Adjust if too close to edge
 		if (labelX + labelWidth > canvasWidth) {
 			labelX = x - labelWidth - padding;
 		}
-		
+
 		if (labelY + labelHeight > canvasHeight) {
 			labelY = y - labelHeight - padding;
 		}
-		
+
 		// Draw background with border
 		ctx.fillStyle = '#1e222d';
 		ctx.fillRect(labelX, labelY, labelWidth, labelHeight);

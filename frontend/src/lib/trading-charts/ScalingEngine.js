@@ -70,7 +70,7 @@ export class ScalingEngine {
 		// invert so maxP→0px, minP→height
 		return this.height * (1 - relPrice);
 	}
-	
+
 	/**
 	 * Convert Y-coordinate back to price value
 	 * @param {number} y - Y coordinate in CSS pixels
@@ -81,14 +81,14 @@ export class ScalingEngine {
 		let maxP = this.maxPrice;
 		const span = maxP - minP;
 		if (span <= 0) return (minP + maxP) / 2;
-		
+
 		// apply vertical padding
 		const pad = span * this.priceMargin;
 		minP -= pad;
 		maxP += pad;
-		
+
 		// Convert y back to price (inverse of priceToY)
-		const relY = 1 - (y / this.height);
+		const relY = 1 - y / this.height;
 		return minP + relY * (maxP - minP);
 	}
 
@@ -121,7 +121,7 @@ export class ScalingEngine {
 		this.width = totalWidth - this.rightMargin;
 		this.height = height;
 	}
-	
+
 	/**
 	 * Get minimum value (with padding applied)
 	 */
@@ -130,7 +130,7 @@ export class ScalingEngine {
 		const pad = span * this.priceMargin;
 		return this.minPrice - pad;
 	}
-	
+
 	/**
 	 * Get maximum value (with padding applied)
 	 */

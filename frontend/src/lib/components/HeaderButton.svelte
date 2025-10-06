@@ -17,9 +17,9 @@
 			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
 		</svg>
 	</button>
-	
+
 	{#if showMenu}
-		<div class="dropdown-menu" style="{alignMenu === 'left' ? 'left: 0' : 'right: 0'}">
+		<div class="dropdown-menu" style={alignMenu === 'left' ? 'left: 0' : 'right: 0'}>
 			<slot name="menu" />
 		</div>
 	{/if}
@@ -29,7 +29,7 @@
 	.relative {
 		position: relative;
 	}
-	
+
 	.header-button {
 		display: flex;
 		align-items: center;
@@ -45,17 +45,17 @@
 		height: 20px;
 		white-space: nowrap;
 	}
-	
+
 	.header-button:hover {
 		background-color: rgb(55, 65, 81);
 	}
-	
+
 	.dropdown-arrow {
 		width: 12px;
 		height: 12px;
 		color: rgb(156, 163, 175);
 	}
-	
+
 	.dropdown-menu {
 		position: absolute;
 		top: calc(100% + 8px);

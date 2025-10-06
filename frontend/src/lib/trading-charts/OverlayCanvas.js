@@ -22,7 +22,7 @@ export class OverlayCanvas {
 		// Initialize crosshair state
 		this.enabled = true; // Track whether crosshair should be shown
 		this.crosshair.setVisible(this.enabled);
-		
+
 		// Initial mouse position (center)
 		const rect = canvas.getBoundingClientRect();
 		this.crosshair.updatePosition(rect.width / 2, rect.height / 2);
@@ -38,7 +38,7 @@ export class OverlayCanvas {
 		// Set up direct canvas event listeners
 		this._setupEventListeners();
 	}
-	
+
 	_setupEventListeners() {
 		// Store bound methods for proper cleanup
 		this._boundMouseMove = this._handleMouseMove.bind(this);
@@ -46,23 +46,22 @@ export class OverlayCanvas {
 		this._boundMouseUp = this._handleMouseUp.bind(this);
 		this._boundMouseLeave = this._handleMouseLeave.bind(this);
 		this._boundGlobalMouseUp = this._handleMouseUp.bind(this);
-		
+
 		// Direct DOM event listeners for better control
 		this.canvas.addEventListener('mousemove', this._boundMouseMove);
 		this.canvas.addEventListener('mousedown', this._boundMouseDown);
 		this.canvas.addEventListener('mouseup', this._boundMouseUp);
 		this.canvas.addEventListener('mouseleave', this._boundMouseLeave);
-		
+
 		// Global mouseup to handle release outside canvas
 		window.addEventListener('mouseup', this._boundGlobalMouseUp);
 	}
-	
+
 	_handleMouseMove(e) {
 		const rect = this.canvas.getBoundingClientRect();
 		const mouseX = e.clientX - rect.left;
 		const mouseY = e.clientY - rect.top;
-		
-		
+
 		if (this.isDragging) {
 			// Drag/pan logic - reversed horizontal direction for more intuitive dragging
 			const deltaX = e.clientX - this.dragStartX;
@@ -74,14 +73,14 @@ export class OverlayCanvas {
 			// Normal crosshair update
 			this.crosshair.updatePosition(mouseX, mouseY);
 		}
-		
+
 		// Update crosshair position and render if enabled
 		if (this.enabled) {
 			this.crosshair.setVisible(true);
 			this.renderCrosshair();
 		}
 	}
-	
+
 	_handleMouseDown(e) {
 		this.isDragging = true;
 		this.dragStartX = e.clientX;
@@ -89,14 +88,14 @@ export class OverlayCanvas {
 		this.initialPanTimeOffset = this.chartCanvasInstance.panTimeOffset;
 		this.initialPanPriceOffset = this.chartCanvasInstance.panPriceOffset;
 	}
-	
+
 	_handleMouseUp() {
 		if (this.isDragging) {
 			this.isDragging = false;
 			this.renderCrosshair();
 		}
 	}
-	
+
 	_handleMouseLeave() {
 		// Only hide the crosshair if not dragging and crosshair is enabled
 		if (!this.isDragging && this.enabled) {
@@ -123,7 +122,7 @@ export class OverlayCanvas {
 		this.ctx.imageSmoothingEnabled = false;
 		this.renderCrosshair();
 	}
-	
+
 	/**
 	 * Enable or disable the crosshair
 	 */
@@ -145,7 +144,7 @@ export class OverlayCanvas {
 		// Forward to our internal handler
 		this._handleMouseMove(e);
 	}
-	
+
 	// Cleanup method to remove all listeners
 	cleanup() {
 		// Remove canvas listeners
@@ -155,12 +154,12 @@ export class OverlayCanvas {
 			this.canvas.removeEventListener('mouseup', this._boundMouseUp);
 			this.canvas.removeEventListener('mouseleave', this._boundMouseLeave);
 		}
-		
+
 		// Remove global listener
 		if (this._boundGlobalMouseUp) {
 			window.removeEventListener('mouseup', this._boundGlobalMouseUp);
 		}
-		
+
 		// Clear references
 		this.canvas = null;
 		this.ctx = null;

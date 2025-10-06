@@ -29,7 +29,7 @@
 	let showPairMenu = false;
 	let showTimeframeMenu = false;
 	let showSettingsMenu = false;
-	
+
 	const availablePairs = [
 		'BTC',
 		'ETH',
@@ -163,38 +163,37 @@
 		selectedPair = pair;
 		showPairMenu = false;
 	}
-	
+
 	function handleCrosshairToggle() {
 		crosshairEnabled = !crosshairEnabled;
 		onCrosshairToggle(crosshairEnabled);
 	}
-	
+
 	function handleDeviationBandsToggle() {
 		deviationBandsEnabled = !deviationBandsEnabled;
 		onDeviationBandsToggle(deviationBandsEnabled);
 	}
-	
+
 	function handleTPOToggle() {
 		tpoEnabled = !tpoEnabled;
 		onTPOToggle(tpoEnabled);
 	}
-	
+
 	function handleVolumeProfileToggle() {
 		volumeProfileEnabled = !volumeProfileEnabled;
 		onVolumeProfileToggle(volumeProfileEnabled);
 	}
-	
+
 	function handleMonteCarloToggle() {
 		monteCarloEnabled = !monteCarloEnabled;
 		onMonteCarloToggle(monteCarloEnabled);
 	}
-	
+
 	function handleProbabilityConeToggle() {
 		probabilityConeEnabled = !probabilityConeEnabled;
 		onProbabilityConeToggle(probabilityConeEnabled);
 	}
-	
-	
+
 	function handleStochasticDashboardToggle() {
 		stochasticDashboardEnabled = !stochasticDashboardEnabled;
 		onStochasticDashboardToggle(stochasticDashboardEnabled);
@@ -206,13 +205,13 @@
 	<!-- Pair selector -->
 	<HeaderButton bind:showMenu={showPairMenu} alignMenu="left">
 		<div slot="content" class="button-content">
-			<img src={pairLogos[selectedPair]} alt="{selectedPair}" class="coin-logo" />
+			<img src={pairLogos[selectedPair]} alt={selectedPair} class="coin-logo" />
 			<span>{selectedPair}USDT</span>
 		</div>
 		<div slot="menu" class="menu-content">
-			{#each availablePairs as pair}
+			{#each availablePairs as pair (pair)}
 				<button class="menu-item" on:click={() => handlePairChange(pair)}>
-					<img src={pairLogos[pair]} alt="{pair}" class="coin-logo" />
+					<img src={pairLogos[pair]} alt={pair} class="coin-logo" />
 					<span>{pair}USDT</span>
 				</button>
 			{/each}
@@ -224,27 +223,25 @@
 		<div slot="content" class="button-content">
 			<svg class="lab-icon" viewBox="0 0 24 24" width="16" height="16">
 				<!-- Lab beaker/flask icon with finance twist -->
-				<path d="M 9 2 L 9 8 L 5 18 C 4.5 19.5 5.5 21 7 21 L 17 21 C 18.5 21 19.5 19.5 19 18 L 15 8 L 15 2" 
-					stroke="currentColor" 
-					stroke-width="1.5" 
-					fill="none" 
-					stroke-linecap="round" 
-					stroke-linejoin="round"/>
+				<path
+					d="M 9 2 L 9 8 L 5 18 C 4.5 19.5 5.5 21 7 21 L 17 21 C 18.5 21 19.5 19.5 19 18 L 15 8 L 15 2"
+					stroke="currentColor"
+					stroke-width="1.5"
+					fill="none"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+				/>
 				<!-- Top opening -->
-				<path d="M 7 2 L 17 2" 
-					stroke="currentColor" 
-					stroke-width="1.5" 
-					stroke-linecap="round"/>
+				<path d="M 7 2 L 17 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
 				<!-- Liquid/chart lines inside -->
-				<path d="M 7 15 L 17 15" 
-					stroke="currentColor" 
-					stroke-width="1" 
-					opacity="0.5"/>
-				<path d="M 8 12 L 10 14 L 12 11 L 14 13 L 16 12" 
-					stroke="currentColor" 
-					stroke-width="1" 
-					fill="none" 
-					opacity="0.7"/>
+				<path d="M 7 15 L 17 15" stroke="currentColor" stroke-width="1" opacity="0.5" />
+				<path
+					d="M 8 12 L 10 14 L 12 11 L 14 13 L 16 12"
+					stroke="currentColor"
+					stroke-width="1"
+					fill="none"
+					opacity="0.7"
+				/>
 			</svg>
 		</div>
 		<div slot="menu" class="menu-content settings-menu">
@@ -288,7 +285,7 @@
 			<span>{selectedTimeframe}</span>
 		</div>
 		<div slot="menu" class="menu-content">
-			{#each timeframes as tf}
+			{#each timeframes as tf (tf)}
 				<button class="menu-item" on:click={() => handleTimeframeChange(tf)}>
 					{tf}
 				</button>
@@ -298,14 +295,10 @@
 
 	<!-- Time-of-day canvas bar -->
 	<canvas bind:this={timeBarCanvas} class="time-bar-canvas"></canvas>
-	
+
 	<!-- Connection status button -->
 	<div class="connection-button">
-		<ConnectionStatus 
-			status={connectionStatus} 
-			{reconnectAttempts}
-			{maxReconnectAttempts}
-		/>
+		<ConnectionStatus status={connectionStatus} {reconnectAttempts} {maxReconnectAttempts} />
 	</div>
 </div>
 
@@ -340,36 +333,35 @@
 		width: 960px;
 		height: 12px;
 	}
-	
+
 	.button-content {
 		display: flex;
 		align-items: center;
 		gap: 0.25rem;
 	}
-	
+
 	.coin-logo {
 		width: 14px;
 		height: 14px;
 	}
-	
+
 	.timeframe-icon {
 		font-size: 14px;
 		color: rgb(209, 213, 219);
 	}
-	
+
 	.lab-icon {
 		color: rgb(209, 213, 219);
 		width: 16px;
 		height: 16px;
 	}
-	
-	
+
 	.menu-content {
 		max-height: 300px;
 		overflow-y: auto;
 		padding: 4px;
 	}
-	
+
 	.menu-item {
 		display: flex;
 		align-items: center;
@@ -386,26 +378,26 @@
 		transition: background-color 0.15s;
 		white-space: nowrap;
 	}
-	
+
 	.menu-item:hover {
 		background-color: rgba(255, 255, 255, 0.1);
 	}
-	
+
 	.settings-menu {
 		min-width: 180px;
 	}
-	
+
 	.checkbox {
 		margin-right: 4px;
 		font-family: monospace;
 	}
-	
+
 	.menu-separator {
 		height: 1px;
 		background: rgba(255, 255, 255, 0.1);
 		margin: 4px 0;
 	}
-	
+
 	.menu-label {
 		color: #666;
 		font-size: 10px;
@@ -414,7 +406,7 @@
 		font-weight: 600;
 		letter-spacing: 0.5px;
 	}
-	
+
 	.connection-button {
 		margin-left: auto;
 		margin-right: 10px;

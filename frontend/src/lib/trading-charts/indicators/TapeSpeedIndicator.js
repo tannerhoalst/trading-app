@@ -6,193 +6,198 @@
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
 
 export class TapeSpeedIndicator extends IndicatorRenderer {
-  constructor(options = {}) {
-    super({
-      type: 'line',
-      field: 'tapeSpeed',
-      color: options.color || '#ffffff',
-      lineWidth: options.lineWidth || 1,
-      showYAxis: true,
-      yAxisWidth: options.rightMargin || 80,
-      autoScale: true,
-      ...options
-    });
-    
-    this.name = 'Tape Speed';
-  }
-  
-  /**
-   * Override render to add midline
-   */
-  render(ctx, x, y, width, height) {
-    // Call parent render first
-    super.render(ctx, x, y, width, height);
-    
-    // Draw midline (50% line for relative tape speed)
-    const chartWidth = this.showYAxis ? width - this.yAxisWidth : width;
-    const midY = y + height / 2;
-    
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 2]);
-    ctx.beginPath();
-    ctx.moveTo(x, midY);
-    ctx.lineTo(x + chartWidth, midY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-  }
-  
-  /**
-   * Calculate relative value from raw tape speed
-   */
-  calculateRelativeValue(rawValue, min, max) {
-    if (rawValue === null || rawValue === undefined || isNaN(rawValue)) return null;
-    if (min === null || min === undefined || isNaN(min)) return 50;
-    if (max === null || max === undefined || isNaN(max)) return 50;
-    if (max <= min) return 50;
-    return Math.max(0, Math.min(100, ((rawValue - min) / (max - min)) * 100));
-  }
-  
-  /**
-   * Override getVisibleBars to process tape speed values
-   */
-  getVisibleBars() {
-    if (!this.timeScale || !this.dataSeries) return [];
-    
-    // Get visible data from TimeScale
-    const visibleData = this.timeScale.getVisibleData();
-    if (!visibleData || !visibleData.data || visibleData.data.length === 0) {
-      return [];
-    }
-    
-    const { data, fromIndex } = visibleData;
-    const startIndex = fromIndex || 0; // Use fromIndex, fallback to 0
-    const result = [];
-    
-    // First pass: get min/max for relative calculation from visible data only
-    let min = Infinity;
-    let max = -Infinity;
-    
-    for (const bar of data) {
-      const value = bar[this.field];
-      if (value !== null && value !== undefined) {
-        if (value < min) min = value;
-        if (value > max) max = value;
-      }
-    }
-    
-    // Handle case where no valid data found
-    if (min === Infinity || max === -Infinity) {
-      min = 0;
-      max = 100;
-    }
-    
-    // Second pass: create visible bars with relative values
-    for (let i = 0; i < data.length; i++) {
-      const bar = data[i];
-      const rawValue = bar[this.field];
-      
-      const actualIndex = startIndex + i;
-      const xPos = this.timeScale.indexToX(actualIndex);
-      
-      if (xPos !== null && xPos !== undefined) {
-        // Calculate relative value (0-100 scale)
-        const relativeValue = this.calculateRelativeValue(rawValue, min, max);
-        
-        // Only add to result if we have a valid value or position
-        if (relativeValue !== null) {
-          result.push({
-            index: actualIndex,
-            time: bar.time,
-            value: relativeValue,
-            rawValue: rawValue,
-            x: xPos
-          });
-        }
-      }
-    }
-    
-    return result;
-  }
-  
-  /**
-   * Override renderYAxis to show actual values
-   */
-  renderYAxis(ctx, x, y, width, height) {
-    // Background
-    ctx.fillStyle = '#0E1013';
-    ctx.fillRect(x, y, width, height);
-    
-    // Get visible bars for raw value range
-    const visibleBars = this.getVisibleBars();
-    if (visibleBars.length === 0) return;
-    
-    // Find raw min/max from visible bars
-    let rawMin = Infinity;
-    let rawMax = -Infinity;
-    for (const bar of visibleBars) {
-      if (bar.rawValue !== null && bar.rawValue !== undefined && !isNaN(bar.rawValue)) {
-        if (bar.rawValue < rawMin) rawMin = bar.rawValue;
-        if (bar.rawValue > rawMax) rawMax = bar.rawValue;
-      }
-    }
-    
-    // If no valid data, use defaults
-    if (rawMin === Infinity || rawMax === -Infinity || isNaN(rawMin) || isNaN(rawMax)) {
-      rawMin = 0;
-      rawMax = 100;
-    }
-    
-    // Labels
-    ctx.fillStyle = '#666';
-    ctx.font = '10px monospace';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    
-    const steps = 5;
-    const fontSize = 10;
-    const halfTextHeight = fontSize / 2;
-    
-    for (let i = 0; i <= steps; i++) {
-      const rawValue = rawMin + (rawMax - rawMin) * (i / steps);
-      let yPos = y + height * (1 - i / steps);
-      
-      // Clamp Y position to keep text within bounds
-      yPos = Math.max(y + halfTextHeight, Math.min(y + height - halfTextHeight, yPos));
-      
-      // Format the value - avoid showing NaN
-      const displayValue = isNaN(rawValue) ? '0' : Math.round(rawValue).toString();
-      ctx.fillText(displayValue, x + width - 5, yPos);
-    }
-    
-    // Current value box with triangle pointer
-    const lastBar = visibleBars[visibleBars.length - 1];
-    if (lastBar) {
-      const currentY = y + this.valueToY(lastBar.value, height);
-      const boxHeight = 20;
-      const boxY = currentY - boxHeight / 2;
-      const triangleSize = 6;
-      
-      // Draw the box - white background
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
-      
-      // Draw triangle pointer on the left side
-      ctx.beginPath();
-      ctx.moveTo(x + triangleSize, boxY);
-      ctx.lineTo(x, currentY);
-      ctx.lineTo(x + triangleSize, boxY + boxHeight);
-      ctx.closePath();
-      ctx.fill();
-      
-      // Draw value text inside the box
-      ctx.fillStyle = '#000';
-      ctx.font = 'bold 11px monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(Math.round(lastBar.rawValue).toString(), x + width / 2 + triangleSize / 2, currentY);
-    }
-  }
+	constructor(options = {}) {
+		super({
+			type: 'line',
+			field: 'tapeSpeed',
+			color: options.color || '#ffffff',
+			lineWidth: options.lineWidth || 1,
+			showYAxis: true,
+			yAxisWidth: options.rightMargin || 80,
+			autoScale: true,
+			backgroundColor: options.backgroundColor || '#000',
+			...options
+		});
+
+		this.name = 'Tape Speed';
+	}
+
+	/**
+	 * Override render to add midline
+	 */
+	render(ctx, x, y, width, height) {
+		// Call parent render first
+		super.render(ctx, x, y, width, height);
+
+		// Draw midline (50% line for relative tape speed)
+		const chartWidth = this.showYAxis ? width - this.yAxisWidth : width;
+		const midY = y + height / 2;
+
+		ctx.save();
+		ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+		ctx.lineWidth = 1;
+		ctx.setLineDash([2, 2]);
+		ctx.beginPath();
+		ctx.moveTo(x, midY);
+		ctx.lineTo(x + chartWidth, midY);
+		ctx.stroke();
+		ctx.setLineDash([]);
+		ctx.restore();
+	}
+
+	/**
+	 * Calculate relative value from raw tape speed
+	 */
+	calculateRelativeValue(rawValue, min, max) {
+		if (rawValue === null || rawValue === undefined || isNaN(rawValue)) return null;
+		if (min === null || min === undefined || isNaN(min)) return 50;
+		if (max === null || max === undefined || isNaN(max)) return 50;
+		if (max <= min) return 50;
+		return Math.max(0, Math.min(100, ((rawValue - min) / (max - min)) * 100));
+	}
+
+	/**
+	 * Override getVisibleBars to process tape speed values
+	 */
+	getVisibleBars() {
+		if (!this.timeScale || !this.dataSeries) return [];
+
+		// Get visible data from TimeScale
+		const visibleData = this.timeScale.getVisibleData();
+		if (!visibleData || !visibleData.data || visibleData.data.length === 0) {
+			return [];
+		}
+
+		const { data, fromIndex } = visibleData;
+		const startIndex = fromIndex || 0; // Use fromIndex, fallback to 0
+		const result = [];
+
+		// First pass: get min/max for relative calculation from visible data only
+		let min = Infinity;
+		let max = -Infinity;
+
+		for (const bar of data) {
+			const value = bar[this.field];
+			if (value !== null && value !== undefined) {
+				if (value < min) min = value;
+				if (value > max) max = value;
+			}
+		}
+
+		// Handle case where no valid data found
+		if (min === Infinity || max === -Infinity) {
+			min = 0;
+			max = 100;
+		}
+
+		// Second pass: create visible bars with relative values
+		for (let i = 0; i < data.length; i++) {
+			const bar = data[i];
+			const rawValue = bar[this.field];
+
+			const actualIndex = startIndex + i;
+			const xPos = this.timeScale.indexToX(actualIndex);
+
+			if (xPos !== null && xPos !== undefined) {
+				// Calculate relative value (0-100 scale)
+				const relativeValue = this.calculateRelativeValue(rawValue, min, max);
+
+				// Only add to result if we have a valid value or position
+				if (relativeValue !== null) {
+					result.push({
+						index: actualIndex,
+						time: bar.time,
+						value: relativeValue,
+						rawValue: rawValue,
+						x: xPos
+					});
+				}
+			}
+		}
+
+		return result;
+	}
+
+	/**
+	 * Override renderYAxis to show actual values
+	 */
+	renderYAxis(ctx, x, y, width, height) {
+		// Background
+		ctx.fillStyle = '#0E1013';
+		ctx.fillRect(x, y, width, height);
+
+		// Get visible bars for raw value range
+		const visibleBars = this.getVisibleBars();
+		if (visibleBars.length === 0) return;
+
+		// Find raw min/max from visible bars
+		let rawMin = Infinity;
+		let rawMax = -Infinity;
+		for (const bar of visibleBars) {
+			if (bar.rawValue !== null && bar.rawValue !== undefined && !isNaN(bar.rawValue)) {
+				if (bar.rawValue < rawMin) rawMin = bar.rawValue;
+				if (bar.rawValue > rawMax) rawMax = bar.rawValue;
+			}
+		}
+
+		// If no valid data, use defaults
+		if (rawMin === Infinity || rawMax === -Infinity || isNaN(rawMin) || isNaN(rawMax)) {
+			rawMin = 0;
+			rawMax = 100;
+		}
+
+		// Labels
+		ctx.fillStyle = '#666';
+		ctx.font = '10px monospace';
+		ctx.textAlign = 'right';
+		ctx.textBaseline = 'middle';
+
+		const steps = 5;
+		const fontSize = 10;
+		const halfTextHeight = fontSize / 2;
+
+		for (let i = 0; i <= steps; i++) {
+			const rawValue = rawMin + (rawMax - rawMin) * (i / steps);
+			let yPos = y + height * (1 - i / steps);
+
+			// Clamp Y position to keep text within bounds
+			yPos = Math.max(y + halfTextHeight, Math.min(y + height - halfTextHeight, yPos));
+
+			// Format the value - avoid showing NaN
+			const displayValue = isNaN(rawValue) ? '0' : Math.round(rawValue).toString();
+			ctx.fillText(displayValue, x + width - 5, yPos);
+		}
+
+		// Current value box with triangle pointer
+		const lastBar = visibleBars[visibleBars.length - 1];
+		if (lastBar) {
+			const currentY = y + this.valueToY(lastBar.value, height);
+			const boxHeight = 20;
+			const boxY = currentY - boxHeight / 2;
+			const triangleSize = 6;
+
+			// Draw the box - white background
+			ctx.fillStyle = '#ffffff';
+			ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
+
+			// Draw triangle pointer on the left side
+			ctx.beginPath();
+			ctx.moveTo(x + triangleSize, boxY);
+			ctx.lineTo(x, currentY);
+			ctx.lineTo(x + triangleSize, boxY + boxHeight);
+			ctx.closePath();
+			ctx.fill();
+
+			// Draw value text inside the box
+			ctx.fillStyle = '#000';
+			ctx.font = 'bold 11px monospace';
+			ctx.textAlign = 'center';
+			ctx.textBaseline = 'middle';
+			ctx.fillText(
+				Math.round(lastBar.rawValue).toString(),
+				x + width / 2 + triangleSize / 2,
+				currentY
+			);
+		}
+	}
 }

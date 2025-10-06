@@ -34,12 +34,12 @@
 	onDestroy(() => {
 		if (socket) {
 			socket.close();
-			console.log('WebSocket manually closed on destroy');		
+			console.log('WebSocket manually closed on destroy');
 		}
 	});
 </script>
 
-<main class="w-screen h-screen flex items-center justify-center">
+<main class="flex h-screen w-screen items-center justify-center">
 	<h1 class="text-xl font-bold">Open console to debug websocket</h1>
 </main>
 

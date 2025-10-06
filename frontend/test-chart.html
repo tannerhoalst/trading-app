@@ -1,125 +1,137 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chart Test</title>
-    <style>
-        body {
-            margin: 0;
-            padding: 20px;
-            background: #000;
-            color: #fff;
-            font-family: monospace;
-        }
-        #status {
-            margin-bottom: 20px;
-            padding: 10px;
-            background: #111;
-            border: 1px solid #333;
-        }
-        #messages {
-            height: 300px;
-            overflow-y: auto;
-            background: #111;
-            border: 1px solid #333;
-            padding: 10px;
-            font-size: 12px;
-        }
-        .message {
-            margin-bottom: 5px;
-            padding: 5px;
-            background: #1a1a1a;
-        }
-        .candle { color: #26a69a; }
-        .tape_speed { color: #fff; }
-        .oi { color: #ffa500; }
-        .premium { color: #ff69b4; }
-        .imbalance { color: #00bfff; }
-        .error { color: #ff0000; }
-    </style>
-</head>
-<body>
-    <div id="status">Connecting...</div>
-    <div id="messages"></div>
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>Chart Test</title>
+		<style>
+			body {
+				margin: 0;
+				padding: 20px;
+				background: #000;
+				color: #fff;
+				font-family: monospace;
+			}
+			#status {
+				margin-bottom: 20px;
+				padding: 10px;
+				background: #111;
+				border: 1px solid #333;
+			}
+			#messages {
+				height: 300px;
+				overflow-y: auto;
+				background: #111;
+				border: 1px solid #333;
+				padding: 10px;
+				font-size: 12px;
+			}
+			.message {
+				margin-bottom: 5px;
+				padding: 5px;
+				background: #1a1a1a;
+			}
+			.candle {
+				color: #26a69a;
+			}
+			.tape_speed {
+				color: #fff;
+			}
+			.oi {
+				color: #ffa500;
+			}
+			.premium {
+				color: #ff69b4;
+			}
+			.imbalance {
+				color: #00bfff;
+			}
+			.error {
+				color: #ff0000;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="status">Connecting...</div>
+		<div id="messages"></div>
 
-    <script>
-        const ws = new WebSocket('ws://localhost:3001/ws');
-        const status = document.getElementById('status');
-        const messages = document.getElementById('messages');
-        let messageCount = 0;
-        const messageCounts = {};
+		<script>
+			const ws = new WebSocket('ws://localhost:3001/ws');
+			const status = document.getElementById('status');
+			const messages = document.getElementById('messages');
+			let messageCount = 0;
+			const messageCounts = {};
 
-        ws.onopen = () => {
-            status.textContent = 'Connected to WebSocket';
-            status.style.color = '#0f0';
-        };
+			ws.onopen = () => {
+				status.textContent = 'Connected to WebSocket';
+				status.style.color = '#0f0';
+			};
 
-        ws.onmessage = (event) => {
-            try {
-                const data = JSON.parse(event.data);
-                messageCount++;
-                
-                // Count message types
-                const type = data.type || 'unknown';
-                messageCounts[type] = (messageCounts[type] || 0) + 1;
-                
-                // Update status
-                status.innerHTML = `Connected | Messages: ${messageCount} | Types: ${JSON.stringify(messageCounts)}`;
-                
-                // Add message to log (limit to last 100)
-                const messageDiv = document.createElement('div');
-                messageDiv.className = `message ${type}`;
-                
-                let content = `[${type}] `;
-                switch(type) {
-                    case 'candle':
-                        content += `Time: ${data.time}, Close: ${data.close}, Volume: ${data.volume}, TapeSpeed: ${data.tape_speed}`;
-                        break;
-                    case 'tape_speed':
-                        content += `Time: ${data.time}, Value: ${data.value}`;
-                        break;
-                    case 'oi':
-                        content += `Time: ${data.time}, Value: ${data.value}`;
-                        break;
-                    case 'premium':
-                        content += `Time: ${data.time}, Value: ${data.value}`;
-                        break;
-                    case 'imbalance':
-                        content += `Time: ${data.time}, Value: ${data.value}`;
-                        break;
-                    case 'historical':
-                        content += `Received ${data.data?.length || 0} historical candles`;
-                        break;
-                    default:
-                        content += JSON.stringify(data).substring(0, 200);
-                }
-                
-                messageDiv.textContent = content;
-                messages.insertBefore(messageDiv, messages.firstChild);
-                
-                // Keep only last 100 messages
-                while (messages.children.length > 100) {
-                    messages.removeChild(messages.lastChild);
-                }
-            } catch (error) {
-                console.error('Error parsing message:', error);
-                const errorDiv = document.createElement('div');
-                errorDiv.className = 'message error';
-                errorDiv.textContent = `Error: ${error.message}`;
-                messages.insertBefore(errorDiv, messages.firstChild);
-            }
-        };
+			ws.onmessage = (event) => {
+				try {
+					const data = JSON.parse(event.data);
+					messageCount++;
 
-        ws.onerror = (error) => {
-            status.textContent = `Error: ${error}`;
-            status.style.color = '#f00';
-        };
+					// Count message types
+					const type = data.type || 'unknown';
+					messageCounts[type] = (messageCounts[type] || 0) + 1;
 
-        ws.onclose = () => {
-            status.textContent = 'Disconnected';
-            status.style.color = '#fa0';
-        };
-    </script>
-</body>
+					// Update status
+					status.innerHTML = `Connected | Messages: ${messageCount} | Types: ${JSON.stringify(messageCounts)}`;
+
+					// Add message to log (limit to last 100)
+					const messageDiv = document.createElement('div');
+					messageDiv.className = `message ${type}`;
+
+					let content = `[${type}] `;
+					switch (type) {
+						case 'candle':
+							content += `Time: ${data.time}, Close: ${data.close}, Volume: ${data.volume}, TapeSpeed: ${data.tape_speed}`;
+							break;
+						case 'tape_speed':
+							content += `Time: ${data.time}, Value: ${data.value}`;
+							break;
+						case 'oi':
+							content += `Time: ${data.time}, Value: ${data.value}`;
+							break;
+						case 'premium':
+							content += `Time: ${data.time}, Value: ${data.value}`;
+							break;
+						case 'imbalance':
+							content += `Time: ${data.time}, Value: ${data.value}`;
+							break;
+						case 'historical':
+							content += `Received ${data.data?.length || 0} historical candles`;
+							break;
+						default:
+							content += JSON.stringify(data).substring(0, 200);
+					}
+
+					messageDiv.textContent = content;
+					messages.insertBefore(messageDiv, messages.firstChild);
+
+					// Keep only last 100 messages
+					while (messages.children.length > 100) {
+						messages.removeChild(messages.lastChild);
+					}
+				} catch (error) {
+					console.error('Error parsing message:', error);
+					const errorDiv = document.createElement('div');
+					errorDiv.className = 'message error';
+					errorDiv.textContent = `Error: ${error.message}`;
+					messages.insertBefore(errorDiv, messages.firstChild);
+				}
+			};
+
+			ws.onerror = (error) => {
+				status.textContent = `Error: ${error}`;
+				status.style.color = '#f00';
+			};
+
+			ws.onclose = () => {
+				status.textContent = 'Disconnected';
+				status.style.color = '#fa0';
+			};
+		</script>
+	</body>
 </html>

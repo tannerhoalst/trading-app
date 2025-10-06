@@ -10,23 +10,23 @@ export class DeviationBands {
 		this.lineColor = options.lineColor || '#FF0000';
 		this.lineWidth = options.lineWidth || 1;
 	}
-	
+
 	/**
 	 * Renders a line on the canvas
 	 */
 	renderLine(ctx, points) {
 		if (points.length < 2) return;
-		
+
 		ctx.save();
 		ctx.strokeStyle = this.lineColor;
 		ctx.lineWidth = this.lineWidth;
 		ctx.beginPath();
-		
+
 		ctx.moveTo(points[0].x, points[0].y);
 		for (let i = 1; i < points.length; i++) {
 			ctx.lineTo(points[i].x, points[i].y);
 		}
-		
+
 		ctx.stroke();
 		ctx.restore();
 	}
@@ -46,27 +46,28 @@ export class DeviationBands {
 		// Extract lines from backend-supplied bands, filtering out invalid values
 		// Skip points where values are 0, undefined, or NaN to avoid vertical lines
 		const vwapPoints = bands
-			.filter(b => b.vwap && b.vwap > 0 && !isNaN(b.vwap))
+			.filter((b) => b.vwap && b.vwap > 0 && !isNaN(b.vwap))
 			.map((b) => ({ time: b.time, value: b.vwap }));
 		const outerUpperPoints = bands
-			.filter(b => b.outer_upper && b.outer_upper > 0 && !isNaN(b.outer_upper))
+			.filter((b) => b.outer_upper && b.outer_upper > 0 && !isNaN(b.outer_upper))
 			.map((b) => ({ time: b.time, value: b.outer_upper }));
 		const outerLowerPoints = bands
-			.filter(b => b.outer_lower && b.outer_lower > 0 && !isNaN(b.outer_lower))
+			.filter((b) => b.outer_lower && b.outer_lower > 0 && !isNaN(b.outer_lower))
 			.map((b) => ({ time: b.time, value: b.outer_lower }));
 		const innerUpperPoints = bands
-			.filter(b => b.inner_upper && b.inner_upper > 0 && !isNaN(b.inner_upper))
+			.filter((b) => b.inner_upper && b.inner_upper > 0 && !isNaN(b.inner_upper))
 			.map((b) => ({ time: b.time, value: b.inner_upper }));
 		const innerLowerPoints = bands
-			.filter(b => b.inner_lower && b.inner_lower > 0 && !isNaN(b.inner_lower))
+			.filter((b) => b.inner_lower && b.inner_lower > 0 && !isNaN(b.inner_lower))
 			.map((b) => ({ time: b.time, value: b.inner_lower }));
 
 		// Convert points to canvas coordinates and render
-		const convertPoints = (points) => points.map(p => ({
-			x: xMapper(p.time),
-			y: yMapper(p.value)
-		}));
-		
+		const convertPoints = (points) =>
+			points.map((p) => ({
+				x: xMapper(p.time),
+				y: yMapper(p.value)
+			}));
+
 		// Only render if we have valid points
 		if (vwapPoints.length > 0) this.renderLine(ctx, convertPoints(vwapPoints));
 		if (outerUpperPoints.length > 0) this.renderLine(ctx, convertPoints(outerUpperPoints));

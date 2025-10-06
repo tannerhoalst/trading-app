@@ -13,7 +13,7 @@ export class YAxis {
 		this.currentPriceTextColor = options.currentPriceTextColor || '#ffffff';
 		this.tickCount = options.tickCount || 8;
 		this.padding = options.padding || 5;
-		
+
 		// State - initialize with reasonable defaults for Bitcoin
 		this.minValue = options.initialMin || 100000;
 		this.maxValue = options.initialMax || 120000;
@@ -21,7 +21,7 @@ export class YAxis {
 		this.height = 0;
 		this.dpr = window.devicePixelRatio || 1;
 	}
-	
+
 	/**
 	 * Update the value range for the axis
 	 */
@@ -32,37 +32,37 @@ export class YAxis {
 		this.minValue = min;
 		this.maxValue = max;
 	}
-	
+
 	/**
 	 * Set the current value (for the highlighted box)
 	 */
 	setCurrentValue(value) {
 		this.currentValue = value;
 	}
-	
+
 	/**
 	 * Update dimensions
 	 */
 	updateDimensions(height) {
 		this.height = height;
 	}
-	
+
 	/**
 	 * Generate "nice" round numbers for the axis
 	 */
 	generateNiceNumbers(min, max, targetCount = this.tickCount) {
 		const range = max - min;
 		if (range <= 0) return [min];
-		
+
 		// Calculate raw step size
 		const rawStep = range / (targetCount - 1);
-		
+
 		// Find the order of magnitude
 		const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
-		
+
 		// Calculate normalized step (between 1 and 10)
 		const normalizedStep = rawStep / magnitude;
-		
+
 		// Round to nice values (1, 2, 2.5, 5, 10)
 		let niceStep;
 		if (normalizedStep <= 1) niceStep = 1;
@@ -70,13 +70,13 @@ export class YAxis {
 		else if (normalizedStep <= 2.5) niceStep = 2.5;
 		else if (normalizedStep <= 5) niceStep = 5;
 		else niceStep = 10;
-		
+
 		niceStep *= magnitude;
-		
+
 		// Calculate nice min and max
 		const niceMin = Math.floor(min / niceStep) * niceStep;
 		const niceMax = Math.ceil(max / niceStep) * niceStep;
-		
+
 		// Generate tick values
 		const ticks = [];
 		for (let value = niceMin; value <= niceMax; value += niceStep) {
@@ -84,7 +84,7 @@ export class YAxis {
 				ticks.push(value);
 			}
 		}
-		
+
 		// Ensure we have at least min and max
 		if (ticks.length === 0 || ticks[0] > min) {
 			ticks.unshift(min);
@@ -92,23 +92,23 @@ export class YAxis {
 		if (ticks[ticks.length - 1] < max) {
 			ticks.push(max);
 		}
-		
+
 		return ticks;
 	}
-	
+
 	/**
 	 * Format a value for display
 	 */
 	formatValue(value, formatOptions = {}) {
 		if (value == null || isNaN(value)) return '';
-		
+
 		const { forceDecimals, isPercentage, isInteger, isPrice } = formatOptions;
-		
+
 		// Handle specific formatting types
 		if (isInteger) {
 			return Math.round(value).toLocaleString();
 		}
-		
+
 		if (isPrice) {
 			// Always 2 decimals for prices
 			const formatted = value.toFixed(2);
@@ -119,11 +119,11 @@ export class YAxis {
 			}
 			return formatted;
 		}
-		
+
 		if (isPercentage) {
 			return value.toFixed(2) + '%';
 		}
-		
+
 		// Default formatting logic
 		let decimals = forceDecimals;
 		if (decimals == null) {
@@ -142,20 +142,20 @@ export class YAxis {
 				decimals = 6;
 			}
 		}
-		
+
 		// Format with appropriate decimals
 		const formatted = value.toFixed(decimals);
-		
+
 		// Add thousand separators for large numbers
 		if (Math.abs(value) >= 1000) {
 			const parts = formatted.split('.');
 			parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 			return parts.join('.');
 		}
-		
+
 		return formatted;
 	}
-	
+
 	/**
 	 * Convert value to Y pixel position (relative to the axis origin)
 	 */
@@ -165,19 +165,19 @@ export class YAxis {
 		}
 		const range = this.maxValue - this.minValue;
 		if (range === 0) return y + this.height / 2;
-		
+
 		// Apply same padding as ScalingEngine (10% by default)
 		const padding = range * 0.1;
 		const paddedMin = this.minValue - padding;
 		const paddedMax = this.maxValue + padding;
 		const paddedRange = paddedMax - paddedMin;
-		
+
 		const ratio = (value - paddedMin) / paddedRange;
 		// Invert: higher values at top (lower y)
 		// Return absolute position including the y offset
 		return y + (1 - ratio) * this.height;
 	}
-	
+
 	/**
 	 * Render the y-axis
 	 * @param {CanvasRenderingContext2D} ctx - Canvas context
@@ -188,51 +188,46 @@ export class YAxis {
 	 * @param {Object} options - Rendering options
 	 */
 	render(ctx, x, y, width, height, options = {}) {
-		const {
-			showGrid = true,
-			showCurrentValue = true,
-			gridWidth = 0,
-			formatOptions = {}
-		} = options;
-		
+		const { showGrid = true, showCurrentValue = true, gridWidth = 0, formatOptions = {} } = options;
+
 		// Update dimensions
 		this.width = width;
 		this.height = height;
-		
+
 		// Save context state
 		ctx.save();
-		
+
 		// Set clipping region to prevent overflow
 		ctx.beginPath();
 		ctx.rect(x, y, width, height);
 		ctx.clip();
-		
+
 		// Clear axis area
 		ctx.fillStyle = this.backgroundColor;
 		ctx.fillRect(x, y, width, height);
-		
+
 		// Set text properties
 		ctx.font = `${this.fontSize}px ${this.fontFamily}`;
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		
+
 		// Generate nice tick values (only if we have valid range)
 		if (this.minValue == null || this.maxValue == null) {
 			ctx.restore();
 			return;
 		}
 		const ticks = this.generateNiceNumbers(this.minValue, this.maxValue);
-		
+
 		// Draw ticks and grid lines
-		ticks.forEach(value => {
+		ticks.forEach((value) => {
 			const tickY = y + this.valueToY(value);
-			
+
 			// Skip if too close to current value box
 			if (showCurrentValue && this.currentValue != null) {
 				const currentY = y + this.valueToY(this.currentValue);
 				if (Math.abs(tickY - currentY) < 15) return;
 			}
-			
+
 			// Draw grid line if requested
 			if (showGrid && gridWidth > 0) {
 				ctx.strokeStyle = this.gridLineColor;
@@ -244,7 +239,7 @@ export class YAxis {
 				ctx.stroke();
 				ctx.setLineDash([]);
 			}
-			
+
 			// Draw tick mark
 			ctx.strokeStyle = this.textColor;
 			ctx.lineWidth = 1;
@@ -252,26 +247,26 @@ export class YAxis {
 			ctx.moveTo(x, tickY);
 			ctx.lineTo(x + 3, tickY);
 			ctx.stroke();
-			
+
 			// Draw label on far right
 			ctx.fillStyle = this.textColor;
 			const label = this.formatValue(value, formatOptions);
 			ctx.fillText(label, x + this.width - 5, tickY);
 		});
-		
+
 		// Draw current value box if requested
 		if (showCurrentValue && this.currentValue != null) {
 			const currentY = this.valueToY(this.currentValue, y);
-			
+
 			// Draw box background with triangle pointer
 			const boxHeight = 20;
 			const boxY = currentY - boxHeight / 2;
 			const triangleSize = 6;
-			
+
 			// Draw the box
 			ctx.fillStyle = this.currentPriceBoxColor;
 			ctx.fillRect(x + triangleSize, boxY, this.width - triangleSize, boxHeight);
-			
+
 			// Draw triangle pointer on the left side of the box
 			ctx.beginPath();
 			ctx.moveTo(x + triangleSize, boxY);
@@ -279,7 +274,7 @@ export class YAxis {
 			ctx.lineTo(x + triangleSize, boxY + boxHeight);
 			ctx.closePath();
 			ctx.fill();
-			
+
 			// Draw value text inside the box
 			ctx.fillStyle = this.currentPriceTextColor;
 			ctx.font = `bold ${this.fontSize}px ${this.fontFamily}`;
@@ -287,11 +282,11 @@ export class YAxis {
 			ctx.textBaseline = 'middle';
 			const label = this.formatValue(this.currentValue, formatOptions);
 			ctx.fillText(label, x + this.width / 2 + triangleSize / 2, currentY);
-			
+
 			// Reset text alignment for other labels
 			ctx.textAlign = 'right';
 			ctx.textBaseline = 'middle';
-			
+
 			// Draw connecting line to chart
 			if (gridWidth > 0) {
 				ctx.strokeStyle = this.currentPriceBoxColor;
@@ -304,7 +299,7 @@ export class YAxis {
 				ctx.setLineDash([]);
 			}
 		}
-		
+
 		// Draw vertical separator line
 		ctx.strokeStyle = '#333';
 		ctx.lineWidth = 1;
@@ -312,11 +307,11 @@ export class YAxis {
 		ctx.moveTo(x, y);
 		ctx.lineTo(x, y + height);
 		ctx.stroke();
-		
+
 		// Restore context state
 		ctx.restore();
 	}
-	
+
 	/**
 	 * Render a simplified axis for indicators
 	 */
@@ -327,7 +322,7 @@ export class YAxis {
 			gridWidth: 0,
 			isIndicator: true
 		});
-		
+
 		if (currentValue != null) {
 			this.currentValue = currentValue;
 		}

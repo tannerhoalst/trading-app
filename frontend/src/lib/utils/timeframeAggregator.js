@@ -4,14 +4,14 @@
  */
 
 export const TIMEFRAMES = {
-	'15s': 15,    // 15 seconds (sub-minute, will need special handling)
-	'1m': 60,     // 1 minute (base timeframe)
-	'5m': 300,    // 5 minutes
-	'15m': 900,   // 15 minutes
-	'30m': 1800,  // 30 minutes
-	'1h': 3600,   // 1 hour
-	'4h': 14400,  // 4 hours
-	'1d': 86400   // 1 day
+	'15s': 15, // 15 seconds (sub-minute, will need special handling)
+	'1m': 60, // 1 minute (base timeframe)
+	'5m': 300, // 5 minutes
+	'15m': 900, // 15 minutes
+	'30m': 1800, // 30 minutes
+	'1h': 3600, // 1 hour
+	'4h': 14400, // 4 hours
+	'1d': 86400 // 1 day
 };
 
 /**
@@ -50,12 +50,11 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		return minuteCandles;
 	}
 
-	const intervalMs = TIMEFRAMES[targetTimeframe] * 1000;
 	const aggregatedMap = new Map();
 
 	for (const candle of minuteCandles) {
 		const intervalStart = getIntervalStart(candle.time, targetTimeframe);
-		
+
 		if (!aggregatedMap.has(intervalStart)) {
 			// Initialize new aggregated candle
 			aggregatedMap.set(intervalStart, {
@@ -65,22 +64,22 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				low: candle.low,
 				close: candle.close,
 				volume: candle.volume || 0,
-				
+
 				// Indicators - will be aggregated
-				tapeSpeed: candle.tapeSpeed || 0,  // Sum of trades
-				openInterest: candle.openInterest || 0,  // Take last value
-				perpImbalance: candle.perpImbalance || 0,  // Sum for period
-				relativePerpImbalance: 0,  // Will recalculate
-				premium: candle.premium || null,  // Average
-				premiumCount: candle.premium ? 1 : 0,  // Count for averaging
-				
+				tapeSpeed: candle.tapeSpeed || 0, // Sum of trades
+				openInterest: candle.openInterest || 0, // Take last value
+				perpImbalance: candle.perpImbalance || 0, // Sum for period
+				relativePerpImbalance: 0, // Will recalculate
+				premium: candle.premium || null, // Average
+				premiumCount: candle.premium ? 1 : 0, // Count for averaging
+
 				// Deviation bands - take last values
 				vwap: candle.vwap,
 				upperBand: candle.upperBand,
 				lowerBand: candle.lowerBand,
 				innerUpperBand: candle.innerUpperBand,
 				innerLowerBand: candle.innerLowerBand,
-				
+
 				// Track constituent candles for proper aggregation
 				candleCount: 1,
 				perpImbalanceValues: [candle.perpImbalance || 0],
@@ -89,32 +88,32 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		} else {
 			// Update existing aggregated candle
 			const agg = aggregatedMap.get(intervalStart);
-			
+
 			// OHLC aggregation
 			agg.high = Math.max(agg.high, candle.high);
 			agg.low = Math.min(agg.low, candle.low);
-			agg.close = candle.close;  // Last close
-			agg.volume += (candle.volume || 0);
-			
+			agg.close = candle.close; // Last close
+			agg.volume += candle.volume || 0;
+
 			// Tape speed - sum all trades in the period
-			agg.tapeSpeed += (candle.tapeSpeed || 0);
-			
+			agg.tapeSpeed += candle.tapeSpeed || 0;
+
 			// Open Interest - take the last value in the period
 			if (candle.openInterest !== undefined && candle.openInterest !== null) {
 				agg.openInterest = candle.openInterest;
 			}
-			
+
 			// Perp Imbalance - sum for the period
 			if (candle.perpImbalance !== undefined && candle.perpImbalance !== null) {
 				agg.perpImbalance += candle.perpImbalance;
 				agg.perpImbalanceValues.push(candle.perpImbalance);
 			}
-			
+
 			// Relative Perp Imbalance - average for the period (already normalized -1 to 1)
 			if (candle.relativePerpImbalance !== undefined && candle.relativePerpImbalance !== null) {
 				agg.relativePerpImbalanceValues.push(candle.relativePerpImbalance);
 			}
-			
+
 			// Premium - average over the period
 			if (candle.premium !== undefined && candle.premium !== null) {
 				if (agg.premium === null) {
@@ -122,29 +121,29 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 					agg.premiumCount = 1;
 				} else {
 					// Running average
-					agg.premium = ((agg.premium * agg.premiumCount) + candle.premium) / (agg.premiumCount + 1);
+					agg.premium = (agg.premium * agg.premiumCount + candle.premium) / (agg.premiumCount + 1);
 					agg.premiumCount++;
 				}
 			}
-			
+
 			// Deviation bands - take last values
 			if (candle.vwap !== undefined) agg.vwap = candle.vwap;
 			if (candle.upperBand !== undefined) agg.upperBand = candle.upperBand;
 			if (candle.lowerBand !== undefined) agg.lowerBand = candle.lowerBand;
 			if (candle.innerUpperBand !== undefined) agg.innerUpperBand = candle.innerUpperBand;
 			if (candle.innerLowerBand !== undefined) agg.innerLowerBand = candle.innerLowerBand;
-			
+
 			agg.candleCount++;
 		}
 	}
 
 	// Convert map to array and sort by time
 	const aggregated = Array.from(aggregatedMap.values())
-		.map(agg => {
+		.map((agg) => {
 			// Clean up temporary fields and finalize calculations
 			delete agg.premiumCount;
 			delete agg.candleCount;
-			
+
 			// Calculate relative perp imbalance as average of normalized values
 			// This maintains the -1 to 1 scale properly
 			if (agg.relativePerpImbalanceValues && agg.relativePerpImbalanceValues.length > 0) {
@@ -156,7 +155,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			}
 			delete agg.perpImbalanceValues;
 			delete agg.relativePerpImbalanceValues;
-			
+
 			return agg;
 		})
 		.sort((a, b) => a.time - b.time);
