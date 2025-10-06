@@ -111,12 +111,28 @@ echo 'tmpfs /var/tmp tmpfs defaults,noatime,nosuid,size=100m 0 0' | sudo tee -a 
 echo 'Storage=volatile' | sudo tee -a /etc/systemd/journald.conf
 echo 'RuntimeMaxUse=50M' | sudo tee -a /etc/systemd/journald.conf
 
-# Set CPU to performance mode
+# Set CPU to performance mode for the current session
 echo 'performance' | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor
 
-# Make it permanent
-sudo apt install -y cpufrequtils
-echo 'GOVERNOR="performance"' | sudo tee /etc/default/cpufrequtils
+# Install cpupower (replacement for cpufrequtils on modern Raspberry Pi OS releases)
+sudo apt install -y linux-cpupower
+
+# Enforce performance governor and make it persistent
+sudo cpupower frequency-set -g performance
+sudo tee /etc/systemd/system/cpupower-performance.service <<'EOF'
+[Unit]
+Description=Force CPU performance governor
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cpupower frequency-set -g performance
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now cpupower-performance.service
 ```
 
 ### 6. Install Rust and Clone Repository
