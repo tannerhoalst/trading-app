@@ -2,7 +2,7 @@
 
 ### Check Status
 ```bash
-ssh pi@192.168.68.111
+ssh pi@crypto-pi.local
 ~/check_collector.sh
 ```
 
@@ -60,19 +60,25 @@ sudo apt install -y git htop iotop ncdu tmux screen
 
 ```bash
 # Find your SSD (should be /dev/sda)
-sudo fdisk -l
+lsblk -o NAME,FSTYPE,SIZE,MOUNTPOINT /dev/sda
+sudo fdisk -l /dev/sda
 
-# Create partition (if not already done)
+# Remove old partitions if fdisk reports "All space for primary partitions is in use"
 sudo fdisk /dev/sda
-# Type: n (new partition)
-# Type: p (primary)
+# Type: p (print current partitions)
+# Type: d (delete) → enter the partition number shown
+# Repeat `d` until no partitions remain
+# Optional but recommended: type g to create a new GPT table (or o for MBR)
+# When the table is empty, create the partition that fills the drive:
+# Type: n (new)
 # Partition number: 1
 # First sector: (press Enter for default)
-# Last sector: (press Enter for default)
+# Last sector: (press Enter for default to use all space)
 # Type: w (write and exit)
+sudo partprobe /dev/sda  # reload partition table without rebooting
 
 # Format the SSD
-sudo mkfs.ext4 /dev/sda1
+sudo mkfs.ext4 -F /dev/sda1
 
 # Create mount point
 sudo mkdir -p /mnt/ssd
@@ -437,4 +443,3 @@ With your hardware setup:
 | Per Year | ~60GB | ~36GB | ~96GB |
 
 Your 512GB SSD can store approximately 5 years of trading data!
-
