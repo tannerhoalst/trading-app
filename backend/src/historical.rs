@@ -48,14 +48,13 @@ impl HistoricalDataFetcher {
         end_time: u64,
     ) -> Result<Vec<StoredTrade>> {
         let timer = PerfTimer::new("fetch_historical_trades");
-        
+
         // Use circuit breaker for API call
-        let trades = self.circuit_breaker
-            .call(|| async {
-                self.fetch_trades_batch(symbol, start_time, end_time).await
-            })
+        let trades = self
+            .circuit_breaker
+            .call(|| async { self.fetch_trades_batch(symbol, start_time, end_time).await })
             .await?;
-        
+
         timer.record_histogram("historical_fetch_duration");
         Ok(trades)
     }
@@ -71,41 +70,43 @@ impl HistoricalDataFetcher {
             "{}/fapi/v1/aggTrades?symbol={}&startTime={}&endTime={}&limit=1000",
             self.api_base_url, symbol, start_time, end_time
         );
-        
+
         let start = std::time::Instant::now();
         let client = reqwest::Client::new();
-        
+
         let response = client
             .get(&url)
             .timeout(Duration::from_secs(10))
             .send()
             .await
             .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-        
+
         let status = response.status().as_u16();
         let duration_ms = start.elapsed().as_millis() as f64;
-        
+
         // Record metrics
-        self.metrics.record_api_request("/fapi/v1/aggTrades", "GET", duration_ms, status);
-        
+        self.metrics
+            .record_api_request("/fapi/v1/aggTrades", "GET", duration_ms, status);
+
         if !response.status().is_success() {
             // Check for rate limiting
             if status == 429 {
                 return Err(TradingError::RateLimitExceeded(
-                    "Binance API rate limit exceeded (1200/60s)".to_string()
+                    "Binance API rate limit exceeded (1200/60s)".to_string(),
                 ));
             }
-            
-            return Err(TradingError::ApiError(
-                format!("Failed to fetch historical data from Binance: {}", response.status())
-            ));
+
+            return Err(TradingError::ApiError(format!(
+                "Failed to fetch historical data from Binance: {}",
+                response.status()
+            )));
         }
-        
+
         let binance_trades: Vec<BinanceHistoricalTrade> = response
             .json()
             .await
             .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-        
+
         // Convert to StoredTrade format
         let trades: Vec<StoredTrade> = binance_trades
             .into_iter()
@@ -117,11 +118,11 @@ impl HistoricalDataFetcher {
                     (price * 100.0) as u64,
                     (quantity * 100000000.0) as u64,
                     t.is_buyer_maker,
-                    t.timestamp
+                    t.timestamp,
                 )
             })
             .collect();
-        
+
         tracing::info!(
             "Fetched {} historical trades from {} to {}",
             trades.len(),
@@ -132,7 +133,7 @@ impl HistoricalDataFetcher {
                 .map(|dt| dt.to_rfc3339())
                 .unwrap_or_else(|| "invalid".to_string())
         );
-        
+
         Ok(trades)
     }
 
@@ -145,41 +146,45 @@ impl HistoricalDataFetcher {
     ) -> Result<Vec<StoredTrade>> {
         // Detect significant gaps
         let gap_duration_ms = gap_end - gap_start;
-        
+
         if gap_duration_ms < 5000 {
             // Gap too small to worry about
             return Ok(Vec::new());
         }
-        
+
         if gap_duration_ms > 3600000 {
             // Gap larger than 1 hour - log as data gap
             return Err(TradingError::DataGap(gap_start, gap_end));
         }
-        
+
         tracing::info!(
             "Filling data gap of {} ms from {} to {}",
             gap_duration_ms,
             gap_start,
             gap_end
         );
-        
+
         // Fetch historical data to fill the gap
-        self.fetch_historical_trades(symbol, gap_start, gap_end).await
+        self.fetch_historical_trades(symbol, gap_start, gap_end)
+            .await
     }
 
     /// Backfill historical data for a given number of hours
     pub async fn backfill(&self, symbol: &str, hours: u64) -> Result<Vec<StoredTrade>> {
         let now = Utc::now().timestamp_millis() as u64;
         let start = now - (hours * 3600 * 1000);
-        
+
         let mut all_trades = Vec::new();
         let mut current_start = start;
-        
+
         // Fetch in 1-hour batches to avoid hitting limits
         while current_start < now {
             let current_end = (current_start + 3600000).min(now);
-            
-            match self.fetch_historical_trades(symbol, current_start, current_end).await {
+
+            match self
+                .fetch_historical_trades(symbol, current_start, current_end)
+                .await
+            {
                 Ok(trades) => {
                     all_trades.extend(trades);
                 }
@@ -190,29 +195,29 @@ impl HistoricalDataFetcher {
                         current_end,
                         e
                     );
-                    
+
                     // If we hit rate limit, wait and retry
                     if matches!(e, TradingError::RateLimitExceeded(_)) {
                         tokio::time::sleep(Duration::from_secs(60)).await;
                         continue;
                     }
-                    
+
                     // For other errors, skip this batch
                 }
             }
-            
+
             current_start = current_end;
-            
+
             // Small delay between batches to avoid rate limiting
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        
+
         tracing::info!(
             "Backfilled {} trades for the last {} hours",
             all_trades.len(),
             hours
         );
-        
+
         Ok(all_trades)
     }
 }
@@ -225,11 +230,8 @@ mod tests {
     async fn test_gap_detection() {
         let cb = Arc::new(CircuitBreaker::new("test"));
         let metrics = Arc::new(MetricsCollector::new());
-        let fetcher = HistoricalDataFetcher::new(
-            cb,
-            metrics,
-            "https://fapi.binance.com".to_string(),
-        );
+        let fetcher =
+            HistoricalDataFetcher::new(cb, metrics, "https://fapi.binance.com".to_string());
 
         // Small gap should return empty
         let result = fetcher.fill_gap("BTCUSDT", 1000, 3000).await;

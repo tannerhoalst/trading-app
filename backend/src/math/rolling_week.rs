@@ -436,32 +436,32 @@ impl RollingWeeklyData {
         // Return values in order (BTreeMap maintains sorted order)
         candles.into_values().collect()
     }
-    
+
     /// Get the current number of items in the buffer
     pub fn len(&self) -> usize {
         self.len
     }
-    
+
     /// Check if the buffer is empty
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
-    
+
     /// Clean up old data to free memory
     /// Removes the oldest 10% of data when called
     pub fn cleanup_old_data(&mut self) {
         if self.len == 0 {
             return;
         }
-        
+
         // Remove oldest 10% of data
         let to_remove = std::cmp::max(1, self.len / 10);
-        
+
         for _ in 0..to_remove {
             if self.len == 0 {
                 break;
             }
-            
+
             // Clear the oldest entry
             let idx = self.start_index;
             if self.data[idx].is_some() {
@@ -471,18 +471,18 @@ impl RollingWeeklyData {
                 self.open_interest_tree.update(idx, 0.0);
                 self.premium_tree.update(idx, 0.0);
             }
-            
+
             self.data[idx] = None;
             self.start_index = (self.start_index + 1) % self.data.len();
             self.len -= 1;
         }
-        
+
         // Recalculate all relative values after cleanup
         self.recalc_perp_relative();
         self.recalc_tape_relative();
         self.recalc_open_interest_relative();
         self.recalc_premium_relative();
-        
+
         tracing::info!("Cleaned up {} old entries from buffer", to_remove);
     }
 }

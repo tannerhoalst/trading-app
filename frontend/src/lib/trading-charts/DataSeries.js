@@ -156,62 +156,10 @@ export class DataSeries {
       return null;
     }
     
-    let index = this.timeIndex.get(time);
-    
-    if (index === undefined) {
-      // New bar - preserve all indicator values from the input bar
-      const newBar = {
-        time,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-        volume: bar.volume || 0,
-        // Preserve indicator values if they exist, otherwise null
-        tapeSpeed: bar.tapeSpeed !== undefined ? bar.tapeSpeed : null,
-        openInterest: bar.openInterest !== undefined ? bar.openInterest : null,
-        perpImbalance: bar.perpImbalance !== undefined ? bar.perpImbalance : null,
-        relativePerpImbalance: bar.relativePerpImbalance !== undefined ? bar.relativePerpImbalance : null,
-        premium: bar.premium !== undefined ? bar.premium : null,
-        vwap: bar.vwap !== undefined ? bar.vwap : null,
-        upperBand: bar.upperBand !== undefined ? bar.upperBand : null,
-        lowerBand: bar.lowerBand !== undefined ? bar.lowerBand : null,
-        innerUpperBand: bar.innerUpperBand !== undefined ? bar.innerUpperBand : null,
-        innerLowerBand: bar.innerLowerBand !== undefined ? bar.innerLowerBand : null
-      };
-      
-      // Insert in sorted order to handle out-of-order messages
-      this.data.push(newBar);
-      
-      // Sort by time to maintain chronological order
-      this.data.sort((a, b) => a.time - b.time);
-      
-      // Rebuild index after sorting
-      this.rebuildTimeIndex();
-      
-      // Find the actual index of the newly added bar
-      index = this.timeIndex.get(time);
-      
-      // Track fields that have values
-      Object.keys(newBar).forEach(key => {
-        if (newBar[key] !== null && newBar[key] !== undefined) {
-          this.fields.add(key);
-        }
-      });
-      
-      // Maintain max length
-      if (this.data.length > this.maxLength) {
-        const removed = this.data.shift();
-        this.timeIndex.delete(removed.time);
-        // Update all indices in the map
-        this.rebuildTimeIndex();
-      }
-      
-      this.notifyUpdate('newBar', index);
-      return index;
-    } else {
+    const existingIndex = this.timeIndex.get(time);
+    if (existingIndex !== undefined) {
       // Update existing bar
-      const existingBar = this.data[index];
+      const existingBar = this.data[existingIndex];
       existingBar.open = bar.open;
       existingBar.high = bar.high;
       existingBar.low = bar.low;
@@ -229,10 +177,60 @@ export class DataSeries {
       if (bar.lowerBand !== undefined) existingBar.lowerBand = bar.lowerBand;
       if (bar.innerUpperBand !== undefined) existingBar.innerUpperBand = bar.innerUpperBand;
       if (bar.innerLowerBand !== undefined) existingBar.innerLowerBand = bar.innerLowerBand;
-      
-      this.notifyUpdate('updateBar', index);
-      return index;
+
+      this.notifyUpdate('updateBar', existingIndex);
+      return existingIndex;
     }
+
+    // New bar - preserve all indicator values from the input bar
+    const newBar = {
+      time,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+      volume: bar.volume || 0,
+      // Preserve indicator values if they exist, otherwise null
+      tapeSpeed: bar.tapeSpeed !== undefined ? bar.tapeSpeed : null,
+      openInterest: bar.openInterest !== undefined ? bar.openInterest : null,
+      perpImbalance: bar.perpImbalance !== undefined ? bar.perpImbalance : null,
+      relativePerpImbalance: bar.relativePerpImbalance !== undefined ? bar.relativePerpImbalance : null,
+      premium: bar.premium !== undefined ? bar.premium : null,
+      vwap: bar.vwap !== undefined ? bar.vwap : null,
+      upperBand: bar.upperBand !== undefined ? bar.upperBand : null,
+      lowerBand: bar.lowerBand !== undefined ? bar.lowerBand : null,
+      innerUpperBand: bar.innerUpperBand !== undefined ? bar.innerUpperBand : null,
+      innerLowerBand: bar.innerLowerBand !== undefined ? bar.innerLowerBand : null
+    };
+
+    let insertionIndex;
+    const lastBar = this.data[this.data.length - 1];
+    if (!lastBar || time >= lastBar.time) {
+      this.data.push(newBar);
+      insertionIndex = this.data.length - 1;
+      this.timeIndex.set(time, insertionIndex);
+    } else {
+      insertionIndex = this.findInsertIndex(time);
+      this.data.splice(insertionIndex, 0, newBar);
+      this.rebuildTimeIndex();
+      insertionIndex = this.timeIndex.get(time);
+    }
+
+    // Track fields that have values
+    Object.keys(newBar).forEach(key => {
+      if (newBar[key] !== null && newBar[key] !== undefined) {
+        this.fields.add(key);
+      }
+    });
+
+    if (this.data.length > this.maxLength) {
+      this.data.shift();
+      this.rebuildTimeIndex();
+      insertionIndex = this.timeIndex.get(time);
+    }
+
+    this.notifyUpdate('newBar', insertionIndex ?? -1);
+    return insertionIndex ?? -1;
   }
   
   /**

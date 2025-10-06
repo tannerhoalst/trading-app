@@ -1,5 +1,7 @@
 use crate::math::rolling_week::RollingWeeklyData;
+#[cfg(feature = "quant-lab")]
 use crate::math::tpo::CompactTpoProfile;
+#[cfg(feature = "quant-lab")]
 use crate::math::volume_profile::CompactVolumeProfile;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
@@ -97,42 +99,42 @@ pub enum WebSocketMessage {
         inner_upper: f64,
         inner_lower: f64,
     },
-    
-    /// Sent when TPO profile updates (every 30 minutes or on significant changes)
+
+    #[cfg(feature = "quant-lab")]
     #[serde(rename = "tpo")]
     TpoUpdate {
         time: u64,
-        poc: f64,              // Point of Control
-        value_area_high: f64,  // Value Area High
-        value_area_low: f64,   // Value Area Low
-        ib_high: f64,          // Initial Balance High
-        ib_low: f64,           // Initial Balance Low
-        period: char,          // Current period letter (A-Z)
-        total_tpos: u32,       // Total TPO count
+        poc: f64,             // Point of Control
+        value_area_high: f64, // Value Area High
+        value_area_low: f64,  // Value Area Low
+        ib_high: f64,         // Initial Balance High
+        ib_low: f64,          // Initial Balance Low
+        period: char,         // Current period letter (A-Z)
+        total_tpos: u32,      // Total TPO count
     },
-    
-    /// Sent when Volume Profile updates
+
+    #[cfg(feature = "quant-lab")]
     #[serde(rename = "volume_profile")]
     VolumeProfileUpdate {
         time: u64,
-        poc: f64,                    // Volume Point of Control
+        poc: f64, // Volume Point of Control
         value_area_high: f64,
         value_area_low: f64,
         total_volume: f64,
-        delta: f64,                  // Total buy - sell volume
-        hvn: Vec<f64>,              // High Volume Nodes
-        lvn: Vec<f64>,              // Low Volume Nodes
+        delta: f64,    // Total buy - sell volume
+        hvn: Vec<f64>, // High Volume Nodes
+        lvn: Vec<f64>, // Low Volume Nodes
     },
-    
-    /// Sent periodically with full TPO profile data
+
+    #[cfg(feature = "quant-lab")]
     #[serde(rename = "tpo_full")]
     TpoFullProfile {
         time: u64,
         session_start: u64,
         profile: CompactTpoProfile,
     },
-    
-    /// Sent periodically with full Volume Profile data
+
+    #[cfg(feature = "quant-lab")]
     #[serde(rename = "volume_profile_full")]
     VolumeProfileFull {
         time: u64,
@@ -140,7 +142,7 @@ pub enum WebSocketMessage {
         profile: CompactVolumeProfile,
     },
 
-    /// Stochastic model update with Monte Carlo paths
+    #[cfg(feature = "quant-lab")]
     #[serde(rename = "stochastic")]
     StochasticUpdate {
         model: String,
@@ -171,20 +173,25 @@ pub struct AppState {
 /// - Sends historical data (deduplicated candles) to newly connected clients
 /// - Broadcasts latest data every 20ms to all connected clients
 /// - Handles automatic reconnection and client disconnection
-pub async fn run_ws_server(state: AppState) {
+pub async fn run_ws_server(state: AppState, host: String, port: u16) {
     // No polling timer - we'll broadcast immediately when data arrives
 
-    let app = Router::new()
-        .route("/ws", get(handle_ws))
-        .merge(crate::router::create_api_router())
-        .with_state(state);
+    let app = Router::new().route("/ws", get(handle_ws)).with_state(state);
 
     // Listen on all interfaces for network access
-    let addr = SocketAddr::from(([0, 0, 0, 0], 3001));
-    info!("WebSocket server running at ws://{addr}/ws");
-    info!("REST API available at http://{addr}/api/");
+    let bind: SocketAddr = format!("{}:{}", host, port)
+        .parse()
+        .expect("Invalid WebSocket bind address");
 
-    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .expect("Failed to bind WebSocket server");
+    let actual_addr = listener
+        .local_addr()
+        .expect("Failed to read WebSocket listener address");
+
+    info!("WebSocket server running at ws://{}/ws", actual_addr);
+
     axum::serve(listener, app.into_make_service())
         .await
         .unwrap();

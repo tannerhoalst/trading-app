@@ -89,10 +89,11 @@ pub struct LiquidationDelta {
     pub relative_delta: f64,    // Normalized -1 to 1
 }
 
+#[cfg(feature = "quant-lab")]
 /// TPO Profile summary for WebSocket transmission
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct TpoSummary {
-    pub poc: f64,           // Point of Control price
+    pub poc: f64, // Point of Control price
     pub value_area_high: f64,
     pub value_area_low: f64,
     pub initial_balance_high: f64,
@@ -101,14 +102,15 @@ pub struct TpoSummary {
     pub total_tpos: u32,
 }
 
+#[cfg(feature = "quant-lab")]
 /// Volume Profile summary for WebSocket transmission
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct VolumeProfileSummary {
-    pub poc: f64,           // Volume Point of Control
+    pub poc: f64, // Volume Point of Control
     pub value_area_high: f64,
     pub value_area_low: f64,
     pub total_volume: f64,
-    pub delta: f64,         // Total buy - sell volume
+    pub delta: f64, // Total buy - sell volume
     pub high_volume_nodes: Vec<f64>,
     pub low_volume_nodes: Vec<f64>,
 }

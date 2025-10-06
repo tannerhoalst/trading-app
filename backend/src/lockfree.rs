@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crossbeam_utils::CachePadded;
 
-
 /// Single-producer, single-consumer lock-free ring buffer optimized for trading data
 ///
 /// This implementation uses:
@@ -23,18 +22,18 @@ pub struct SpscRingBuffer<T> {
     /// Capacity must be power of 2 for fast modulo
     capacity: usize,
     mask: usize,
-    
+
     /// Producer-owned fields (cache-line aligned)
     producer: CachePadded<AtomicUsize>,
     producer_cache: CachePadded<UnsafeCell<usize>>,
-    
+
     /// Consumer-owned fields (cache-line aligned)
     consumer: CachePadded<AtomicUsize>,
     consumer_cache: CachePadded<UnsafeCell<usize>>,
-    
+
     /// Shared buffer
     buffer: *mut MaybeUninit<T>,
-    
+
     /// Layout for deallocation
     layout: Layout,
 }
@@ -47,20 +46,19 @@ impl<T> SpscRingBuffer<T> {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         assert!(capacity > 0, "Capacity must be greater than 0");
-        
+
         // Round up to next power of 2
         let capacity = capacity.next_power_of_two();
         let mask = capacity - 1;
-        
+
         // Allocate aligned buffer
-        let layout = Layout::array::<MaybeUninit<T>>(capacity)
-            .expect("Layout calculation failed");
+        let layout = Layout::array::<MaybeUninit<T>>(capacity).expect("Layout calculation failed");
         let buffer = unsafe { alloc(layout) as *mut MaybeUninit<T> };
-        
+
         if buffer.is_null() {
             panic!("Failed to allocate buffer");
         }
-        
+
         Self {
             capacity,
             mask,
@@ -72,57 +70,61 @@ impl<T> SpscRingBuffer<T> {
             layout,
         }
     }
-    
+
     /// Try to push an item, returns false if full
     #[inline]
     pub fn try_push(&self, value: T) -> bool {
         let producer_pos = self.producer.load(Ordering::Relaxed);
         let consumer_cache = unsafe { *self.consumer_cache.get() };
-        
+
         if producer_pos - consumer_cache >= self.capacity {
             // Cache might be stale, reload
             let consumer_pos = self.consumer.load(Ordering::Acquire);
-            unsafe { *self.consumer_cache.get() = consumer_pos; }
-            
+            unsafe {
+                *self.consumer_cache.get() = consumer_pos;
+            }
+
             if producer_pos - consumer_pos >= self.capacity {
                 return false; // Buffer full
             }
         }
-        
+
         unsafe {
             let slot = self.buffer.add(producer_pos & self.mask);
             ptr::write(slot, MaybeUninit::new(value));
         }
-        
+
         self.producer.store(producer_pos + 1, Ordering::Release);
         true
     }
-    
+
     /// Try to pop an item, returns None if empty
     #[inline]
     pub fn try_pop(&self) -> Option<T> {
         let consumer_pos = self.consumer.load(Ordering::Relaxed);
         let producer_cache = unsafe { *self.producer_cache.get() };
-        
+
         if consumer_pos >= producer_cache {
             // Cache might be stale, reload
             let producer_pos = self.producer.load(Ordering::Acquire);
-            unsafe { *self.producer_cache.get() = producer_pos; }
-            
+            unsafe {
+                *self.producer_cache.get() = producer_pos;
+            }
+
             if consumer_pos >= producer_pos {
                 return None; // Buffer empty
             }
         }
-        
+
         let value = unsafe {
             let slot = self.buffer.add(consumer_pos & self.mask);
             ptr::read(slot).assume_init()
         };
-        
+
         self.consumer.store(consumer_pos + 1, Ordering::Release);
         Some(value)
     }
-    
+
     /// Get current size (may be stale in concurrent context)
     #[inline]
     pub fn len(&self) -> usize {
@@ -130,14 +132,13 @@ impl<T> SpscRingBuffer<T> {
         let consumer = self.consumer.load(Ordering::Acquire);
         producer.saturating_sub(consumer)
     }
-    
 }
 
 impl<T> Drop for SpscRingBuffer<T> {
     fn drop(&mut self) {
         // Clean up remaining items
         while self.try_pop().is_some() {}
-        
+
         // Deallocate buffer
         unsafe {
             dealloc(self.buffer as *mut u8, self.layout);
@@ -150,12 +151,12 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::thread;
-    
+
     #[test]
     fn test_spsc_ring_buffer() {
         let buffer = Arc::new(SpscRingBuffer::new(4));
         let buffer_clone = buffer.clone();
-        
+
         // Producer thread
         let producer = thread::spawn(move || {
             for i in 0..10 {
@@ -164,7 +165,7 @@ mod tests {
                 }
             }
         });
-        
+
         // Consumer thread
         let consumer = thread::spawn(move || {
             let mut sum = 0;
@@ -179,7 +180,7 @@ mod tests {
             }
             sum
         });
-        
+
         producer.join().unwrap();
         let sum = consumer.join().unwrap();
         assert_eq!(sum, 45); // Sum of 0..10

@@ -54,7 +54,6 @@ impl StoredTrade {
         }
     }
 
-
     /// Get human-readable datetime
     #[inline]
     #[must_use]
@@ -117,21 +116,31 @@ impl DataStorage {
         let writer_buffer = buffer.clone();
         let writer_stats = stats.clone();
         let writer_dir = data_dir.clone();
-        
+
         let writer_handle = std::thread::spawn(move || {
             let mut last_flush = Instant::now();
             let mut file_cache = None;
-            
+
             loop {
                 // Check for commands
                 if let Ok(cmd) = rx.try_recv() {
                     match cmd {
                         WriterCommand::Flush => {
-                            Self::flush_buffer(&writer_buffer, &writer_dir, &writer_stats, &mut file_cache);
+                            Self::flush_buffer(
+                                &writer_buffer,
+                                &writer_dir,
+                                &writer_stats,
+                                &mut file_cache,
+                            );
                             last_flush = Instant::now();
                         }
                         WriterCommand::Shutdown => {
-                            Self::flush_buffer(&writer_buffer, &writer_dir, &writer_stats, &mut file_cache);
+                            Self::flush_buffer(
+                                &writer_buffer,
+                                &writer_dir,
+                                &writer_stats,
+                                &mut file_cache,
+                            );
                             break;
                         }
                     }
@@ -139,9 +148,16 @@ impl DataStorage {
 
                 // Auto-flush on interval or buffer size
                 let buffer_size = writer_buffer.len();
-                if buffer_size >= MAX_BUFFER_SIZE / 2 || last_flush.elapsed().as_secs() >= FLUSH_INTERVAL_SECS {
+                if buffer_size >= MAX_BUFFER_SIZE / 2
+                    || last_flush.elapsed().as_secs() >= FLUSH_INTERVAL_SECS
+                {
                     if buffer_size > 0 {
-                        Self::flush_buffer(&writer_buffer, &writer_dir, &writer_stats, &mut file_cache);
+                        Self::flush_buffer(
+                            &writer_buffer,
+                            &writer_dir,
+                            &writer_stats,
+                            &mut file_cache,
+                        );
                         last_flush = Instant::now();
                     }
                 }
@@ -158,23 +174,24 @@ impl DataStorage {
             stats,
             metrics: None,
             mmap_cache: Arc::new(RwLock::new(lru::LruCache::new(
-                std::num::NonZeroUsize::new(10).unwrap()
+                std::num::NonZeroUsize::new(10).unwrap(),
             ))),
         }
     }
-
 
     /// Add trade to storage buffer (lock-free)
     #[inline]
     pub fn add_trade(&self, trade: StoredTrade) -> Result<()> {
         if self.buffer.try_push(trade) {
             let _ = self.stats.total_trades.fetch_add(1, Ordering::Relaxed);
-            self.stats.current_buffer_size.store(self.buffer.len(), Ordering::Relaxed);
-            
+            self.stats
+                .current_buffer_size
+                .store(self.buffer.len(), Ordering::Relaxed);
+
             if let Some(ref metrics) = self.metrics {
                 metrics.record_trade("stored", 0.0);
             }
-            
+
             Ok(())
         } else {
             Err(TradingError::BufferOverflow)
@@ -185,10 +202,11 @@ impl DataStorage {
     #[allow(dead_code)]
     pub fn flush(&self) -> Result<()> {
         if let Some(ref tx) = self.writer_tx {
-            tx.send(WriterCommand::Flush)
-                .map_err(|_| TradingError::SystemError(
-                    "Failed to send flush command to storage writer".to_string()
-                ))?;
+            tx.send(WriterCommand::Flush).map_err(|_| {
+                TradingError::SystemError(
+                    "Failed to send flush command to storage writer".to_string(),
+                )
+            })?;
         }
         Ok(())
     }
@@ -212,7 +230,7 @@ impl DataStorage {
         let date = Utc::now().format("%Y-%m-%d").to_string();
         let hour = Utc::now().format("%H").to_string();
         let dir = data_dir.join(&date);
-        
+
         if fs::create_dir_all(&dir).is_err() {
             return;
         }
@@ -247,13 +265,14 @@ impl DataStorage {
         }
 
         let _ = file.flush();
-        
-        let _ = stats.total_bytes_written.fetch_add(bytes_written as u64, Ordering::Relaxed);
+
+        let _ = stats
+            .total_bytes_written
+            .fetch_add(bytes_written as u64, Ordering::Relaxed);
         let _ = stats.total_flushes.fetch_add(1, Ordering::Relaxed);
-        stats.last_flush_time.store(
-            Utc::now().timestamp_millis() as u64,
-            Ordering::Relaxed,
-        );
+        stats
+            .last_flush_time
+            .store(Utc::now().timestamp_millis() as u64, Ordering::Relaxed);
         stats.current_buffer_size.store(0, Ordering::Relaxed);
     }
 
@@ -271,11 +290,11 @@ impl DataStorage {
         }
 
         let mut all_trades = Vec::new();
-        
+
         for entry in fs::read_dir(&dir).map_err(|e| TradingError::from(e))? {
             let entry = entry.map_err(|e| TradingError::from(e))?;
             let path = entry.path();
-            
+
             if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
                 let trades = self.load_file_mmap(&path)?;
                 all_trades.extend(trades);
@@ -289,7 +308,7 @@ impl DataStorage {
     /// Load file using memory mapping for zero-copy reads
     fn load_file_mmap(&self, path: &Path) -> Result<Vec<StoredTrade>> {
         let mut cache = self.mmap_cache.write();
-        
+
         let mmap = if let Some(cached) = cache.get(path) {
             cached.clone()
         } else {
@@ -308,7 +327,7 @@ impl DataStorage {
 
         let mut trades = Vec::new();
         let data = &mmap[..];
-        
+
         for line in data.split(|&b| b == b'\n') {
             if !line.is_empty() {
                 if let Ok(trade) = serde_json::from_slice::<StoredTrade>(line) {
@@ -340,7 +359,6 @@ impl DataStorage {
         Ok(all_trades)
     }
 
-
     /// Get storage statistics
     #[inline]
     #[must_use]
@@ -356,7 +374,7 @@ impl Drop for DataStorage {
         if let Some(tx) = self.writer_tx.take() {
             let _ = tx.send(WriterCommand::Shutdown);
         }
-        
+
         // Wait for writer thread to finish
         if let Some(handle) = self.writer_handle.take() {
             let _ = handle.join();
@@ -373,14 +391,14 @@ mod tests {
     fn test_storage_basic() {
         let dir = tempdir().unwrap();
         let storage = DataStorage::new(dir.path());
-        
+
         let trade = StoredTrade::new(10000, 100000000, true, 1234567890);
         storage.add_trade(trade.clone()).unwrap();
-        
+
         // Force flush
         storage.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
-        
+
         assert_eq!(storage.stats().total_trades.load(Ordering::Relaxed), 1);
     }
 
@@ -388,16 +406,16 @@ mod tests {
     fn test_storage_load() {
         let dir = tempdir().unwrap();
         let storage = DataStorage::new(dir.path());
-        
+
         // Add some trades
         for i in 0..10 {
             let trade = StoredTrade::new(10000 + i, 100000000, i % 2 == 0, 1234567890 + i);
             storage.add_trade(trade).unwrap();
         }
-        
+
         storage.flush().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
-        
+
         // Load today's data
         let trades = storage.load_today_data().unwrap();
         assert_eq!(trades.len(), 10);

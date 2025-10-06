@@ -2,7 +2,7 @@
 
 ### Check Status
 ```bash
-ssh pi@crypto-pi.local
+ssh pi@192.168.68.101
 ~/check_collector.sh
 ```
 
@@ -190,7 +190,7 @@ newgrp nordvpn
 # 4. Under "Service credentials (manual setup)", click "Generate new token"
 # 5. Copy the access token that appears
 # 6. Back on the Pi, login with the token:
-nordvpn login --token "e9f2ab9766b7bb9b85a48ae3a73526f583fad692de96a9ed7d9bff6ee071f04d"
+nordvpn login --token "e9f2ab6cf8dafc324041f868c6dcfe17f36e780b4b898a2868e345710dd21884"
 
 # Verify login was successful
 nordvpn account
@@ -253,9 +253,6 @@ sudo netfilter-persistent save
 curl ifconfig.me
 echo ""
 
-# Binance API test (should go through VPN)
-curl -s https://api.binance.com/api/v3/ping && echo " ✅ Binance connected"
-
 # Check VPN status
 nordvpn status
 
@@ -273,59 +270,6 @@ cd /mnt/ssd/trading-app/backend
 - **Only Binance traffic** - Everything else uses your regular internet
 - **Performance** - NordLynx (WireGuard) is faster than OpenVPN
 
-### 8. Setup Auto-Start Service
-
-Create a systemd service to run the collector automatically:
-
-```bash
-# Create service file
-sudo tee /etc/systemd/system/trading-collector.service << EOF
-[Unit]
-Description=Trading Data Collector
-After=network.target
-
-[Service]
-Type=simple
-User=pi
-WorkingDirectory=/mnt/ssd/trading-app/backend
-ExecStart=/mnt/ssd/trading-app/backend/target/release/backend
-Restart=always
-RestartSec=10
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Enable and start the service
-sudo systemctl daemon-reload
-sudo systemctl enable trading-collector
-sudo systemctl start trading-collector
-
-# Check status
-sudo systemctl status trading-collector
-
-# View logs
-sudo journalctl -u trading-collector -f
-```
-
-### 9. Monitoring Scripts
-
-After setup, you'll have these scripts available:
-
-```bash
-# Check collector status and stats
-~/check_collector.sh
-
-# Update code from git and rebuild
-~/update_collector.sh
-```
-
-These scripts are copied from:
-- `scripts/pi_monitor.sh` → `~/check_collector.sh`
-- `scripts/pi_update.sh` → `~/update_collector.sh`
-
 ### 10. Optional: Setup Tailscale for Remote Access
 
 ```bash
@@ -338,124 +282,3 @@ sudo tailscale up
 # Follow the URL to authenticate
 # Now you can SSH to your Pi from anywhere using its Tailscale IP
 ```
-
-## Monitoring & Maintenance
-
-### Storage Health
-```bash
-# Check SSD health
-sudo apt install -y smartmontools
-sudo smartctl -a /dev/sda
-
-# Check disk usage
-df -h /mnt/ssd
-du -sh /mnt/ssd/trade_data/*
-```
-
-### Performance Monitoring
-```bash
-# Real-time system stats
-htop
-
-# IO stats
-iotop
-
-# Network usage
-iftop
-```
-
-### Backup Strategy
-```bash
-# Create daily backup script
-cat << 'EOF' > /home/pi/backup_data.sh
-#!/bin/bash
-BACKUP_DIR="/mnt/ssd/backups/$(date +%Y-%m-%d)"
-mkdir -p $BACKUP_DIR
-rsync -av --progress /mnt/ssd/trade_data/ $BACKUP_DIR/
-echo "Backup completed to $BACKUP_DIR"
-EOF
-chmod +x /home/pi/backup_data.sh
-
-# Add to crontab for daily backups at 2 AM
-(crontab -l 2>/dev/null; echo "0 2 * * * /home/pi/backup_data.sh") | crontab -
-```
-
-## Troubleshooting
-
-### Can't Connect to Pi?
-```bash
-# From your Mac, find Pi's IP
-arp -a | grep raspberry
-# Or use
-ping crypto-pi.local
-```
-
-### SSD Not Mounting?
-```bash
-# Check if SSD is recognized
-lsusb
-lsblk
-
-# Manual mount
-sudo mount /dev/sda1 /mnt/ssd
-```
-
-### Service Won't Start?
-```bash
-# Check service logs
-sudo systemctl status trade-collector
-sudo journalctl -u trade-collector -n 50
-
-# Restart service
-sudo systemctl restart trade-collector
-```
-
-### Memory Issues?
-```bash
-# Check memory usage
-free -m
-
-# Clear cache if needed
-sync && echo 3 | sudo tee /proc/sys/vm/drop_caches
-```
-
-### Network Issues?
-```bash
-# Test Binance connectivity
-curl -s https://api.binance.com/api/v3/ping
-
-# Check WebSocket connection
-curl -s https://stream.binance.com:9443/ws/btcusdt@trade
-```
-
-### Disk Full?
-```bash
-# Check disk usage
-df -h
-
-# Clean old logs
-sudo journalctl --vacuum-time=7d
-
-# Find large files
-ncdu /mnt/ssd
-```
-
-## Performance Expectations
-
-With your hardware setup:
-- **CPU Usage**: <5% during normal operation
-- **Memory Usage**: ~200-300MB for the application
-- **SSD Write Speed**: ~170MB/day for BTC/USDT
-- **Network Bandwidth**: ~1-2MB/s for data streams
-- **Storage Capacity**: 512GB = ~2.5 years of data
-
-## Data Storage Estimates
-
-| Timeframe | JSONL Size | SQLite Index | Total |
-|-----------|------------|--------------|-------|
-| Per Hour | ~7MB | ~4MB | ~11MB |
-| Per Day | ~170MB | ~100MB | ~270MB |
-| Per Month | ~5GB | ~3GB | ~8GB |
-| Per Year | ~60GB | ~36GB | ~96GB |
-
-Your 512GB SSD can store approximately 5 years of trading data!

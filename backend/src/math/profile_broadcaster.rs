@@ -1,3 +1,4 @@
+#![cfg(feature = "quant-lab")]
 use crate::math::tpo::TpoProfileManager;
 use crate::math::volume_profile::VolumeProfileManager;
 use crate::websocket::outbound::WebSocketMessage;
@@ -24,7 +25,7 @@ impl ProfileBroadcaster {
             tx,
         }
     }
-    
+
     /// Start periodic broadcasting of profile updates
     pub async fn start_periodic_broadcasts(self: Arc<Self>) {
         // Spawn task for TPO updates (every 30 minutes on period change)
@@ -36,7 +37,7 @@ impl ProfileBroadcaster {
                 tpo_broadcaster.broadcast_tpo_update().await;
             }
         });
-        
+
         // Spawn task for Volume Profile updates (every 5 minutes)
         let volume_broadcaster = self.clone();
         let _ = tokio::spawn(async move {
@@ -46,7 +47,7 @@ impl ProfileBroadcaster {
                 volume_broadcaster.broadcast_volume_profile_update().await;
             }
         });
-        
+
         // Spawn task for full profile data (every 15 minutes)
         let _ = tokio::spawn(async move {
             let mut interval = interval(Duration::from_secs(15 * 60)); // 15 minutes
@@ -56,7 +57,7 @@ impl ProfileBroadcaster {
             }
         });
     }
-    
+
     /// Broadcast TPO summary update
     pub async fn broadcast_tpo_update(&self) {
         let daily_profile = self.tpo_manager.daily_profile.read();
@@ -70,12 +71,12 @@ impl ProfileBroadcaster {
             period: daily_profile.current_period.letter,
             total_tpos: daily_profile.total_tpos,
         };
-        
+
         if let Ok(json) = serde_json::to_string(&message) {
             let _ = self.tx.send(json);
         }
     }
-    
+
     /// Broadcast Volume Profile summary update
     pub async fn broadcast_volume_profile_update(&self) {
         let session_profile = self.volume_manager.session_profile.read();
@@ -89,12 +90,12 @@ impl ProfileBroadcaster {
             hvn: session_profile.high_volume_nodes.clone(),
             lvn: session_profile.low_volume_nodes.clone(),
         };
-        
+
         if let Ok(json) = serde_json::to_string(&message) {
             let _ = self.tx.send(json);
         }
     }
-    
+
     /// Broadcast full profile data for detailed visualization
     pub async fn broadcast_full_profiles(&self) {
         // Send full TPO profile
@@ -105,12 +106,12 @@ impl ProfileBroadcaster {
                 session_start: daily_profile.session_start,
                 profile: daily_profile.to_compact(),
             };
-            
+
             if let Ok(json) = serde_json::to_string(&message) {
                 let _ = self.tx.send(json);
             }
         }
-        
+
         // Send full Volume Profile
         {
             let session_profile = self.volume_manager.session_profile.read();
@@ -119,13 +120,13 @@ impl ProfileBroadcaster {
                 period_start: session_profile.period_start,
                 profile: session_profile.to_compact(),
             };
-            
+
             if let Ok(json) = serde_json::to_string(&message) {
                 let _ = self.tx.send(json);
             }
         }
     }
-    
+
     /// Called when significant changes occur (e.g., new POC, VA break)
     #[allow(dead_code)]
     pub async fn broadcast_on_significant_change(&self) {
@@ -145,4 +146,3 @@ fn current_time_ms() -> u64 {
         .unwrap()
         .as_millis() as u64
 }
-

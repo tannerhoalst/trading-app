@@ -22,10 +22,10 @@ fn current_unix_time() -> u64 {
 /// Check if it's time to reset VWAP (Monday 13:30 UTC)
 fn should_reset_vwap(current_time_ms: u64, last_reset: u64) -> bool {
     use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
-    
+
     let current_secs = (current_time_ms / 1000) as i64;
     let last_reset_secs = (last_reset / 1000) as i64;
-    
+
     // Convert to DateTime<Utc>
     let current_dt = DateTime::from_timestamp(current_secs, 0)
         .unwrap_or_else(|| Utc::now())
@@ -33,19 +33,19 @@ fn should_reset_vwap(current_time_ms: u64, last_reset: u64) -> bool {
     let last_reset_dt = DateTime::from_timestamp(last_reset_secs, 0)
         .unwrap_or_else(|| Utc::now())
         .naive_utc();
-    
+
     // Check if we've crossed Monday 13:30 UTC
-    let is_past_reset_time = current_dt.weekday() == Weekday::Mon 
-        && current_dt.hour() >= 13 
+    let is_past_reset_time = current_dt.weekday() == Weekday::Mon
+        && current_dt.hour() >= 13
         && current_dt.minute() >= 30;
-    
-    let was_before_reset = last_reset_dt.weekday() != Weekday::Mon 
-        || last_reset_dt.hour() < 13 
+
+    let was_before_reset = last_reset_dt.weekday() != Weekday::Mon
+        || last_reset_dt.hour() < 13
         || (last_reset_dt.hour() == 13 && last_reset_dt.minute() < 30);
-    
+
     // Also check if more than 7 days have passed
     let week_passed = (current_secs - last_reset_secs) > (7 * 24 * 60 * 60);
-    
+
     (is_past_reset_time && was_before_reset) || week_passed
 }
 
@@ -56,7 +56,7 @@ pub struct EnhancedCandlestickBuilder {
     current_interval_time: Option<u64>,
     previous_candles: Vec<Candle>,
     vwap_candles: Vec<Candle>, // Separate vector for VWAP that resets weekly
-    last_vwap_reset: u64,       // Timestamp of last VWAP reset
+    last_vwap_reset: u64,      // Timestamp of last VWAP reset
 
     // Trade counts and volume deltas
     current_trade_count: u64,
@@ -67,7 +67,7 @@ pub struct EnhancedCandlestickBuilder {
 
     // Price tracking
     latest_spot_price: f64,
-    latest_perp_price: f64,  // Track latest perp price separately
+    latest_perp_price: f64, // Track latest perp price separately
     latest_bid: f64,
     latest_ask: f64,
 
@@ -104,15 +104,15 @@ impl EnhancedCandlestickBuilder {
             current_candle: None,
             current_interval_time: None,
             previous_candles: Vec::with_capacity(1440), // 24 hours of 1-min candles
-            vwap_candles: Vec::with_capacity(10080), // 7 days of 1-min candles
+            vwap_candles: Vec::with_capacity(10080),    // 7 days of 1-min candles
             last_vwap_reset: 0,
             current_trade_count: 0,
             current_perp_volume_delta: 0.0,
             current_spot_volume_delta: 0.0,
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
-            latest_spot_price: 100000.0,  // Initialize with a reasonable default BTC price
-            latest_perp_price: 100000.0,  // Initialize with a reasonable default BTC price
+            latest_spot_price: 100000.0, // Initialize with a reasonable default BTC price
+            latest_perp_price: 100000.0, // Initialize with a reasonable default BTC price
             latest_bid: 0.0,
             latest_ask: 0.0,
             latest_open_interest: 0.0,
@@ -219,7 +219,7 @@ impl EnhancedCandlestickBuilder {
                     premium: if self.latest_spot_price != 0.0 {
                         candle.close / self.latest_spot_price
                     } else {
-                        0.0  // Use 0.0 to indicate no valid premium data yet
+                        0.0 // Use 0.0 to indicate no valid premium data yet
                     },
                     relative_premium: 0.0,
                 },
@@ -239,7 +239,6 @@ impl EnhancedCandlestickBuilder {
             None
         }
     }
-
 
     /// Process a trade and update indicators
     pub fn process_trade(
@@ -297,7 +296,7 @@ impl EnhancedCandlestickBuilder {
                             // For spot trades, only update spot price
                             self.latest_spot_price = price;
                             candle.spot_close = price;
-                            
+
                             let delta = if is_buy {
                                 price * quantity
                             } else {
@@ -330,17 +329,17 @@ impl EnhancedCandlestickBuilder {
                 }
 
                 let now = current_unix_time();
-                
+
                 // Check if we need to reset VWAP (Monday 13:30 UTC)
                 if should_reset_vwap(now, self.last_vwap_reset) {
                     self.vwap_candles.clear();
                     self.last_vwap_reset = now;
                     tracing::info!("VWAP reset at Monday 13:30 UTC (New York session opening)");
                 }
-                
+
                 // Add to VWAP candles
                 self.vwap_candles.push(finalized.clone());
-                
+
                 // Keep max 7 days of candles for VWAP (safety limit)
                 if self.vwap_candles.len() > 10080 {
                     let _ = self.vwap_candles.remove(0);
@@ -375,7 +374,7 @@ impl EnhancedCandlestickBuilder {
                         premium: if self.latest_spot_price != 0.0 {
                             finalized_close / self.latest_spot_price
                         } else {
-                            0.0  // Use 0.0 to indicate no valid premium data yet
+                            0.0 // Use 0.0 to indicate no valid premium data yet
                         },
                         relative_premium: 0.0,
                     },
@@ -466,12 +465,12 @@ impl EnhancedCandlestickBuilder {
                 // For spot-initiated candles, use last perp price for OHLC
                 // The OHLC will be updated when the first perp trade arrives
                 self.current_candle = Some(Candle {
-                    open: self.latest_perp_price,   // Use last perp price
+                    open: self.latest_perp_price, // Use last perp price
                     high: self.latest_perp_price,
                     low: self.latest_perp_price,
-                    close: self.latest_perp_price,  // Will be overwritten by first perp trade
+                    close: self.latest_perp_price, // Will be overwritten by first perp trade
                     spot_close: self.latest_spot_price,
-                    volume: 0.0,  // No perp volume yet
+                    volume: 0.0, // No perp volume yet
                 });
             }
         }

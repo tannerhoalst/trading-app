@@ -16,16 +16,16 @@ pub struct HistoricalDataFetcher {
 }
 
 #[derive(Debug, Deserialize)]
-struct BinanceHistoricalTrade {
-    #[serde(rename = "id")]
-    _id: u64,
-    #[serde(rename = "price")]
+struct BinanceAggTrade {
+    #[serde(rename = "a")]
+    _aggregate_id: u64,
+    #[serde(rename = "p")]
     price: String,
-    #[serde(rename = "qty")]
+    #[serde(rename = "q")]
     quantity: String,
-    #[serde(rename = "time")]
+    #[serde(rename = "T")]
     timestamp: u64,
-    #[serde(rename = "isBuyerMaker")]
+    #[serde(rename = "m")]
     is_buyer_maker: bool,
 }
 
@@ -53,8 +53,8 @@ impl HistoricalDataFetcher {
         let mut all_trades = Vec::new();
         let mut current_start = start_time;
 
-        // Binance spot API endpoint
-        let base_url = "https://api.binance.com/api/v3/trades";
+        // Binance spot aggregated trades endpoint (supports time-bounded queries)
+        let base_url = "https://api.binance.com/api/v3/aggTrades";
 
         while current_start < end_time {
             let url = format!(
@@ -84,7 +84,7 @@ impl HistoricalDataFetcher {
                 return Err(format!("Binance API error: {} - {}", status, error_text).into());
             }
 
-            let trades: Vec<BinanceHistoricalTrade> = response.json().await?;
+            let trades: Vec<BinanceAggTrade> = response.json().await?;
 
             if trades.is_empty() {
                 break;
@@ -108,11 +108,8 @@ impl HistoricalDataFetcher {
                 break;
             }
 
-            // Rate limiting: Binance has weight limits
-            // Weight for trades endpoint: 10
-            // Max weight per minute: 1200
-            // Be conservative and add a small delay
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            // Respect Binance API limits (aggTrades weight = 2)
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
         info!("Fetched {} historical trades", all_trades.len());
@@ -125,7 +122,7 @@ impl HistoricalDataFetcher {
         &self,
     ) -> Result<Vec<StoredTrade>, Box<dyn Error + Send + Sync>> {
         let url = format!(
-            "https://api.binance.com/api/v3/trades?symbol={}&limit=500",
+            "https://api.binance.com/api/v3/aggTrades?symbol={}&limit=500",
             self.symbol
         );
 
@@ -142,7 +139,7 @@ impl HistoricalDataFetcher {
             return Err(format!("Binance API error: {} - {}", status, error_text).into());
         }
 
-        let trades: Vec<BinanceHistoricalTrade> = response.json().await?;
+        let trades: Vec<BinanceAggTrade> = response.json().await?;
 
         let stored_trades: Vec<StoredTrade> = trades
             .into_iter()

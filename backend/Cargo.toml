@@ -7,6 +7,7 @@ edition = "2021"
 default = []
 # Feature flag kept for backward compatibility but no longer used
 enhanced_reconnection = []
+quant-lab = ["rand", "rand_distr", "rayon", "statrs"]
 
 [dependencies]
 # Async runtime
@@ -72,11 +73,11 @@ crossbeam-utils = "0.8"  # Utilities for lock-free programming
 criterion = { version = "0.5", optional = true }
 flame = { version = "0.2", optional = true }
 
-# Stochastic calculus and Monte Carlo
-rand = "0.8"
-rand_distr = "0.4"
-rayon = "1.10"
-statrs = "0.18.0"
+# Stochastic calculus and Monte Carlo (quant-lab experimentation)
+rand = { version = "0.8", optional = true }
+rand_distr = { version = "0.4", optional = true }
+rayon = { version = "1.10", optional = true }
+statrs = { version = "0.18.0", optional = true }
 
 [dev-dependencies]
 proptest = "1.4"  # Property-based testing
@@ -98,3 +99,4 @@ strip = true
 [[bench]]
 name = "stochastic_bench"
 harness = false
+required-features = ["quant-lab"]

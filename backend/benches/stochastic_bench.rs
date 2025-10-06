@@ -1,3 +1,4 @@
+#![cfg(feature = "quant-lab")]
 // Benchmarks are currently disabled because backend is a binary-only crate.
 // To run benchmarks, the backend would need to expose a library target.
 

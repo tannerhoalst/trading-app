@@ -22,6 +22,13 @@ import { MonteCarloPaths } from './MonteCarloPaths.js';
 import { ProbabilityCone } from './ProbabilityCone.js';
 import { StochasticDashboard } from './StochasticDashboard.js';
 
+const isDev = import.meta?.env?.MODE === 'development';
+const debug = (...args) => {
+  if (isDev) {
+    console.debug(...args);
+  }
+};
+
 // Panel height configuration
 const PANEL_CONFIG = {
   price: { ratio: 0.70 },
@@ -260,9 +267,9 @@ export class ChartRendererV2 {
   addData(data) {
     if (Array.isArray(data)) {
       // Historical data load
-      console.log('[ChartRendererV2] Loading', data.length, 'bars');
+      debug('[ChartRendererV2] Loading', data.length, 'bars');
       this.dataSeries.loadBars(data);
-      console.log('[ChartRendererV2] After loading, DataSeries has', this.dataSeries.bars.length, 'bars');
+      debug('[ChartRendererV2] After loading, DataSeries has', this.dataSeries.bars.length, 'bars');
     } else {
       // Single bar update
       this.dataSeries.addBar(data);
@@ -320,54 +327,6 @@ export class ChartRendererV2 {
   setBandsEnabled(enabled) {
     this.bandsEnabled = enabled;
     this.render();
-  }
-  
-  /**
-   * Set Monte Carlo paths enabled state
-   */
-  setMonteCarloEnabled(enabled) {
-    this.monteCarloEnabled = enabled;
-    if (enabled && this.monteCarloPaths) {
-      this.monteCarloPaths.resetAnimation();
-    }
-    this.render();
-  }
-  
-  /**
-   * Set probability cone enabled state
-   */
-  setProbabilityConeEnabled(enabled) {
-    this.probabilityConeEnabled = enabled;
-    if (enabled && this.probabilityCone) {
-      this.probabilityCone.resetAnimation();
-    }
-    this.render();
-  }
-  
-  /* Removed - Greeks not needed for crypto
-  setGreeksPanelEnabled(enabled) {
-    this.greeksPanelEnabled = enabled;
-    if (enabled) {
-      this.createGreeksPanelCanvas();
-    } else if (this.greeksPanel && this.greeksPanel.canvas) {
-      // Remove canvas from DOM
-      this.greeksPanel.canvas.remove();
-      this.greeksPanel.canvas = null;
-    }
-  } */
-  
-  /**
-   * Set stochastic dashboard enabled state
-   */
-  setStochasticDashboardEnabled(enabled) {
-    this.stochasticDashboardEnabled = enabled;
-    if (enabled) {
-      this.createStochasticDashboardCanvas();
-    } else if (this.stochasticDashboard && this.stochasticDashboard.canvas) {
-      // Remove canvas from DOM
-      this.stochasticDashboard.canvas.remove();
-      this.stochasticDashboard.canvas = null;
-    }
   }
   
   /**
@@ -485,9 +444,11 @@ export class ChartRendererV2 {
    */
   setMonteCarloEnabled(enabled) {
     this.monteCarloEnabled = enabled;
-    if (enabled) {
-      // Initialize Monte Carlo paths with scales
+    if (enabled && this.monteCarloPaths) {
       this.monteCarloPaths.init(this.priceScale, this.timeScale);
+      if (typeof this.monteCarloPaths.resetAnimation === 'function') {
+        this.monteCarloPaths.resetAnimation();
+      }
     }
     this.render();
   }
@@ -497,9 +458,11 @@ export class ChartRendererV2 {
    */
   setProbabilityConeEnabled(enabled) {
     this.probabilityConeEnabled = enabled;
-    if (enabled) {
-      // Initialize probability cone with scales
+    if (enabled && this.probabilityCone) {
       this.probabilityCone.init(this.priceScale, this.timeScale);
+      if (typeof this.probabilityCone.resetAnimation === 'function') {
+        this.probabilityCone.resetAnimation();
+      }
     }
     this.render();
   }
@@ -540,6 +503,9 @@ export class ChartRendererV2 {
     
     if (this.stochasticDashboard.canvas) {
       this.stochasticDashboard.canvas.style.display = enabled ? 'block' : 'none';
+      if (enabled) {
+        this.stochasticDashboard.render();
+      }
     }
   }
   
@@ -595,7 +561,7 @@ export class ChartRendererV2 {
    * Clear all chart data
    */
   clearData() {
-    console.log('[ChartRendererV2] Clearing all data');
+    debug('[ChartRendererV2] Clearing all data');
     this.dataSeries.clear();
     this.timeScale.reset();
     this.render();
@@ -605,7 +571,7 @@ export class ChartRendererV2 {
    * Set visible bars for the current timeframe
    */
   setVisibleBars(barCount) {
-    console.log('[ChartRendererV2] Setting visible bars to:', barCount);
+    debug('[ChartRendererV2] Setting visible bars to:', barCount);
     if (barCount > 0) {
       this.timeScale.setVisibleBarCount(barCount);
       this.updatePriceScale();
@@ -784,7 +750,7 @@ export class ChartRendererV2 {
     // Debug log first few renders
     if (this.renderCount === undefined) this.renderCount = 0;
     if (this.renderCount < 3) {
-      console.log(`[Render ${this.renderCount}] Rendering ${visible.data.length} candles, barWidth: ${barWidth.toFixed(2)}, effectiveBarWidth: ${effectiveBarWidth.toFixed(2)}, fromIndex: ${visible.fromIndex}, toIndex: ${visible.toIndex}`);
+      debug(`[Render ${this.renderCount}] Rendering ${visible.data.length} candles, barWidth: ${barWidth.toFixed(2)}, effectiveBarWidth: ${effectiveBarWidth.toFixed(2)}, fromIndex: ${visible.fromIndex}, toIndex: ${visible.toIndex}`);
       this.renderCount++;
     }
     

@@ -1,11 +1,11 @@
+#![cfg(feature = "quant-lab")]
+use crate::math::monte_carlo::MonteCarloEngine;
 /// Stochastic model WebSocket broadcaster
 /// Sends stochastic updates to frontend clients
-
 use crate::math::stochastic::StochasticEngine;
-use crate::math::monte_carlo::MonteCarloEngine;
 use crate::websocket::outbound::WebSocketMessage;
-use tokio::sync::broadcast;
 use std::sync::Arc;
+use tokio::sync::broadcast;
 use tracing::error;
 
 /// Broadcast stochastic update to all connected clients
@@ -53,16 +53,18 @@ pub async fn broadcast_monte_carlo_result(
     drift: f64,
     volatility: f64,
 ) {
-    use crate::math::stochastic::{PricePath, ConfidenceBands, ProbabilityDistribution};
-    
+    use crate::math::stochastic::{ConfidenceBands, PricePath, ProbabilityDistribution};
+
     // Get a sample path to determine time steps
     let time_steps = if !result.paths.is_empty() {
         result.paths[0].len()
     } else {
         100
     };
-    
-    let paths: Vec<PricePath> = result.paths.into_iter()
+
+    let paths: Vec<PricePath> = result
+        .paths
+        .into_iter()
         .take(100) // Send first 100 paths
         .map(|prices| {
             let n = prices.len();
@@ -70,10 +72,12 @@ pub async fn broadcast_monte_carlo_result(
             PricePath { times, prices }
         })
         .collect();
-    
+
     // Create time vector for confidence bands
-    let times: Vec<f64> = (0..time_steps).map(|i| i as f64 / time_steps as f64).collect();
-    
+    let times: Vec<f64> = (0..time_steps)
+        .map(|i| i as f64 / time_steps as f64)
+        .collect();
+
     // Create confidence bands using VaR (Value at Risk) metrics
     let confidence_bands = ConfidenceBands {
         times: times.clone(),
@@ -83,24 +87,27 @@ pub async fn broadcast_monte_carlo_result(
         lower_68: vec![current_price - result.std_dev; time_steps],
         lower_95: vec![current_price - result.var_95; time_steps],
     };
-    
+
     // Create probability distribution with risk metrics
     let probabilities = ProbabilityDistribution {
         price_levels: result.terminal_values.clone(),
-        probabilities: vec![1.0 / result.terminal_values.len() as f64; result.terminal_values.len()],
+        probabilities: vec![
+            1.0 / result.terminal_values.len() as f64;
+            result.terminal_values.len()
+        ],
         expected_value: result.mean,
         variance: result.std_dev * result.std_dev,
         skewness: 0.0,
         kurtosis: 0.0,
     };
-    
+
     // Log important risk metrics
     tracing::debug!(
         "Monte Carlo Risk Metrics - VaR95: {:.2}, VaR99: {:.2}, CVaR95: {:.2}, CVaR99: {:.2}, Sharpe: {:.3}, Max DD: {:.2}%",
-        result.var_95, result.var_99, result.cvar_95, result.cvar_99, 
+        result.var_95, result.var_99, result.cvar_95, result.cvar_99,
         result.sharpe_ratio, result.max_drawdown * 100.0
     );
-    
+
     // Create WebSocket message
     let message = WebSocketMessage::StochasticUpdate {
         model: "monte_carlo".to_string(),
@@ -115,7 +122,7 @@ pub async fn broadcast_monte_carlo_result(
         confidence_bands,
         probabilities,
     };
-    
+
     // Broadcast to all clients
     if let Ok(json) = serde_json::to_string(&message) {
         if let Err(e) = tx.send(json) {
@@ -133,23 +140,21 @@ pub async fn broadcast_monte_carlo_update(
     volatility: f64,
 ) {
     // Run Monte Carlo simulation (GBM)
-    let result = engine.simulate_gbm_parallel(
-        current_price,
-        drift,
-        volatility,
-    );
-    
+    let result = engine.simulate_gbm_parallel(current_price, drift, volatility);
+
     // Convert Monte Carlo paths to PricePath format
-    use crate::math::stochastic::{PricePath, ConfidenceBands, ProbabilityDistribution};
-    
+    use crate::math::stochastic::{ConfidenceBands, PricePath, ProbabilityDistribution};
+
     // Get a sample path to determine time steps
     let time_steps = if !result.paths.is_empty() {
         result.paths[0].len()
     } else {
         100
     };
-    
-    let paths: Vec<PricePath> = result.paths.into_iter()
+
+    let paths: Vec<PricePath> = result
+        .paths
+        .into_iter()
         .take(100) // Send first 100 paths
         .map(|prices| {
             let n = prices.len();
@@ -157,10 +162,12 @@ pub async fn broadcast_monte_carlo_update(
             PricePath { times, prices }
         })
         .collect();
-    
+
     // Create time vector for confidence bands
-    let times: Vec<f64> = (0..time_steps).map(|i| i as f64 / time_steps as f64).collect();
-    
+    let times: Vec<f64> = (0..time_steps)
+        .map(|i| i as f64 / time_steps as f64)
+        .collect();
+
     // Create confidence bands using VaR (Value at Risk) metrics
     // var_95 represents the 5% VaR - the loss threshold that won't be exceeded with 95% confidence
     let confidence_bands = ConfidenceBands {
@@ -171,24 +178,27 @@ pub async fn broadcast_monte_carlo_update(
         lower_68: vec![current_price - result.std_dev; time_steps],
         lower_95: vec![current_price - result.var_95; time_steps],
     };
-    
+
     // Create probability distribution with risk metrics
     let probabilities = ProbabilityDistribution {
         price_levels: result.terminal_values.clone(),
-        probabilities: vec![1.0 / result.terminal_values.len() as f64; result.terminal_values.len()],
+        probabilities: vec![
+            1.0 / result.terminal_values.len() as f64;
+            result.terminal_values.len()
+        ],
         expected_value: result.mean,
         variance: result.std_dev * result.std_dev,
         skewness: 0.0, // Not calculated yet
-        kurtosis: 0.0, // Not calculated yet  
+        kurtosis: 0.0, // Not calculated yet
     };
-    
+
     // Log important risk metrics
     tracing::debug!(
         "Monte Carlo Risk Metrics - VaR95: {:.2}, VaR99: {:.2}, CVaR95: {:.2}, CVaR99: {:.2}, Sharpe: {:.3}, Max DD: {:.2}%",
-        result.var_95, result.var_99, result.cvar_95, result.cvar_99, 
+        result.var_95, result.var_99, result.cvar_95, result.cvar_99,
         result.sharpe_ratio, result.max_drawdown * 100.0
     );
-    
+
     // Create WebSocket message with full Monte Carlo results
     let message = WebSocketMessage::StochasticUpdate {
         model: "monte_carlo".to_string(),
@@ -203,7 +213,7 @@ pub async fn broadcast_monte_carlo_update(
         confidence_bands,
         probabilities,
     };
-    
+
     // Broadcast to all clients
     if let Ok(json) = serde_json::to_string(&message) {
         if let Err(e) = tx.send(json) {
@@ -217,9 +227,9 @@ pub async fn start_stochastic_broadcasts(
     engine: Arc<StochasticEngine>,
     tx: broadcast::Sender<String>,
 ) {
-    use tokio::time::{interval, Duration};
     use crate::math::monte_carlo::MonteCarloConfig;
-    
+    use tokio::time::{interval, Duration};
+
     // Create Monte Carlo engine with config
     let config = MonteCarloConfig {
         n_simulations: 1000,
@@ -231,25 +241,25 @@ pub async fn start_stochastic_broadcasts(
         use_control_variates: true,
     };
     let mc_engine = Arc::new(MonteCarloEngine::new(config));
-    
+
     // Broadcast every 30 seconds
     let mut interval = interval(Duration::from_secs(30));
     let models = ["gbm", "jump", "mean_reversion"];
     let mut model_index = 0;
-    
+
     loop {
         let _ = interval.tick().await;
-        
+
         // Get current parameters from engine
         let params = engine.get_parameters();
-        
+
         // Cycle through different stochastic models
         let current_model = models[model_index % models.len()];
         model_index += 1;
-        
+
         // Broadcast stochastic update for current model
         broadcast_stochastic_update(engine.clone(), &tx, current_model).await;
-        
+
         // Broadcast Monte Carlo simulation with model-specific methods
         match current_model {
             "jump" => {
@@ -262,17 +272,31 @@ pub async fn start_stochastic_broadcasts(
                     params.jump_parameters.mean_size,
                     params.jump_parameters.volatility,
                 );
-                broadcast_monte_carlo_result(result, &tx, params.current_price, params.gbm_drift, params.gbm_volatility).await;
+                broadcast_monte_carlo_result(
+                    result,
+                    &tx,
+                    params.current_price,
+                    params.gbm_drift,
+                    params.gbm_volatility,
+                )
+                .await;
             }
             "mean_reversion" => {
                 // Use Ornstein-Uhlenbeck Monte Carlo
                 let result = mc_engine.simulate_ou_parallel(
                     params.current_price,
-                    params.mean_reversion.mu,        // mean level
-                    params.mean_reversion.theta,     // reversion speed
-                    params.mean_reversion.sigma,     // volatility
+                    params.mean_reversion.mu,    // mean level
+                    params.mean_reversion.theta, // reversion speed
+                    params.mean_reversion.sigma, // volatility
                 );
-                broadcast_monte_carlo_result(result, &tx, params.current_price, params.gbm_drift, params.gbm_volatility).await;
+                broadcast_monte_carlo_result(
+                    result,
+                    &tx,
+                    params.current_price,
+                    params.gbm_drift,
+                    params.gbm_volatility,
+                )
+                .await;
             }
             _ => {
                 // Default to GBM
@@ -282,7 +306,8 @@ pub async fn start_stochastic_broadcasts(
                     params.current_price,
                     params.gbm_drift,
                     params.gbm_volatility,
-                ).await;
+                )
+                .await;
             }
         }
     }

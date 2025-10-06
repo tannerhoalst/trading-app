@@ -150,8 +150,7 @@ impl Default for Config {
 impl Config {
     /// Load configuration from file
     pub fn from_file(path: &str) -> Result<Self> {
-        let contents = std::fs::read_to_string(path)
-            .map_err(|e| TradingError::StorageError(e))?;
+        let contents = std::fs::read_to_string(path).map_err(|e| TradingError::StorageError(e))?;
 
         let config: Config = toml::from_str(&contents)
             .map_err(|e| TradingError::ConfigError(format!("Failed to parse config: {}", e)))?;
@@ -172,9 +171,9 @@ impl Config {
         }
 
         if let Ok(ws_port) = std::env::var("TRADING_WS_PORT") {
-            config.server.ws_port = ws_port
-                .parse()
-                .map_err(|_| TradingError::ConfigError("Invalid TRADING_WS_PORT value".to_string()))?;
+            config.server.ws_port = ws_port.parse().map_err(|_| {
+                TradingError::ConfigError("Invalid TRADING_WS_PORT value".to_string())
+            })?;
         }
 
         if let Ok(data_dir) = std::env::var("TRADING_DATA_DIR") {
@@ -202,47 +201,47 @@ impl Config {
         // Validate ports
         if self.server.port == self.server.ws_port {
             return Err(TradingError::ConfigError(
-                "Server port and WebSocket port must be different".to_string()
+                "Server port and WebSocket port must be different".to_string(),
             ));
         }
 
         // Validate storage
         if self.storage.compression_level > 9 {
             return Err(TradingError::ConfigError(
-                "Compression level must be between 0 and 9".to_string()
+                "Compression level must be between 0 and 9".to_string(),
             ));
         }
 
         if self.storage.buffer_size == 0 {
             return Err(TradingError::ConfigError(
-                "Buffer size must be greater than 0".to_string()
+                "Buffer size must be greater than 0".to_string(),
             ));
         }
 
         // Validate performance
         if self.performance.worker_threads == 0 {
             return Err(TradingError::ConfigError(
-                "Worker threads must be greater than 0".to_string()
+                "Worker threads must be greater than 0".to_string(),
             ));
         }
 
         if self.performance.memory_limit_mb < 50 {
             return Err(TradingError::ConfigError(
-                "Memory limit must be at least 50MB".to_string()
+                "Memory limit must be at least 50MB".to_string(),
             ));
         }
 
         // Validate trading
         if self.trading.candle_interval_secs == 0 {
             return Err(TradingError::ConfigError(
-                "Candle interval must be greater than 0".to_string()
+                "Candle interval must be greater than 0".to_string(),
             ));
         }
 
         if self.trading.book_balance_range_pct <= 0.0 || self.trading.book_balance_range_pct > 100.0
         {
             return Err(TradingError::ConfigError(
-                "Book balance range must be between 0 and 100 percent".to_string()
+                "Book balance range must be between 0 and 100 percent".to_string(),
             ));
         }
 
@@ -254,8 +253,7 @@ impl Config {
         let contents = toml::to_string_pretty(self)
             .map_err(|e| TradingError::ConfigError(format!("Failed to serialize config: {}", e)))?;
 
-        std::fs::write(path, contents)
-            .map_err(|e| TradingError::StorageError(e))?;
+        std::fs::write(path, contents).map_err(|e| TradingError::StorageError(e))?;
 
         Ok(())
     }

@@ -1,5 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
-use once_cell::sync::Lazy;
+use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,7 +8,7 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 use tracing::{debug, error, info, warn};
 
 // === Connection Management ===
-use super::connection_manager::{ConnectionManager, ReconnectionConfig, current_unix_time};
+use super::connection_manager::{current_unix_time, ConnectionManager, ReconnectionConfig};
 use super::outbound::WebSocketMessage;
 
 // === MATH MODULES ===
@@ -83,12 +83,10 @@ impl Trade {
             trade_type, self.price, self.quantity, self.is_buyer_maker, self.timestamp
         );
     }
-    
+
     /// Validate trade data
     fn is_valid(&self) -> bool {
-        self.price > 0.0 && 
-        self.quantity > 0.0 && 
-        self.timestamp > 0
+        self.price > 0.0 && self.quantity > 0.0 && self.timestamp > 0
     }
 }
 
@@ -120,25 +118,92 @@ pub static BUILDER: Lazy<Mutex<EnhancedCandlestickBuilder>> =
 pub static DATA: Lazy<Arc<Mutex<RollingWeeklyData>>> =
     Lazy::new(|| Arc::new(Mutex::new(RollingWeeklyData::new())));
 pub static LATEST_SPOT_PRICE: Lazy<Mutex<f64>> = Lazy::new(|| Mutex::new(0.0));
-pub static STORAGE: Lazy<Mutex<DataStorage>> =
-    Lazy::new(|| Mutex::new(DataStorage::new("trade_data")));
+static STORAGE: OnceCell<Arc<Mutex<DataStorage>>> = OnceCell::new();
 static RELATIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
     Lazy::new(|| Mutex::new(None));
 static LIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
     Lazy::new(|| Mutex::new(None));
 
 // Professional features - initialized from main
-static METRICS: Lazy<Arc<MetricsCollector>> = Lazy::new(|| Arc::new(MetricsCollector::new()));
-static API_BREAKER: Lazy<Arc<CircuitBreaker>> = 
-    Lazy::new(|| Arc::new(CircuitBreaker::new("binance_api")));
-static RATE_LIMITER: Lazy<Arc<RateLimiterManager>> = 
-    Lazy::new(|| Arc::new(RateLimiterManager::new_binance()));
-static HISTORICAL_FETCHER: Lazy<Arc<HistoricalDataFetcher>> = 
-    Lazy::new(|| Arc::new(HistoricalDataFetcher::new(
-        API_BREAKER.clone(),
-        METRICS.clone(),
-        "https://fapi.binance.com".to_string()
-    )));
+static METRICS: OnceCell<Arc<MetricsCollector>> = OnceCell::new();
+static API_BREAKER: OnceCell<Arc<CircuitBreaker>> = OnceCell::new();
+static RATE_LIMITER: OnceCell<Arc<RateLimiterManager>> = OnceCell::new();
+static HISTORICAL_FETCHER: OnceCell<Arc<HistoricalDataFetcher>> = OnceCell::new();
+
+fn metrics() -> Arc<MetricsCollector> {
+    METRICS.get().cloned().unwrap_or_else(|| {
+        let default = Arc::new(MetricsCollector::new());
+        let _ = METRICS.set(default.clone());
+        default
+    })
+}
+
+fn api_breaker() -> Arc<CircuitBreaker> {
+    API_BREAKER.get().cloned().unwrap_or_else(|| {
+        let default = Arc::new(CircuitBreaker::new("binance_api"));
+        let _ = API_BREAKER.set(default.clone());
+        default
+    })
+}
+
+fn rate_limiter() -> Arc<RateLimiterManager> {
+    RATE_LIMITER.get().cloned().unwrap_or_else(|| {
+        let default = Arc::new(RateLimiterManager::new_binance());
+        let _ = RATE_LIMITER.set(default.clone());
+        default
+    })
+}
+
+fn storage() -> Arc<Mutex<DataStorage>> {
+    STORAGE.get().cloned().unwrap_or_else(|| {
+        let default = Arc::new(Mutex::new(DataStorage::new("trade_data")));
+        let _ = STORAGE.set(default.clone());
+        default
+    })
+}
+
+fn historical_fetcher() -> Arc<HistoricalDataFetcher> {
+    HISTORICAL_FETCHER.get().cloned().unwrap_or_else(|| {
+        let fetcher = Arc::new(HistoricalDataFetcher::new(
+            api_breaker(),
+            metrics(),
+            "https://fapi.binance.com".to_string(),
+        ));
+        let _ = HISTORICAL_FETCHER.set(fetcher.clone());
+        fetcher
+    })
+}
+
+/// Provide externally constructed dependencies for the Binance streaming layer.
+pub fn init_binance_metrics(metrics: Arc<MetricsCollector>) {
+    if METRICS.set(metrics).is_err() {
+        tracing::warn!("Binance metrics already initialised; ignoring duplicate init");
+    }
+}
+
+pub fn init_circuit_breaker(breaker: Arc<CircuitBreaker>) {
+    if API_BREAKER.set(breaker).is_err() {
+        tracing::warn!("Binance circuit breaker already initialised; ignoring duplicate init");
+    }
+}
+
+pub fn init_rate_limiter(manager: Arc<RateLimiterManager>) {
+    if RATE_LIMITER.set(manager).is_err() {
+        tracing::warn!("Binance rate limiter already initialised; ignoring duplicate init");
+    }
+}
+
+pub fn init_storage(storage: Arc<Mutex<DataStorage>>) {
+    if STORAGE.set(storage).is_err() {
+        tracing::warn!("Binance storage already initialised; ignoring duplicate init");
+    }
+}
+
+pub fn init_historical_fetcher(fetcher: Arc<HistoricalDataFetcher>) {
+    if HISTORICAL_FETCHER.set(fetcher).is_err() {
+        tracing::warn!("Binance historical fetcher already initialised; ignoring duplicate init");
+    }
+}
 
 // Rate limiting for broadcasts
 static LAST_BROADCAST_TIME: Lazy<Mutex<u64>> = Lazy::new(|| Mutex::new(0));
@@ -158,31 +223,18 @@ pub async fn set_live_tx(tx: tokio::sync::broadcast::Sender<String>) {
     *live_tx = Some(tx);
 }
 
-/// Initialize metrics collector (updates the global static)
-pub fn init_metrics(_metrics: Arc<MetricsCollector>) {
-    // The METRICS static is already a Lazy<Arc<MetricsCollector>>
-    // We can't actually replace it, so we'll just use the provided metrics
-    // in specific places where needed
-    tracing::debug!("Metrics collector initialized");
-}
-
-/// Initialize circuit breaker (updates the global static)
-pub fn init_circuit_breaker(_breaker: Arc<CircuitBreaker>) {
-    // The API_BREAKER static is already a Lazy<Arc<CircuitBreaker>>
-    // We can't actually replace it, so we'll just use the provided breaker
-    // in specific places where needed
-    tracing::debug!("Circuit breaker initialized");
-}
-
 /// Check buffer size and handle overflow
 async fn check_buffer_overflow(buffer_size: usize) -> Result<()> {
     if buffer_size >= MAX_BUFFER_SIZE {
-        METRICS.record_ws_error("buffer", "overflow");
+        metrics().record_ws_error("buffer", "overflow");
         return Err(TradingError::BufferOverflow);
     }
-    
+
     if buffer_size >= BUFFER_CLEANUP_THRESHOLD {
-        warn!("Buffer approaching capacity: {}/{}", buffer_size, MAX_BUFFER_SIZE);
+        warn!(
+            "Buffer approaching capacity: {}/{}",
+            buffer_size, MAX_BUFFER_SIZE
+        );
         // Trigger cleanup in background
         let _ = tokio::spawn(async move {
             let mut buffer = DATA.lock().await;
@@ -192,7 +244,7 @@ async fn check_buffer_overflow(buffer_size: usize) -> Result<()> {
             info!("Buffer cleanup: {} -> {} entries", old_size, new_size);
         });
     }
-    
+
     Ok(())
 }
 
@@ -201,33 +253,36 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
     if last_timestamp == 0 {
         return Ok(()); // No previous data to compare
     }
-    
+
     let gap_ms = current_timestamp.saturating_sub(last_timestamp);
-    
+
     // Ignore small gaps (< 5 seconds)
     if gap_ms < 5000 {
         return Ok(());
     }
-    
+
     // Log significant gaps
     if gap_ms > 60000 {
         // Gap larger than 1 minute
         error!("Large data gap detected: {} ms", gap_ms);
-        METRICS.record_ws_error("data", "large_gap");
-        
+        metrics().record_ws_error("data", "large_gap");
+
         // For very large gaps, return error
         if gap_ms > 3600000 {
             return Err(TradingError::DataGap(last_timestamp, current_timestamp));
         }
     }
-    
+
     info!("Filling data gap of {} ms", gap_ms);
-    
+
     // Use historical fetcher to fill the gap
-    match HISTORICAL_FETCHER.fill_gap("BTCUSDT", last_timestamp, current_timestamp).await {
+    match historical_fetcher()
+        .fill_gap("BTCUSDT", last_timestamp, current_timestamp)
+        .await
+    {
         Ok(trades) => {
             info!("Fetched {} trades to fill gap", trades.len());
-            
+
             // Process historical trades
             for trade in trades {
                 let mut builder = BUILDER.lock().await;
@@ -247,14 +302,14 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
                     if let Some(mut current_data) = builder.get_current_candle_data() {
                         let buffer = DATA.lock().await;
                         current_data = buffer.calculate_relative_values(current_data);
-                        
+
                         // Only send premium update if we have valid premium data
                         if current_data.premium.premium > 0.0 {
                             let premium_msg = WebSocketMessage::PremiumUpdate {
                                 time: current_data.candle_open_time,
                                 value: current_data.premium.premium,
                             };
-                            
+
                             let live_tx = LIVE_TX.lock().await;
                             if let Some(tx) = live_tx.as_ref() {
                                 if let Ok(json) = serde_json::to_string(&premium_msg) {
@@ -265,41 +320,40 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
                     }
                 }
             }
-            
+
             Ok(())
         }
         Err(e) => {
             error!("Failed to fill gap: {}", e);
-            METRICS.record_ws_error("historical", "gap_fill_failed");
+            metrics().record_ws_error("historical", "gap_fill_failed");
             Err(e)
         }
     }
 }
 
-
 /// Process historical trades retrieved from the API
 async fn process_historical_trades(trades: Vec<StoredTrade>) {
     let total_trades = trades.len();
     info!("Processing {} historical trades", total_trades);
-    
+
     let mut processed = 0;
     let mut errors = 0;
-    
+
     for trade in trades {
         // Create a Trade struct to use validation
         // Convert from stored integer format to floating point
         let trade_obj = Trade {
-            price: trade.price as f64 / 100.0,  // 2 decimal places for price
-            quantity: trade.quantity as f64 / 100000000.0,  // 8 decimal places for quantity
+            price: trade.price as f64 / 100.0, // 2 decimal places for price
+            quantity: trade.quantity as f64 / 100000000.0, // 8 decimal places for quantity
             is_buyer_maker: trade.is_buyer_maker,
             timestamp: trade.timestamp,
         };
-        
+
         if !trade_obj.is_valid() {
             errors += 1;
             continue;
         }
-        
+
         let mut builder = BUILDER.lock().await;
         if let Some(total_data) = builder.process_trade(
             trade_obj.price,
@@ -309,13 +363,13 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
             TradeType::Spot,
         ) {
             let mut buffer = DATA.lock().await;
-            
+
             // Check buffer overflow
             if let Err(e) = check_buffer_overflow(buffer.len()).await {
                 error!("Buffer overflow processing historical trades: {}", e);
                 buffer.cleanup_old_data();
             }
-            
+
             let _ = buffer.push(total_data);
             processed += 1;
         } else {
@@ -324,14 +378,14 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
             if let Some(mut current_data) = builder.get_current_candle_data() {
                 let buffer = DATA.lock().await;
                 current_data = buffer.calculate_relative_values(current_data);
-                
+
                 // Only send premium update if we have valid premium data
                 if current_data.premium.premium > 0.0 {
                     let premium_msg = WebSocketMessage::PremiumUpdate {
                         time: current_data.candle_open_time,
                         value: current_data.premium.premium,
                     };
-                    
+
                     let live_tx = LIVE_TX.lock().await;
                     if let Some(tx) = live_tx.as_ref() {
                         if let Ok(json) = serde_json::to_string(&premium_msg) {
@@ -342,16 +396,15 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
             }
         }
     }
-    
-    info!("Processed {}/{} historical trades ({} errors)", 
-          processed, total_trades, errors);
-    
+
+    info!(
+        "Processed {}/{} historical trades ({} errors)",
+        processed, total_trades, errors
+    );
+
     // Update metrics
-    METRICS.record_trade("historical", processed as f64);
+    metrics().record_trade("historical", processed as f64);
 }
-
-
-
 
 /// Broadcasts complete updates for all indicators when data changes
 async fn broadcast_all_updates(total_data: &TotalData) {
@@ -491,64 +544,69 @@ async fn fetch_current_open_interest() -> Result<f64> {
 
     let url = "https://fapi.binance.com/fapi/v1/openInterest?symbol=BTCUSDT";
     let endpoint = "/fapi/v1/openInterest";
-    
+
     // Check rate limit first
-    RATE_LIMITER.acquire(endpoint).await?;
-    
+    rate_limiter().acquire(endpoint).await?;
+
     // Use circuit breaker for API calls
-    API_BREAKER.call(|| async {
-        let timer = PerfTimer::new("binance_api_open_interest");
-        let start = Instant::now();
-        
-        let client = reqwest::Client::new();
-        let response = client
-            .get(url)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-        
-        let status = response.status().as_u16();
-        let duration_ms = start.elapsed().as_millis() as f64;
-        
-        // Record metrics
-        METRICS.record_api_request(endpoint, "GET", duration_ms, status);
-        
-        // Check for rate limiting response
-        if status == 429 {
-            return Err(TradingError::RateLimitExceeded(
-                "Binance API rate limit exceeded (1200/60s)".to_string()
-            ));
-        }
-        
-        if !response.status().is_success() {
-            return Err(TradingError::ApiError(
-                format!("Failed to connect to Binance API: {}", response.status())
-            ));
-        }
-        
-        let data: OpenInterestResponse = response.json().await
-            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-        
-        let oi = data.open_interest.parse::<f64>()
-            .map_err(|_| TradingError::InvalidTradeData(
-                "Invalid open interest value".to_string()
-            ))?;
-        
-        timer.record_histogram("api_request_duration");
-        Ok(oi)
-    }).await
+    api_breaker()
+        .call(|| async {
+            let timer = PerfTimer::new("binance_api_open_interest");
+            let start = Instant::now();
+
+            let client = reqwest::Client::new();
+            let response = client
+                .get(url)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+
+            let status = response.status().as_u16();
+            let duration_ms = start.elapsed().as_millis() as f64;
+
+            // Record metrics
+            metrics().record_api_request(endpoint, "GET", duration_ms, status);
+
+            // Check for rate limiting response
+            if status == 429 {
+                return Err(TradingError::RateLimitExceeded(
+                    "Binance API rate limit exceeded (1200/60s)".to_string(),
+                ));
+            }
+
+            if !response.status().is_success() {
+                return Err(TradingError::ApiError(format!(
+                    "Failed to connect to Binance API: {}",
+                    response.status()
+                )));
+            }
+
+            let data: OpenInterestResponse = response
+                .json()
+                .await
+                .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+
+            let oi = data.open_interest.parse::<f64>().map_err(|_| {
+                TradingError::InvalidTradeData("Invalid open interest value".to_string())
+            })?;
+
+            timer.record_histogram("api_request_duration");
+            Ok(oi)
+        })
+        .await
 }
 
 /// Enhanced main entry point with robust reconnection and data continuity
 pub async fn start_binance_stream() {
     info!("🚀 Starting enhanced Binance stream with data integrity checks");
-    
+
     // Step 1: Check stored data integrity and find gaps
     let mut last_stored_timestamp = 0u64;
     {
-        let storage = STORAGE.lock().await;
-        
+        let storage_handle = storage();
+        let storage = storage_handle.lock().await;
+
         // Load recent data to check for gaps
         let trades = storage.load_today_data().unwrap_or_else(|_| Vec::new());
 
@@ -558,27 +616,31 @@ pub async fn start_binance_stream() {
                 last_stored_timestamp = last_trade.timestamp;
                 info!("📊 Last stored trade timestamp: {}", last_stored_timestamp);
             }
-            
+
             // Check for gaps in stored data
             let mut prev_timestamp = 0u64;
             let mut gaps_found = 0;
-            
+
             for trade in &trades {
                 if prev_timestamp > 0 {
                     let gap = trade.timestamp.saturating_sub(prev_timestamp);
-                    if gap > 60000 { // Gap larger than 1 minute
-                        warn!("Found gap in stored data: {} ms at timestamp {}", gap, trade.timestamp);
+                    if gap > 60000 {
+                        // Gap larger than 1 minute
+                        warn!(
+                            "Found gap in stored data: {} ms at timestamp {}",
+                            gap, trade.timestamp
+                        );
                         gaps_found += 1;
                     }
                 }
                 prev_timestamp = trade.timestamp;
             }
-            
+
             if gaps_found > 0 {
                 warn!("⚠️ Found {} gaps in stored data", gaps_found);
-                METRICS.record_ws_error("startup", "data_gaps_found");
+                metrics().record_ws_error("startup", "data_gaps_found");
             }
-            
+
             info!("🔄 Replaying {} trades from stored data", trades.len());
             drop(storage);
 
@@ -593,13 +655,13 @@ pub async fn start_binance_stream() {
                     TradeType::Spot,
                 ) {
                     let mut buffer = DATA.lock().await;
-                    
+
                     // Check buffer overflow
                     if let Err(e) = check_buffer_overflow(buffer.len()).await {
                         error!("Buffer overflow during startup: {}", e);
                         buffer.cleanup_old_data();
                     }
-                    
+
                     let _ = buffer.push(total_data);
                 }
             }
@@ -609,25 +671,32 @@ pub async fn start_binance_stream() {
             info!("📭 No stored data found, starting fresh");
         }
     }
-    
+
     // Step 2: Check for gap between stored data and current time
     if last_stored_timestamp > 0 {
         let current_time = current_unix_time();
         let gap_ms = current_time.saturating_sub(last_stored_timestamp);
-        
-        if gap_ms > 60000 { // Gap larger than 1 minute
-            warn!("Gap detected between stored data and current time: {} ms", gap_ms);
-            
+
+        if gap_ms > 60000 {
+            // Gap larger than 1 minute
+            warn!(
+                "Gap detected between stored data and current time: {} ms",
+                gap_ms
+            );
+
             // Backfill the gap
-            info!("🔄 Backfilling gap from {} to {}", last_stored_timestamp, current_time);
-            
+            info!(
+                "🔄 Backfilling gap from {} to {}",
+                last_stored_timestamp, current_time
+            );
+
             match detect_and_fill_gap(last_stored_timestamp, current_time).await {
                 Ok(()) => info!("✅ Gap successfully filled"),
                 Err(e) => error!("❌ Failed to fill gap: {}", e),
             }
         }
     }
-    
+
     // Step 3: Fetch initial open interest with rate limiting
     {
         match fetch_current_open_interest().await {
@@ -635,13 +704,13 @@ pub async fn start_binance_stream() {
                 info!("📊 Initial open interest: {} BTC", oi);
                 let mut builder = BUILDER.lock().await;
                 builder.update_open_interest(oi);
-                
+
                 // Update metrics
-                METRICS.update_business_metrics(0.0, oi, 0.0, 0.0);
+                metrics().update_business_metrics(0.0, oi, 0.0, 0.0);
             }
             Err(e) => {
                 warn!("⚠️ Failed to fetch initial open interest: {}", e);
-                
+
                 // If rate limited, wait before continuing
                 if matches!(e, TradingError::RateLimitExceeded { .. }) {
                     warn!("Rate limited on startup, waiting 60 seconds");
@@ -674,7 +743,7 @@ async fn start_enhanced_spot_stream() {
         match connection_manager.connect().await {
             Ok(ws_stream) => {
                 info!("[SPOT] Connected to Binance trade stream");
-                METRICS.set_connection_count(1.0);
+                metrics().set_connection_count(1.0);
 
                 // Check for gap and fill if needed
                 let state = connection_manager.get_state().await;
@@ -714,8 +783,8 @@ async fn start_enhanced_spot_stream() {
                             match msg {
                                 Some(Ok(Message::Text(text))) => {
                                     // Record WebSocket message metric
-                                    METRICS.record_ws_message("spot");
-                                    
+                                    metrics().record_ws_message("spot");
+
                                     // Parse the stream message to determine event type
                                     if let Ok(stream_msg) = serde_json::from_str::<StreamMessage>(&text) {
                                         if stream_msg.stream.contains("@trade") {
@@ -723,17 +792,17 @@ async fn start_enhanced_spot_stream() {
                                             if let Ok(raw_trade) = serde_json::from_value::<SpotTrade>(stream_msg.data) {
                                                 let trade: Trade = raw_trade.into();
                                         let timer = PerfTimer::new("spot_trade_processing");
-                                        
+
                                         // Validate trade data
                                         if !trade.is_valid() {
                                             warn!("[SPOT] Invalid trade data received");
-                                            METRICS.record_ws_error("spot", "invalid_trade_data");
+                                            metrics().record_ws_error("spot", "invalid_trade_data");
                                             continue;
                                         }
-                                        
+
                                         // Log trade details for debugging
                                         trade.log_details("SPOT");
-                                        
+
                                         // Check for data gaps
                                         {
                                             let state = connection_manager.get_state().await;
@@ -741,7 +810,7 @@ async fn start_enhanced_spot_stream() {
                                                 let gap = trade.timestamp.saturating_sub(state.last_trade_timestamp);
                                                 if gap > 10000 { // Gap larger than 10 seconds
                                                     warn!("[SPOT] Gap detected: {} ms", gap);
-                                                    
+
                                                     // Try to fill the gap in background
                                                     let last_ts = state.last_trade_timestamp;
                                                     let current_ts = trade.timestamp;
@@ -759,7 +828,8 @@ async fn start_enhanced_spot_stream() {
 
                                         // Store trade to disk
                                         {
-                                            let storage = STORAGE.lock().await;
+                                            let storage_handle = storage();
+                                            let storage = storage_handle.lock().await;
                                             // Convert to integer format for storage
                                             let stored_trade = StoredTrade::new(
                                                 (trade.price * 100.0) as u64,  // 2 decimal places
@@ -781,7 +851,7 @@ async fn start_enhanced_spot_stream() {
                                         // Process trade
                                         let mut builder = BUILDER.lock().await;
                                         let mut buffer = DATA.lock().await;
-                                        
+
                                         // Check buffer overflow before processing
                                         if let Err(e) = check_buffer_overflow(buffer.len()).await {
                                             error!("[SPOT] Buffer overflow: {}", e);
@@ -811,14 +881,14 @@ async fn start_enhanced_spot_stream() {
                                             // Get current candle data which includes updated spot price
                                             if let Some(mut current_data) = builder.get_current_candle_data() {
                                                 current_data = buffer.calculate_relative_values(current_data);
-                                                
+
                                                 // Only send premium update if we have valid premium data
                                                 if current_data.premium.premium > 0.0 {
                                                     let premium_msg = WebSocketMessage::PremiumUpdate {
                                                         time: current_data.candle_open_time,
                                                         value: current_data.premium.premium,
                                                     };
-                                                    
+
                                                     let live_tx = LIVE_TX.lock().await;
                                                     if let Some(tx) = live_tx.as_ref() {
                                                         if let Ok(json) = serde_json::to_string(&premium_msg) {
@@ -828,48 +898,48 @@ async fn start_enhanced_spot_stream() {
                                                 }
                                             }
                                         }
-                                        
-                                        // Record trade processing metrics  
-                                        METRICS.record_trade("spot", timer.elapsed_micros() as f64);
+
+                                        // Record trade processing metrics
+                                        metrics().record_trade("spot", timer.elapsed_micros() as f64);
                                             }
                                         } else if stream_msg.stream.contains("@bookTicker") {
                                             // Handle book ticker event for bid/ask prices
                                             if let Ok(book_ticker) = serde_json::from_value::<BookTicker>(stream_msg.data) {
                                                 let bid = book_ticker.bid_price.parse::<f64>().unwrap_or(0.0);
                                                 let ask = book_ticker.ask_price.parse::<f64>().unwrap_or(0.0);
-                                                
+
                                                 // Update the builder with order book data
                                                 let mut builder = BUILDER.lock().await;
                                                 builder.update_order_book(bid, ask);
-                                                
+
                                                 debug!("[SPOT] Updated order book: bid={:.2}, ask={:.2}", bid, ask);
                                             }
                                         }
                                     } else {
-                                        METRICS.record_ws_error("spot", "invalid_stream_format");
+                                        metrics().record_ws_error("spot", "invalid_stream_format");
                                     }
                                 }
                                 Some(Ok(Message::Ping(payload))) => {
-                                    METRICS.record_ws_message("spot_ping");
+                                    metrics().record_ws_message("spot_ping");
                                     if let Err(e) = write.send(Message::Pong(payload)).await {
                                         error!("Error sending SPOT pong: {}", e);
-                                        METRICS.record_ws_error("spot", "pong_failed");
+                                        metrics().record_ws_error("spot", "pong_failed");
                                         break;
                                     }
                                 }
                                 Some(Ok(Message::Close(frame))) => {
                                     warn!("SPOT stream closed: {:?}", frame);
-                                    METRICS.record_ws_error("spot", "connection_closed");
+                                    metrics().record_ws_error("spot", "connection_closed");
                                     break;
                                 }
                                 Some(Err(e)) => {
                                     error!("WebSocket error on SPOT stream: {}", e);
-                                    METRICS.record_ws_error("spot", &e.to_string());
+                                    metrics().record_ws_error("spot", &e.to_string());
                                     break;
                                 }
                                 None => {
                                     warn!("SPOT stream ended");
-                                    METRICS.record_ws_error("spot", "stream_ended");
+                                    metrics().record_ws_error("spot", "stream_ended");
                                     break;
                                 }
                                 _ => {}
@@ -888,7 +958,7 @@ async fn start_enhanced_spot_stream() {
                 }
 
                 warn!("[SPOT] Disconnected from Binance stream");
-                METRICS.set_connection_count(0.0);
+                metrics().set_connection_count(0.0);
             }
             Err(e) => {
                 error!("[SPOT] Failed to connect: {}", e);
@@ -988,7 +1058,7 @@ async fn start_enhanced_futures_stream() {
         match connection_manager.connect().await {
             Ok(ws_stream) => {
                 info!("[FUTURES] Connected to Binance stream");
-                METRICS.set_connection_count(2.0); // Both spot and futures connected
+                metrics().set_connection_count(2.0); // Both spot and futures connected
 
                 // Check for gap and fill if needed (futures trades are less critical)
                 let state = connection_manager.get_state().await;
@@ -1013,8 +1083,8 @@ async fn start_enhanced_futures_stream() {
                         msg = read.next() => {
                             match msg {
                                 Some(Ok(Message::Text(text))) => {
-                                    METRICS.record_ws_message("futures");
-                                    
+                                    metrics().record_ws_message("futures");
+
                                     if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
                                         let stream_type = parsed["stream"].as_str().unwrap_or("");
                                         let data_field = &parsed["data"];
@@ -1054,9 +1124,9 @@ async fn start_enhanced_futures_stream() {
                                                         "[PERP TRADE] Pushed new TotalData for current_time={} with {} trades",
                                                         total_data.current_time, total_data.tape.number_of_trades
                                                     );
-                                                    
+
                                                     // Update business metrics
-                                                    METRICS.update_business_metrics(
+                                                    metrics().update_business_metrics(
                                                         total_data.candle.close,
                                                         total_data.imbalance.open_interest,
                                                         total_data.spot_pressure.value,
@@ -1092,18 +1162,18 @@ async fn start_enhanced_futures_stream() {
                                                         }
                                                     }
                                                 }
-                                                
+
                                                 // Record trade processing metrics
-                                                METRICS.record_trade("futures", timer.elapsed_micros() as f64);
+                                                metrics().record_trade("futures", timer.elapsed_micros() as f64);
                                             } else {
-                                                METRICS.record_ws_error("futures", "invalid_trade_format");
+                                                metrics().record_ws_error("futures", "invalid_trade_format");
                                             }
                                         } else if stream_type.ends_with("@bookTicker") {
                                             // Handle futures book ticker for better price discovery
                                             if let Ok(book_ticker) = serde_json::from_value::<BookTicker>(data_field.clone()) {
                                                 let bid = book_ticker.bid_price.parse::<f64>().unwrap_or(0.0);
                                                 let ask = book_ticker.ask_price.parse::<f64>().unwrap_or(0.0);
-                                                
+
                                                 // Note: We could track futures bid/ask separately if needed
                                                 debug!("[FUTURES] Book ticker: bid={:.2}, ask={:.2}", bid, ask);
                                             }
@@ -1112,30 +1182,30 @@ async fn start_enhanced_futures_stream() {
                                             debug!("[FUTURES] Mark price update received");
                                         }
                                     } else {
-                                        METRICS.record_ws_error("futures", "invalid_json");
+                                        metrics().record_ws_error("futures", "invalid_json");
                                     }
                                 }
                                 Some(Ok(Message::Ping(payload))) => {
-                                    METRICS.record_ws_message("futures_ping");
+                                    metrics().record_ws_message("futures_ping");
                                     if let Err(e) = write.send(Message::Pong(payload)).await {
                                         error!("Error sending FUTURES pong: {}", e);
-                                        METRICS.record_ws_error("futures", "pong_failed");
+                                        metrics().record_ws_error("futures", "pong_failed");
                                         break;
                                     }
                                 }
                                 Some(Ok(Message::Close(frame))) => {
                                     warn!("FUTURES stream closed: {:?}", frame);
-                                    METRICS.record_ws_error("futures", "connection_closed");
+                                    metrics().record_ws_error("futures", "connection_closed");
                                     break;
                                 }
                                 Some(Err(e)) => {
                                     error!("WebSocket error on FUTURES stream: {}", e);
-                                    METRICS.record_ws_error("futures", &e.to_string());
+                                    metrics().record_ws_error("futures", &e.to_string());
                                     break;
                                 }
                                 None => {
                                     warn!("FUTURES stream ended");
-                                    METRICS.record_ws_error("futures", "stream_ended");
+                                    metrics().record_ws_error("futures", "stream_ended");
                                     break;
                                 }
                                 _ => {}
@@ -1152,7 +1222,7 @@ async fn start_enhanced_futures_stream() {
                 }
 
                 warn!("[FUTURES] Disconnected from Binance stream");
-                METRICS.set_connection_count(1.0); // Only spot connected
+                metrics().set_connection_count(1.0); // Only spot connected
             }
             Err(e) => {
                 error!("[FUTURES] Failed to connect: {}", e);

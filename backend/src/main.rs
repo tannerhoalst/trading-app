@@ -20,7 +20,7 @@
 )]
 
 //! High-performance cryptocurrency trading backend optimized for ultra-low latency.
-//! 
+//!
 //! This backend provides real-time market data collection, processing, and distribution
 //! with Jane Street-tier performance and reliability standards.
 
@@ -40,10 +40,13 @@ mod metrics;
 mod rate_limiter;
 
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex};
 
 // Always use the enhanced implementation with automatic reconnection
-use websocket::binance::{init_circuit_breaker, init_metrics as init_binance_metrics, set_live_tx, set_relative_tx, start_binance_stream, DATA};
+use websocket::binance::{
+    init_binance_metrics, init_circuit_breaker, init_historical_fetcher, init_rate_limiter,
+    init_storage, set_live_tx, set_relative_tx, start_binance_stream, DATA,
+};
 
 use websocket::outbound::{run_ws_server, AppState};
 
@@ -56,6 +59,7 @@ use {
     metrics::MetricsCollector,
     metrics_exporter_prometheus::PrometheusBuilder,
     rate_limiter::RateLimiterManager,
+    storage::DataStorage,
     tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer},
 };
 
@@ -94,9 +98,12 @@ fn init_metrics(config: &Config) -> Result<()> {
         PrometheusBuilder::new()
             .with_http_listener(([0, 0, 0, 0], config.monitoring.metrics_port))
             .install()
-            .map_err(|e| error::TradingError::SystemError(
-                format!("Failed to install Prometheus metrics: {}", e)
-            ))?;
+            .map_err(|e| {
+                error::TradingError::SystemError(format!(
+                    "Failed to install Prometheus metrics: {}",
+                    e
+                ))
+            })?;
 
         tracing::info!(
             "Prometheus metrics available at http://0.0.0.0:{}/metrics",
@@ -110,7 +117,7 @@ fn init_metrics(config: &Config) -> Result<()> {
 async fn main() -> Result<()> {
     // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();
-    
+
     // Handle CLI commands
     if args.len() > 1 {
         match args[1].as_str() {
@@ -150,22 +157,21 @@ async fn main() -> Result<()> {
             }
             "backfill" => {
                 // Handle backfill command
-                let hours = args.get(2)
+                let hours = args
+                    .get(2)
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(24);
-                let symbol = args.get(3)
-                    .map(|s| s.as_str())
-                    .unwrap_or("BTCUSDT");
-                
+                let symbol = args.get(3).map(|s| s.as_str()).unwrap_or("BTCUSDT");
+
                 println!("Starting backfill for {} hours of {}...", hours, symbol);
-                
+
                 // Load config and setup logging
                 let config = Config::from_env()
                     .or_else(|_| Config::from_file("config.toml"))
                     .unwrap_or_default();
                 init_logging(&config);
                 init_metrics(&config)?;
-                
+
                 // Create necessary components
                 let metrics = Arc::new(MetricsCollector::new());
                 let circuit_breaker = Arc::new(CircuitBreaker::new("binance_api"));
@@ -174,15 +180,15 @@ async fn main() -> Result<()> {
                     metrics,
                     "https://fapi.binance.com".to_string(),
                 );
-                
+
                 // Run backfill
                 let runtime = tokio::runtime::Runtime::new()?;
                 let result = runtime.block_on(fetcher.backfill(symbol, hours));
-                
+
                 match result {
                     Ok(trades) => {
                         println!("✅ Backfill completed: {} trades fetched", trades.len());
-                        
+
                         // Store trades
                         println!("  Storing {} trades...", trades.len());
                         // Storage functionality would go here
@@ -201,22 +207,22 @@ async fn main() -> Result<()> {
                     .or_else(|_| Config::from_file("config.toml"))
                     .unwrap_or_default();
                 init_logging(&config);
-                
+
                 println!("Running comprehensive health check...");
-                
+
                 let metrics = Arc::new(MetricsCollector::new());
                 let health_manager = Arc::new(HealthManager::new(metrics.clone()));
-                
+
                 let runtime = tokio::runtime::Runtime::new()?;
                 let status = runtime.block_on(health_manager.check_health());
                 let system_health = health_manager.get_system_health();
-                
+
                 println!("\n📊 Health Check Results:");
                 println!("Status: {:?}", status);
                 println!("Uptime: {} seconds", system_health.uptime_seconds);
                 println!("Memory Usage: {:.2} MB", system_health.memory_usage_mb);
                 println!("CPU Usage: {:.2}%", system_health.cpu_usage_percent);
-                
+
                 // Check if buffer is empty
                 println!("\nBuffer Status:");
                 let buffer = &*DATA;
@@ -224,7 +230,7 @@ async fn main() -> Result<()> {
                 println!("  Empty: {}", data.is_empty());
                 println!("  Size: {} entries", data.len);
                 drop(data);
-                
+
                 println!("\nComponents:");
                 for component in &system_health.components {
                     println!("  - {}: {:?}", component.name, component.status);
@@ -232,19 +238,19 @@ async fn main() -> Result<()> {
                         println!("    {}", msg);
                     }
                 }
-                
+
                 return Ok(());
             }
             "reset-limits" => {
                 // Reset rate limits command
                 println!("Resetting rate limits...");
-                
+
                 let rate_limiter = Arc::new(RateLimiterManager::new_binance());
-                
+
                 // Reset rate limiters
                 drop(rate_limiter);
                 println!("  Rate limiters reset");
-                
+
                 println!("✅ All rate limits reset");
                 return Ok(());
             }
@@ -254,28 +260,28 @@ async fn main() -> Result<()> {
                     .or_else(|_| Config::from_file("config.toml"))
                     .unwrap_or_default();
                 init_logging(&config);
-                
+
                 println!("📈 System Metrics:");
-                
+
                 let metrics = Arc::new(MetricsCollector::new());
                 let rate_limiter = Arc::new(RateLimiterManager::new_binance());
-                
+
                 // Show uptime
                 println!("\nUptime: {} seconds", metrics.uptime_seconds());
-                
+
                 // Show rate limiter metrics
                 println!("\nRate Limiter Status:");
                 let limiter_metrics = rate_limiter.get_metrics();
                 for (endpoint, current, remaining) in limiter_metrics {
                     println!("  {}: {} used, {} remaining", endpoint, current, remaining);
                 }
-                
+
                 // Show basic metrics
                 println!("\nMetrics:");
                 println!("  Uptime: {} seconds", metrics.uptime_seconds());
                 metrics.update_system_metrics();
                 println!("  System metrics updated");
-                
+
                 return Ok(());
             }
             "--version" | "-v" => {
@@ -310,13 +316,16 @@ async fn main() -> Result<()> {
             }
         }
     }
-    
+
     // Load configuration
     let config = Config::from_env()
         .or_else(|_| Config::from_file("config.toml"))
         .unwrap_or_else(|_| {
             println!("No configuration found, using defaults");
-            println!("Tip: Run '{} config generate' to create a config file", args.get(0).unwrap_or(&"backend".to_string()));
+            println!(
+                "Tip: Run '{} config generate' to create a config file",
+                args.get(0).unwrap_or(&"backend".to_string())
+            );
             Config::default()
         });
 
@@ -328,29 +337,45 @@ async fn main() -> Result<()> {
         env!("CARGO_PKG_VERSION")
     );
     tracing::info!("Configuration loaded: {:?}", config);
-    
+
     // Show startup diagnostics
     tracing::info!("System Diagnostics:");
-    tracing::info!("  - Memory limit: {} MB", config.performance.memory_limit_mb);
-    tracing::info!("  - Channel buffer size: {}", config.performance.channel_buffer_size);
-    tracing::info!("  - Health check interval: {} seconds", config.monitoring.health_check_interval_secs);
+    tracing::info!(
+        "  - Memory limit: {} MB",
+        config.performance.memory_limit_mb
+    );
+    tracing::info!(
+        "  - Channel buffer size: {}",
+        config.performance.channel_buffer_size
+    );
+    tracing::info!(
+        "  - Health check interval: {} seconds",
+        config.monitoring.health_check_interval_secs
+    );
     tracing::info!("  - Metrics enabled: {}", config.monitoring.metrics_enabled);
-    
+
     // Initialize metrics
     init_metrics(&config)?;
     let metrics_collector = Arc::new(MetricsCollector::new());
+    let data_storage = Arc::new(Mutex::new(DataStorage::new(&config.storage.data_dir)));
 
     // Initialize health manager
     let health_manager = Arc::new(HealthManager::new(metrics_collector.clone()));
-    
+
     // Initialize rate limiter manager
     let rate_limiter_manager = Arc::new(RateLimiterManager::new_binance());
-    
+    init_rate_limiter(rate_limiter_manager.clone());
+
     // Check initial rate limiter state
     tracing::info!("Rate Limiter initialized with Binance API limits");
     let rate_metrics = rate_limiter_manager.get_metrics();
     for (endpoint, current, remaining) in rate_metrics {
-        tracing::debug!("  Rate limit [{}]: {} used, {} remaining", endpoint, current, remaining);
+        tracing::debug!(
+            "  Rate limit [{}]: {} used, {} remaining",
+            endpoint,
+            current,
+            remaining
+        );
     }
 
     // Create circuit breakers for external services
@@ -366,12 +391,17 @@ async fn main() -> Result<()> {
     ));
 
     health_manager.register_circuit_breaker(binance_api_breaker.clone());
-    
+
     // Initialize binance module with metrics and circuit breaker
     init_binance_metrics(metrics_collector.clone());
     init_circuit_breaker(binance_api_breaker.clone());
+    init_storage(data_storage.clone());
+    init_historical_fetcher(Arc::new(HistoricalDataFetcher::new(
+        binance_api_breaker.clone(),
+        metrics_collector.clone(),
+        config.binance.api_base_url.clone(),
+    )));
 
-    
     // Initialize shared broadcast channels with configured buffer size
     let (tx, _) = broadcast::channel(config.performance.channel_buffer_size);
     let (relative_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
@@ -398,7 +428,7 @@ async fn main() -> Result<()> {
                 let _ = interval.tick().await;
                 let status = health_manager.check_health().await;
                 let system_health = health_manager.get_system_health();
-                
+
                 // Log comprehensive health information
                 tracing::debug!(
                     "Health check: {:?}, Uptime: {}s, Memory: {:.1}MB, Components: {}",
@@ -423,19 +453,21 @@ async fn main() -> Result<()> {
         });
     }
 
-    
-    // Start HTTP API server with health and admin endpoints  
+    // Start HTTP API server with health and admin endpoints
     {
         let health_manager = health_manager.clone();
         let server_config = config.server.clone();
         let metrics_collector = metrics_collector.clone();
-        let api_breaker = binance_api_breaker.clone();
-        
+        let storage = data_storage.clone();
+
         let _ = tokio::spawn(async move {
             use axum::Router;
 
             let app = Router::new()
-                .nest("/api", router::create_api_router_with_metrics(metrics_collector, api_breaker))
+                .nest(
+                    "/api",
+                    router::create_api_router_with_metrics(metrics_collector, storage),
+                )
                 .merge(health::health_routes(health_manager));
 
             let addr = format!("{}:{}", server_config.host, server_config.port);
@@ -453,7 +485,9 @@ async fn main() -> Result<()> {
     }
 
     // Start WebSocket server for frontend
-    let _ = tokio::spawn(run_ws_server(app_state.clone()));
+    let ws_host = config.server.host.clone();
+    let ws_port = config.server.ws_port;
+    let _ = tokio::spawn(run_ws_server(app_state.clone(), ws_host, ws_port));
 
     // Monitor memory usage and trigger cleanup if needed
     {
@@ -489,15 +523,17 @@ async fn main() -> Result<()> {
     let _ = tokio::spawn(async move {
         // Initial delay to ensure all systems are ready
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        
+
         loop {
             tracing::info!("Starting Binance streams...");
             start_binance_stream().await;
-            
+
             // If we reach here, the stream ended unexpectedly
-            tracing::error!("Binance streams ended unexpectedly, restarting in {} ms", 
-                binance_config.reconnect_delay_ms);
-            
+            tracing::error!(
+                "Binance streams ended unexpectedly, restarting in {} ms",
+                binance_config.reconnect_delay_ms
+            );
+
             tokio::time::sleep(std::time::Duration::from_millis(
                 binance_config.reconnect_delay_ms,
             ))
