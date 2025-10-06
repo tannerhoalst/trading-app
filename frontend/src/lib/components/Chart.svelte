@@ -32,7 +32,7 @@
 	
 	// Track the current candle time to know when to create new vs update
 	const debugLog = (...args) => {
-		if (import.meta?.env?.MODE === 'development') {
+		if (typeof import.meta !== 'undefined' && import.meta.env.MODE === 'development') {
 			console.debug(...args);
 		}
 	};

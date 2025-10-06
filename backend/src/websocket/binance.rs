@@ -1,6 +1,7 @@
 use futures_util::{SinkExt, StreamExt};
 use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
+use std::convert::TryFrom;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -90,25 +91,57 @@ impl Trade {
     }
 }
 
-impl From<SpotTrade> for Trade {
-    fn from(st: SpotTrade) -> Self {
-        Self {
-            price: st.price.parse().unwrap_or(0.0),
-            quantity: st.quantity.parse().unwrap_or(0.0),
+impl TryFrom<SpotTrade> for Trade {
+    type Error = TradingError;
+
+    fn try_from(st: SpotTrade) -> Result<Self> {
+        let price = st.price.parse::<f64>().map_err(|_| {
+            TradingError::InvalidTradeData(format!("Invalid spot price: {}", st.price))
+        })?;
+        let quantity = st.quantity.parse::<f64>().map_err(|_| {
+            TradingError::InvalidTradeData(format!("Invalid spot quantity: {}", st.quantity))
+        })?;
+
+        if price <= 0.0 || quantity <= 0.0 {
+            return Err(TradingError::InvalidTradeData(format!(
+                "Non-positive spot trade values p={} q={}",
+                price, quantity
+            )));
+        }
+
+        Ok(Self {
+            price,
+            quantity,
             is_buyer_maker: st.is_buyer_maker,
             timestamp: st.trade_time,
-        }
+        })
     }
 }
 
-impl From<PerpTrade> for Trade {
-    fn from(pt: PerpTrade) -> Self {
-        Self {
-            price: pt.price.parse().unwrap_or(0.0),
-            quantity: pt.quantity.parse().unwrap_or(0.0),
+impl TryFrom<PerpTrade> for Trade {
+    type Error = TradingError;
+
+    fn try_from(pt: PerpTrade) -> Result<Self> {
+        let price = pt.price.parse::<f64>().map_err(|_| {
+            TradingError::InvalidTradeData(format!("Invalid perp price: {}", pt.price))
+        })?;
+        let quantity = pt.quantity.parse::<f64>().map_err(|_| {
+            TradingError::InvalidTradeData(format!("Invalid perp quantity: {}", pt.quantity))
+        })?;
+
+        if price <= 0.0 || quantity <= 0.0 {
+            return Err(TradingError::InvalidTradeData(format!(
+                "Non-positive perp trade values p={} q={}",
+                price, quantity
+            )));
+        }
+
+        Ok(Self {
+            price,
+            quantity,
             is_buyer_maker: pt.is_buyer_maker,
             timestamp: pt.trade_time,
-        }
+        })
     }
 }
 
@@ -790,7 +823,14 @@ async fn start_enhanced_spot_stream() {
                                         if stream_msg.stream.contains("@trade") {
                                             // Handle trade event
                                             if let Ok(raw_trade) = serde_json::from_value::<SpotTrade>(stream_msg.data) {
-                                                let trade: Trade = raw_trade.into();
+                                                let trade = match Trade::try_from(raw_trade) {
+                                                    Ok(trade) => trade,
+                                                    Err(err) => {
+                                                        warn!("[SPOT] Invalid trade payload: {}", err);
+                                                        metrics().record_ws_error("spot", "invalid_trade_parse");
+                                                        continue;
+                                                    }
+                                                };
                                         let timer = PerfTimer::new("spot_trade_processing");
 
                                         // Validate trade data
@@ -1091,7 +1131,14 @@ async fn start_enhanced_futures_stream() {
 
                                         if stream_type.ends_with("@trade") {
                                             if let Ok(raw_trade) = serde_json::from_value::<PerpTrade>(data_field.clone()) {
-                                                let trade: Trade = raw_trade.into();
+                                                let trade = match Trade::try_from(raw_trade) {
+                                                    Ok(trade) => trade,
+                                                    Err(err) => {
+                                                        warn!("[FUTURES] Invalid trade payload: {}", err);
+                                                        metrics().record_ws_error("futures", "invalid_trade_parse");
+                                                        continue;
+                                                    }
+                                                };
                                                 let timer = PerfTimer::new("futures_trade_processing");
 
                                                 // Update connection manager's last timestamp

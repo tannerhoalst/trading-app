@@ -22,7 +22,7 @@ import { MonteCarloPaths } from './MonteCarloPaths.js';
 import { ProbabilityCone } from './ProbabilityCone.js';
 import { StochasticDashboard } from './StochasticDashboard.js';
 
-const isDev = import.meta?.env?.MODE === 'development';
+const isDev = typeof import.meta !== 'undefined' && import.meta.env.MODE === 'development';
 const debug = (...args) => {
   if (isDev) {
     console.debug(...args);

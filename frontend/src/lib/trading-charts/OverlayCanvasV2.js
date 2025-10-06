@@ -4,7 +4,7 @@
  * Handles pan, zoom, and crosshair following TradingView patterns
  */
 
-import { Crosshair } from './Crosshair.js';
+import { Crosshair } from './crosshair.js';
 
 export class OverlayCanvasV2 {
   constructor(canvas, chartRenderer) {

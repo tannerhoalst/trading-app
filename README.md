@@ -1,7 +1,3 @@
-# CLAUDE.md
-
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## Project Overview
 
 A real-time cryptocurrency trading data platform that collects, stores, and visualizes Bitcoin trading data from Binance. Built for 24/7 operation on a Raspberry Pi with a web-based frontend for monitoring.
@@ -95,18 +91,6 @@ python scripts/sync_from_pi.py --pi raspberrypi.local --continuous 60
 
 # Backfill historical data from Binance
 python scripts/fetch_historical.py --hours 48
-```
-
-### Raspberry Pi Deployment
-```bash
-# One-command setup on Pi
-./scripts/pi_complete_setup.sh
-
-# Check collector status
-ssh pi@raspberrypi.local ~/check_collector.sh
-
-# Update deployment
-ssh pi@raspberrypi.local ~/update_trading_app.sh
 ```
 
 ## Key Technical Details
