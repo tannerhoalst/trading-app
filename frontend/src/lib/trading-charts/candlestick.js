@@ -41,6 +41,25 @@ export class Candlestick {
 	}
 
 	/**
+	 * Align a rectangle horizontally to the device pixel grid
+	 * @param {number} center - Desired center X in CSS pixels
+	 * @param {number} width - Desired width in CSS pixels
+	 * @param {number} dpr - Device pixel ratio
+	 * @param {number} [minPhysicalPx=1] - Minimum width in physical pixels
+	 * @returns {{left:number,width:number,center:number}}
+	 */
+	alignRect(center, width, dpr, minPhysicalPx = 1) {
+		const minCssWidth = minPhysicalPx / dpr;
+		const targetWidth = Math.max(width, minCssWidth);
+		const widthDevice = Math.max(minPhysicalPx, Math.round(targetWidth * dpr));
+		const alignedWidth = widthDevice / dpr;
+		const leftDevice = Math.round((center - alignedWidth / 2) * dpr);
+		const left = leftDevice / dpr;
+		const alignedCenter = left + alignedWidth / 2;
+		return { left, width: alignedWidth, center: alignedCenter };
+	}
+
+	/**
 	 * Get optimal wick width based on bar width and DPR
 	 */
 	getWickWidth(barWidth, dpr) {
@@ -135,29 +154,34 @@ export class Candlestick {
 			closeY = center + halfHeight;
 		}
 
-		// Calculate body position and width
+		// Calculate body position and width (align to device pixels)
 		const bodyWidth = Math.max(1, barWidth * 0.8); // 80% of available width
-		const bodyLeft = x - bodyWidth / 2;
+		const alignedBody = this.alignRect(x, bodyWidth, dpr);
+		const bodyLeft = alignedBody.left;
+		const bodyAlignedWidth = alignedBody.width;
+		x = alignedBody.center;
 
 		// Draw wicks first (behind body)
 		const wickWidth = this.getWickWidth(barWidth, dpr);
-		const wickX = x - wickWidth / 2;
+		const alignedWick = this.alignRect(x, wickWidth, dpr);
+		const wickX = alignedWick.left;
+		const wickAlignedWidth = alignedWick.width;
 
 		ctx.fillStyle = isUp ? this.colors.upWick : this.colors.downWick;
 
 		// Upper wick
 		if (highY < bodyTop) {
-			ctx.fillRect(wickX, highY, wickWidth, bodyTop - highY);
+			ctx.fillRect(wickX, highY, wickAlignedWidth, bodyTop - highY);
 		}
 
 		// Lower wick
 		if (lowY > bodyBottom) {
-			ctx.fillRect(wickX, bodyBottom, wickWidth, lowY - bodyBottom);
+			ctx.fillRect(wickX, bodyBottom, wickAlignedWidth, lowY - bodyBottom);
 		}
 
 		// Draw body
 		ctx.fillStyle = isUp ? this.colors.upBody : this.colors.downBody;
-		ctx.fillRect(bodyLeft, bodyTop, bodyWidth, bodyHeight);
+		ctx.fillRect(bodyLeft, bodyTop, bodyAlignedWidth, bodyHeight);
 	}
 
 	/**
@@ -192,24 +216,29 @@ export class Candlestick {
 			bodyHeight = this.minBodyHeight;
 		}
 
-		// Calculate body position and width
+		// Calculate body position and width (align to device pixels)
 		const bodyWidth = Math.max(1, barWidth * 0.8);
-		const bodyLeft = x - bodyWidth / 2;
+		const alignedBody = this.alignRect(x, bodyWidth, dpr);
+		const bodyLeft = alignedBody.left;
+		const bodyAlignedWidth = alignedBody.width;
+		x = alignedBody.center;
 
 		// Draw wicks
 		const wickWidth = this.getWickWidth(barWidth, dpr);
-		const wickX = x - wickWidth / 2;
+		const alignedWick = this.alignRect(x, wickWidth, dpr);
+		const wickX = alignedWick.left;
+		const wickAlignedWidth = alignedWick.width;
 
 		ctx.fillStyle = isUp ? this.colors.upWick : this.colors.downWick;
 
 		// Upper wick
 		if (highY < bodyTop) {
-			ctx.fillRect(wickX, highY, wickWidth, bodyTop - highY);
+			ctx.fillRect(wickX, highY, wickAlignedWidth, bodyTop - highY);
 		}
 
 		// Lower wick
 		if (lowY > bodyBottom) {
-			ctx.fillRect(wickX, bodyBottom, wickWidth, lowY - bodyBottom);
+			ctx.fillRect(wickX, bodyBottom, wickAlignedWidth, lowY - bodyBottom);
 		}
 
 		// Draw body - hollow for up, filled for down
@@ -217,11 +246,11 @@ export class Candlestick {
 			// Hollow body for up candles
 			ctx.strokeStyle = this.colors.upBorder;
 			ctx.lineWidth = this.borderWidth / dpr;
-			ctx.strokeRect(bodyLeft, bodyTop, bodyWidth, bodyHeight);
+			ctx.strokeRect(bodyLeft, bodyTop, bodyAlignedWidth, bodyHeight);
 		} else {
 			// Filled body for down candles
 			ctx.fillStyle = this.colors.downBody;
-			ctx.fillRect(bodyLeft, bodyTop, bodyWidth, bodyHeight);
+			ctx.fillRect(bodyLeft, bodyTop, bodyAlignedWidth, bodyHeight);
 		}
 	}
 
