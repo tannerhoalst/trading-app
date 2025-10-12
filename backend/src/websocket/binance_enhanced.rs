@@ -462,7 +462,13 @@ async fn start_enhanced_spot_stream() {
 
         // Handle reconnection
         match connection_manager.handle_reconnection().await {
-            Ok(_) => {
+            Ok(outcome) => {
+                if !outcome.gap_trades.is_empty() {
+                    info!(
+                        "[SPOT] Ignoring {} gap trades returned during reconnection",
+                        outcome.gap_trades.len()
+                    );
+                }
                 info!("[SPOT] Reconnection successful");
             }
             Err(e) => {
@@ -671,7 +677,13 @@ async fn start_enhanced_futures_stream() {
 
         // Handle reconnection
         match connection_manager.handle_reconnection().await {
-            Ok(_) => {
+            Ok(outcome) => {
+                if !outcome.gap_trades.is_empty() {
+                    info!(
+                        "[FUTURES] Ignoring {} gap trades returned during reconnection",
+                        outcome.gap_trades.len()
+                    );
+                }
                 info!("[FUTURES] Reconnection successful");
             }
             Err(e) => {

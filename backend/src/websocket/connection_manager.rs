@@ -117,6 +117,14 @@ pub struct ConnectionManager {
     name: String,
 }
 
+/// Result of a reconnection attempt, including a fresh stream and any gap data.
+pub struct ReconnectionOutcome {
+    /// Newly established WebSocket stream ready for consumption
+    pub stream: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    /// Historical trades fetched to fill gaps before resuming live data
+    pub gap_trades: Vec<StoredTrade>,
+}
+
 impl ConnectionManager {
     /// Creates a new connection manager
     pub fn new(url: impl Into<String>, name: impl Into<String>, symbol: impl Into<String>) -> Self {
@@ -235,21 +243,22 @@ impl ConnectionManager {
     /// Handles reconnection after disconnect
     pub async fn handle_reconnection(
         &self,
-    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<dyn std::error::Error + Send + Sync>>
-    {
-        let mut state = self.state.write().await;
-        state.reconnect_attempts += 1;
-
-        let delay = self.calculate_delay(state.reconnect_attempts);
-        let last_timestamp = state.last_trade_timestamp;
+    ) -> Result<ReconnectionOutcome, Box<dyn std::error::Error + Send + Sync>> {
+        // Increment attempt counter and capture state needed for logging/gap detection
+        let (delay, last_timestamp, attempts) = {
+            let mut state = self.state.write().await;
+            state.reconnect_attempts += 1;
+            let delay = self.calculate_delay(state.reconnect_attempts);
+            let attempts = state.reconnect_attempts;
+            (delay, state.last_trade_timestamp, attempts)
+        };
 
         warn!(
             "[{}] Reconnection attempt #{} in {} ms. Last trade: {}",
-            self.name, state.reconnect_attempts, delay, last_timestamp
+            self.name, attempts, delay, last_timestamp
         );
 
         // Wait before reconnecting
-        drop(state); // Release lock during sleep
         sleep(Duration::from_millis(delay)).await;
 
         // Attempt to reconnect
@@ -262,6 +271,7 @@ impl ConnectionManager {
         } else {
             0
         };
+        let mut gap_trades = Vec::new();
 
         if gap > 5000 {
             // More than 5 seconds gap
@@ -278,9 +288,7 @@ impl ConnectionManager {
                         self.name,
                         trades.len()
                     );
-                    // The caller should process these trades
-                    // Store them for processing after reconnection
-                    // This would be handled by the stream processor
+                    gap_trades = trades;
                 }
                 Err(e) => {
                     error!("[{}] Failed to fill data gap: {}", self.name, e);
@@ -291,18 +299,22 @@ impl ConnectionManager {
 
         // Reset state for new connection
         let mut state = self.state.write().await;
+        let previous_uptime = state.uptime_seconds();
         state.reset_for_reconnect();
 
         // Reset attempt counter if we've been stable for long enough
-        if state.uptime_seconds() > self.config.reset_after_seconds {
+        if previous_uptime >= self.config.reset_after_seconds {
             state.reconnect_attempts = 0;
             info!(
-                "[{}] Stable connection achieved, reset reconnect counter",
-                self.name
+                "[{}] Stable connection achieved ({}s uptime), reset reconnect counter",
+                self.name, previous_uptime
             );
         }
 
-        Ok(ws_stream)
+        Ok(ReconnectionOutcome {
+            stream: ws_stream,
+            gap_trades,
+        })
     }
 
     /// Gets the current connection state

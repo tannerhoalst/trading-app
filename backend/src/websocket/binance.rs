@@ -4,8 +4,9 @@ use serde::Deserialize;
 use std::convert::TryFrom;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
-use tokio_tungstenite::tungstenite::protocol::Message;
+use tokio_tungstenite::{tungstenite::protocol::Message, MaybeTlsStream, WebSocketStream};
 use tracing::{debug, error, info, warn};
 
 // === Connection Management ===
@@ -364,28 +365,37 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
     }
 }
 
-/// Process historical trades retrieved from the API
-async fn process_historical_trades(trades: Vec<StoredTrade>) {
-    let total_trades = trades.len();
-    info!("Processing {} historical trades", total_trades);
+/// Process historical trades retrieved from the API and report the last timestamp applied.
+async fn process_historical_trades(trades: Vec<StoredTrade>) -> Option<u64> {
+    if trades.is_empty() {
+        info!("No historical trades to process");
+        return None;
+    }
 
-    let mut processed = 0;
-    let mut errors = 0;
+    info!("Processing {} historical trades", trades.len());
+
+    let mut processed = 0usize;
+    let mut skipped = 0usize;
+    let mut last_timestamp = None;
 
     for trade in trades {
-        // Create a Trade struct to use validation
         // Convert from stored integer format to floating point
+        let price = trade.price as f64 / 100.0; // 2 decimal places for price
+        let quantity = trade.quantity as f64 / 100000000.0; // 8 decimal places for quantity
+
         let trade_obj = Trade {
-            price: trade.price as f64 / 100.0, // 2 decimal places for price
-            quantity: trade.quantity as f64 / 100000000.0, // 8 decimal places for quantity
+            price,
+            quantity,
             is_buyer_maker: trade.is_buyer_maker,
             timestamp: trade.timestamp,
         };
 
         if !trade_obj.is_valid() {
-            errors += 1;
+            skipped += 1;
             continue;
         }
+
+        last_timestamp = Some(trade_obj.timestamp);
 
         let mut builder = BUILDER.lock().await;
         if let Some(total_data) = builder.process_trade(
@@ -397,7 +407,6 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
         ) {
             let mut buffer = DATA.lock().await;
 
-            // Check buffer overflow
             if let Err(e) = check_buffer_overflow(buffer.len()).await {
                 error!("Buffer overflow processing historical trades: {}", e);
                 buffer.cleanup_old_data();
@@ -405,25 +414,20 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
 
             let _ = buffer.push(total_data);
             processed += 1;
-        } else {
-            // Spot trade updated existing candle, broadcast premium update
-            // Get current candle data which includes updated spot price
-            if let Some(mut current_data) = builder.get_current_candle_data() {
-                let buffer = DATA.lock().await;
-                current_data = buffer.calculate_relative_values(current_data);
+        } else if let Some(mut current_data) = builder.get_current_candle_data() {
+            let buffer = DATA.lock().await;
+            current_data = buffer.calculate_relative_values(current_data);
 
-                // Only send premium update if we have valid premium data
-                if current_data.premium.premium > 0.0 {
-                    let premium_msg = WebSocketMessage::PremiumUpdate {
-                        time: current_data.candle_open_time,
-                        value: current_data.premium.premium,
-                    };
+            if current_data.premium.premium > 0.0 {
+                let premium_msg = WebSocketMessage::PremiumUpdate {
+                    time: current_data.candle_open_time,
+                    value: current_data.premium.premium,
+                };
 
-                    let live_tx = LIVE_TX.lock().await;
-                    if let Some(tx) = live_tx.as_ref() {
-                        if let Ok(json) = serde_json::to_string(&premium_msg) {
-                            let _ = tx.send(json);
-                        }
+                let live_tx = LIVE_TX.lock().await;
+                if let Some(tx) = live_tx.as_ref() {
+                    if let Ok(json) = serde_json::to_string(&premium_msg) {
+                        let _ = tx.send(json);
                     }
                 }
             }
@@ -431,12 +435,12 @@ async fn process_historical_trades(trades: Vec<StoredTrade>) {
     }
 
     info!(
-        "Processed {}/{} historical trades ({} errors)",
-        processed, total_trades, errors
+        "Processed {} historical trades ({} skipped)",
+        processed, skipped
     );
 
-    // Update metrics
     metrics().record_trade("historical", processed as f64);
+    last_timestamp
 }
 
 /// Broadcasts complete updates for all indicators when data changes
@@ -771,66 +775,97 @@ async fn start_enhanced_spot_stream() {
     config.reset_after_seconds = 600; // Reset counter after 10 minutes of stability
 
     let connection_manager = ConnectionManager::with_config(url, "SPOT", "BTCUSDT", config);
+    let mut pending_stream: Option<WebSocketStream<MaybeTlsStream<TcpStream>>> = None;
 
     loop {
-        match connection_manager.connect().await {
-            Ok(ws_stream) => {
-                info!("[SPOT] Connected to Binance trade stream");
-                metrics().set_connection_count(1.0);
-
-                // Check for gap and fill if needed
-                let state = connection_manager.get_state().await;
-                if state.last_trade_timestamp > 0 {
-                    let current_time = current_unix_time();
-                    let gap = current_time.saturating_sub(state.last_trade_timestamp);
-
-                    if gap > 5000 {
-                        info!(
-                            "[SPOT] Detected gap of {} ms, filling with historical data",
-                            gap
-                        );
-                        match connection_manager
-                            .fill_gap(state.last_trade_timestamp, current_time)
-                            .await
-                        {
-                            Ok(trades) => {
-                                process_historical_trades(trades).await;
+        let (ws_stream, reused_stream) = match pending_stream.take() {
+            Some(stream) => (stream, true),
+            None => match connection_manager.connect().await {
+                Ok(stream) => (stream, false),
+                Err(e) => {
+                    error!("[SPOT] Failed to connect: {}", e);
+                    match connection_manager.handle_reconnection().await {
+                        Ok(outcome) => {
+                            if !outcome.gap_trades.is_empty() {
+                                if let Some(last_ts) =
+                                    process_historical_trades(outcome.gap_trades).await
+                                {
+                                    connection_manager.update_last_trade(last_ts).await;
+                                }
                             }
-                            Err(e) => {
-                                error!("[SPOT] Failed to fill gap: {}", e);
+                            pending_stream = Some(outcome.stream);
+                            info!("[SPOT] Reconnection successful");
+                        }
+                        Err(err) => {
+                            error!("[SPOT] Reconnection failed: {}", err);
+                            pending_stream = None;
+                        }
+                    }
+                    continue;
+                }
+            },
+        };
+
+        info!("[SPOT] Connected to Binance trade stream");
+        metrics().set_connection_count(1.0);
+
+        if !reused_stream {
+            // Check for gap and fill if needed
+            let state = connection_manager.get_state().await;
+            if state.last_trade_timestamp > 0 {
+                let current_time = current_unix_time();
+                let gap = current_time.saturating_sub(state.last_trade_timestamp);
+
+                if gap > 5000 {
+                    info!(
+                        "[SPOT] Detected gap of {} ms, filling with historical data",
+                        gap
+                    );
+                    match connection_manager
+                        .fill_gap(state.last_trade_timestamp, current_time)
+                        .await
+                    {
+                        Ok(trades) => {
+                            if let Some(last_ts) = process_historical_trades(trades).await {
+                                connection_manager.update_last_trade(last_ts).await;
                             }
+                        }
+                        Err(e) => {
+                            error!("[SPOT] Failed to fill gap: {}", e);
                         }
                     }
                 }
+            }
+        }
 
-                // Set up health monitoring
-                let health_check_interval = tokio::time::interval(Duration::from_secs(60));
-                tokio::pin!(health_check_interval);
+        // Set up health monitoring
+        let health_check_interval = tokio::time::interval(Duration::from_secs(60));
+        tokio::pin!(health_check_interval);
 
-                let (mut write, mut read) = ws_stream.split();
+        let (mut write, mut read) = ws_stream.split();
 
-                loop {
-                    tokio::select! {
-                        // Handle incoming messages
-                        msg = read.next() => {
-                            match msg {
-                                Some(Ok(Message::Text(text))) => {
-                                    // Record WebSocket message metric
-                                    metrics().record_ws_message("spot");
+        loop {
+            tokio::select! {
+                // Handle incoming messages
+                msg = read.next() => {
+                    match msg {
+                        Some(Ok(Message::Text(text))) => {
+                            // Record WebSocket message metric
+                            metrics().record_ws_message("spot");
 
-                                    // Parse the stream message to determine event type
-                                    if let Ok(stream_msg) = serde_json::from_str::<StreamMessage>(&text) {
-                                        if stream_msg.stream.contains("@trade") {
-                                            // Handle trade event
-                                            if let Ok(raw_trade) = serde_json::from_value::<SpotTrade>(stream_msg.data) {
-                                                let trade = match Trade::try_from(raw_trade) {
-                                                    Ok(trade) => trade,
-                                                    Err(err) => {
-                                                        warn!("[SPOT] Invalid trade payload: {}", err);
-                                                        metrics().record_ws_error("spot", "invalid_trade_parse");
-                                                        continue;
-                                                    }
-                                                };
+                            // Parse the stream message to determine event type
+                            if let Ok(stream_msg) = serde_json::from_str::<StreamMessage>(&text) {
+                                if stream_msg.stream.contains("@trade") {
+                                    // Handle trade event
+                                    if let Ok(raw_trade) = serde_json::from_value::<SpotTrade>(stream_msg.data) {
+                                        let trade = match Trade::try_from(raw_trade) {
+                                            Ok(trade) => trade,
+                                            Err(err) => {
+                                                warn!("[SPOT] Invalid trade payload: {}", err);
+                                                metrics().record_ws_error("spot", "invalid_trade_parse");
+                                                continue;
+                                            }
+                                        };
                                         let timer = PerfTimer::new("spot_trade_processing");
 
                                         // Validate trade data
@@ -941,78 +976,79 @@ async fn start_enhanced_spot_stream() {
 
                                         // Record trade processing metrics
                                         metrics().record_trade("spot", timer.elapsed_micros() as f64);
-                                            }
-                                        } else if stream_msg.stream.contains("@bookTicker") {
-                                            // Handle book ticker event for bid/ask prices
-                                            if let Ok(book_ticker) = serde_json::from_value::<BookTicker>(stream_msg.data) {
-                                                let bid = book_ticker.bid_price.parse::<f64>().unwrap_or(0.0);
-                                                let ask = book_ticker.ask_price.parse::<f64>().unwrap_or(0.0);
+                                    }
+                                } else if stream_msg.stream.contains("@bookTicker") {
+                                    // Handle book ticker event for bid/ask prices
+                                    if let Ok(book_ticker) = serde_json::from_value::<BookTicker>(stream_msg.data) {
+                                        let bid = book_ticker.bid_price.parse::<f64>().unwrap_or(0.0);
+                                        let ask = book_ticker.ask_price.parse::<f64>().unwrap_or(0.0);
 
-                                                // Update the builder with order book data
-                                                let mut builder = BUILDER.lock().await;
-                                                builder.update_order_book(bid, ask);
+                                        // Update the builder with order book data
+                                        let mut builder = BUILDER.lock().await;
+                                        builder.update_order_book(bid, ask);
 
-                                                debug!("[SPOT] Updated order book: bid={:.2}, ask={:.2}", bid, ask);
-                                            }
-                                        }
-                                    } else {
-                                        metrics().record_ws_error("spot", "invalid_stream_format");
+                                        debug!("[SPOT] Updated order book: bid={:.2}, ask={:.2}", bid, ask);
                                     }
                                 }
-                                Some(Ok(Message::Ping(payload))) => {
-                                    metrics().record_ws_message("spot_ping");
-                                    if let Err(e) = write.send(Message::Pong(payload)).await {
-                                        error!("Error sending SPOT pong: {}", e);
-                                        metrics().record_ws_error("spot", "pong_failed");
-                                        break;
-                                    }
-                                }
-                                Some(Ok(Message::Close(frame))) => {
-                                    warn!("SPOT stream closed: {:?}", frame);
-                                    metrics().record_ws_error("spot", "connection_closed");
-                                    break;
-                                }
-                                Some(Err(e)) => {
-                                    error!("WebSocket error on SPOT stream: {}", e);
-                                    metrics().record_ws_error("spot", &e.to_string());
-                                    break;
-                                }
-                                None => {
-                                    warn!("SPOT stream ended");
-                                    metrics().record_ws_error("spot", "stream_ended");
-                                    break;
-                                }
-                                _ => {}
+                            } else {
+                                metrics().record_ws_error("spot", "invalid_stream_format");
                             }
                         }
-
-                        // Periodic health check
-                        _ = health_check_interval.tick() => {
-                            debug!("[SPOT] Performing health check");
-                            // The connection is implicitly healthy if we're still receiving messages
-                            let state = connection_manager.get_state().await;
-                            debug!("[SPOT] Connection uptime: {} seconds, trades processed: {}",
-                                state.uptime_seconds(), state.trades_processed);
+                        Some(Ok(Message::Ping(payload))) => {
+                            metrics().record_ws_message("spot_ping");
+                            if let Err(e) = write.send(Message::Pong(payload)).await {
+                                error!("Error sending SPOT pong: {}", e);
+                                metrics().record_ws_error("spot", "pong_failed");
+                                break;
+                            }
                         }
+                        Some(Ok(Message::Close(frame))) => {
+                            warn!("SPOT stream closed: {:?}", frame);
+                            metrics().record_ws_error("spot", "connection_closed");
+                            break;
+                        }
+                        Some(Err(e)) => {
+                            error!("WebSocket error on SPOT stream: {}", e);
+                            metrics().record_ws_error("spot", &e.to_string());
+                            break;
+                        }
+                        None => {
+                            warn!("SPOT stream ended");
+                            metrics().record_ws_error("spot", "stream_ended");
+                            break;
+                        }
+                        _ => {}
                     }
                 }
 
-                warn!("[SPOT] Disconnected from Binance stream");
-                metrics().set_connection_count(0.0);
-            }
-            Err(e) => {
-                error!("[SPOT] Failed to connect: {}", e);
+                // Periodic health check
+                _ = health_check_interval.tick() => {
+                    debug!("[SPOT] Performing health check");
+                    // The connection is implicitly healthy if we're still receiving messages
+                    let state = connection_manager.get_state().await;
+                    debug!("[SPOT] Connection uptime: {} seconds, trades processed: {}",
+                        state.uptime_seconds(), state.trades_processed);
+                }
             }
         }
 
+        warn!("[SPOT] Disconnected from Binance stream");
+        metrics().set_connection_count(0.0);
+
         // Handle reconnection
         match connection_manager.handle_reconnection().await {
-            Ok(_) => {
+            Ok(outcome) => {
+                if !outcome.gap_trades.is_empty() {
+                    if let Some(last_ts) = process_historical_trades(outcome.gap_trades).await {
+                        connection_manager.update_last_trade(last_ts).await;
+                    }
+                }
+                pending_stream = Some(outcome.stream);
                 info!("[SPOT] Reconnection successful");
             }
             Err(e) => {
                 error!("[SPOT] Reconnection failed: {}", e);
-                // Continue loop to retry
+                pending_stream = None;
             }
         }
     }
@@ -1032,6 +1068,7 @@ async fn start_enhanced_futures_stream() {
     config.reset_after_seconds = 600;
 
     let connection_manager = ConnectionManager::with_config(url, "FUTURES", "BTCUSDT", config);
+    let mut pending_stream: Option<WebSocketStream<MaybeTlsStream<TcpStream>>> = None;
 
     // Spawn background task for open interest updates
     {
@@ -1095,31 +1132,43 @@ async fn start_enhanced_futures_stream() {
     }
 
     loop {
-        match connection_manager.connect().await {
-            Ok(ws_stream) => {
-                info!("[FUTURES] Connected to Binance stream");
-                metrics().set_connection_count(2.0); // Both spot and futures connected
-
-                // Check for gap and fill if needed (futures trades are less critical)
-                let state = connection_manager.get_state().await;
-                if state.last_trade_timestamp > 0 {
-                    let current_time = current_unix_time();
-                    let gap = current_time.saturating_sub(state.last_trade_timestamp);
-
-                    if gap > 10000 {
-                        info!(
-                            "[FUTURES] Gap detected but skipping fill (futures data less critical)"
-                        );
+        let ws_stream = match pending_stream.take() {
+            Some(stream) => stream,
+            None => match connection_manager.connect().await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    error!("[FUTURES] Failed to connect: {}", e);
+                    match connection_manager.handle_reconnection().await {
+                        Ok(outcome) => {
+                            if !outcome.gap_trades.is_empty() {
+                                debug!(
+                                    "[FUTURES] Gap trades ({}) ignored for futures stream",
+                                    outcome.gap_trades.len()
+                                );
+                            }
+                            pending_stream = Some(outcome.stream);
+                            info!("[FUTURES] Reconnection successful");
+                        }
+                        Err(err) => {
+                            error!("[FUTURES] Reconnection failed: {}", err);
+                            pending_stream = None;
+                        }
                     }
+                    continue;
                 }
+            },
+        };
 
-                let health_check_interval = tokio::time::interval(Duration::from_secs(60));
-                tokio::pin!(health_check_interval);
+        info!("[FUTURES] Connected to Binance stream");
+        metrics().set_connection_count(2.0); // Both spot and futures connected
 
-                let (mut write, mut read) = ws_stream.split();
+        let health_check_interval = tokio::time::interval(Duration::from_secs(60));
+        tokio::pin!(health_check_interval);
 
-                loop {
-                    tokio::select! {
+        let (mut write, mut read) = ws_stream.split();
+
+        loop {
+            tokio::select! {
                         msg = read.next() => {
                             match msg {
                                 Some(Ok(Message::Text(text))) => {
@@ -1259,30 +1308,33 @@ async fn start_enhanced_futures_stream() {
                             }
                         }
 
-                        _ = health_check_interval.tick() => {
-                            debug!("[FUTURES] Performing health check");
-                            let state = connection_manager.get_state().await;
-                            debug!("[FUTURES] Connection uptime: {} seconds, trades processed: {}",
-                                state.uptime_seconds(), state.trades_processed);
-                        }
-                    }
+                _ = health_check_interval.tick() => {
+                    debug!("[FUTURES] Performing health check");
+                    let state = connection_manager.get_state().await;
+                    debug!("[FUTURES] Connection uptime: {} seconds, trades processed: {}",
+                        state.uptime_seconds(), state.trades_processed);
                 }
-
-                warn!("[FUTURES] Disconnected from Binance stream");
-                metrics().set_connection_count(1.0); // Only spot connected
-            }
-            Err(e) => {
-                error!("[FUTURES] Failed to connect: {}", e);
             }
         }
 
+        warn!("[FUTURES] Disconnected from Binance stream");
+        metrics().set_connection_count(1.0); // Only spot connected
+
         // Handle reconnection
         match connection_manager.handle_reconnection().await {
-            Ok(_) => {
+            Ok(outcome) => {
+                if !outcome.gap_trades.is_empty() {
+                    debug!(
+                        "[FUTURES] Gap trades ({}) ignored for futures stream",
+                        outcome.gap_trades.len()
+                    );
+                }
+                pending_stream = Some(outcome.stream);
                 info!("[FUTURES] Reconnection successful");
             }
             Err(e) => {
                 error!("[FUTURES] Reconnection failed: {}", e);
+                pending_stream = None;
                 // Continue loop to retry
             }
         }
