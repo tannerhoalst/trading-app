@@ -273,8 +273,8 @@ impl ConnectionManager {
         };
         let mut gap_trades = Vec::new();
 
-        if gap > 5000 {
-            // More than 5 seconds gap
+        if gap >= 1000 {
+            // Gap larger than 1 second
             info!(
                 "[{}] Detected data gap of {} ms, fetching historical data",
                 self.name, gap

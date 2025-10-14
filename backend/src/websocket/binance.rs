@@ -1,7 +1,9 @@
+use chrono::{Days, NaiveDate, Utc};
 use futures_util::{SinkExt, StreamExt};
 use once_cell::sync::{Lazy, OnceCell};
 use serde::Deserialize;
-use std::convert::TryFrom;
+use std::collections::HashSet;
+use std::convert::{TryFrom, TryInto};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
@@ -157,6 +159,7 @@ static RELATIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> 
     Lazy::new(|| Mutex::new(None));
 static LIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
     Lazy::new(|| Mutex::new(None));
+static LAST_DAILY_BACKFILL: Lazy<Mutex<Option<NaiveDate>>> = Lazy::new(|| Mutex::new(None));
 
 // Professional features - initialized from main
 static METRICS: OnceCell<Arc<MetricsCollector>> = OnceCell::new();
@@ -317,7 +320,6 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
         Ok(trades) => {
             info!("Fetched {} trades to fill gap", trades.len());
 
-            // Process historical trades
             for trade in trades {
                 let mut builder = BUILDER.lock().await;
                 if let Some(total_data) = builder.process_trade(
@@ -330,25 +332,20 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
                     let mut buffer = DATA.lock().await;
                     check_buffer_overflow(buffer.len()).await?;
                     let _ = buffer.push(total_data);
-                } else {
-                    // Spot trade updated existing candle, broadcast premium update
-                    // Get current candle data which includes updated spot price
-                    if let Some(mut current_data) = builder.get_current_candle_data() {
-                        let buffer = DATA.lock().await;
-                        current_data = buffer.calculate_relative_values(current_data);
+                } else if let Some(mut current_data) = builder.get_current_candle_data() {
+                    let buffer = DATA.lock().await;
+                    current_data = buffer.calculate_relative_values(current_data);
 
-                        // Only send premium update if we have valid premium data
-                        if current_data.premium.premium > 0.0 {
-                            let premium_msg = WebSocketMessage::PremiumUpdate {
-                                time: current_data.candle_open_time,
-                                value: current_data.premium.premium,
-                            };
+                    if current_data.premium.premium > 0.0 {
+                        let premium_msg = WebSocketMessage::PremiumUpdate {
+                            time: current_data.candle_open_time,
+                            value: current_data.premium.premium,
+                        };
 
-                            let live_tx = LIVE_TX.lock().await;
-                            if let Some(tx) = live_tx.as_ref() {
-                                if let Ok(json) = serde_json::to_string(&premium_msg) {
-                                    let _ = tx.send(json);
-                                }
+                        let live_tx = LIVE_TX.lock().await;
+                        if let Some(tx) = live_tx.as_ref() {
+                            if let Ok(json) = serde_json::to_string(&premium_msg) {
+                                let _ = tx.send(json);
                             }
                         }
                     }
@@ -363,6 +360,137 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
             Err(e)
         }
     }
+}
+
+/// Schedule reconciliation of the previous day's historical trades after a reconnect.
+async fn schedule_previous_day_reconciliation(symbol: &str) {
+    let today = Utc::now().date_naive();
+    let Some(previous_day) = today.pred_opt() else {
+        return;
+    };
+
+    {
+        let mut marker = LAST_DAILY_BACKFILL.lock().await;
+        if marker.as_ref() == Some(&previous_day) {
+            return;
+        }
+        *marker = Some(previous_day);
+    }
+
+    let storage = storage();
+    let fetcher = historical_fetcher();
+    let metrics = metrics();
+    let symbol = symbol.to_string();
+
+    let _ = tokio::spawn(async move {
+        match reconcile_previous_day(symbol, previous_day, storage, fetcher, metrics).await {
+            Ok(added) => {
+                if added > 0 {
+                    info!(
+                        "✅ Reconciled previous day {} and inserted {} missing trades",
+                        previous_day, added
+                    );
+                } else {
+                    info!("✅ Previous day {} already complete", previous_day);
+                }
+            }
+            Err(e) => {
+                error!(
+                    "❌ Failed to reconcile previous day {} trades: {}",
+                    previous_day, e
+                );
+                // Allow retry on the next reconnection attempt by resetting the marker
+                let mut marker = LAST_DAILY_BACKFILL.lock().await;
+                if marker.as_ref() == Some(&previous_day) {
+                    *marker = previous_day.pred_opt();
+                }
+            }
+        }
+    });
+}
+
+/// Fetch Binance's published data for the previous day and persist any missing trades.
+async fn reconcile_previous_day(
+    symbol: String,
+    previous_day: NaiveDate,
+    storage: Arc<Mutex<DataStorage>>,
+    fetcher: Arc<HistoricalDataFetcher>,
+    metrics: Arc<MetricsCollector>,
+) -> Result<usize> {
+    let date_str = previous_day.format("%Y-%m-%d").to_string();
+    let existing_trades = {
+        let storage_guard = storage.lock().await;
+        storage_guard.load_date_data(&date_str)?
+    };
+
+    let Some(start_dt) = previous_day.and_hms_opt(0, 0, 0) else {
+        return Ok(0);
+    };
+    let start_time = start_dt
+        .and_utc()
+        .timestamp_millis()
+        .try_into()
+        .map_err(|_| TradingError::SystemError("Invalid start timestamp".to_string()))?;
+
+    let next_day = previous_day
+        .checked_add_days(Days::new(1))
+        .ok_or_else(|| TradingError::SystemError("Failed to compute next day".to_string()))?;
+    let Some(end_dt) = next_day.and_hms_opt(0, 0, 0) else {
+        return Ok(0);
+    };
+    let end_time = end_dt
+        .and_utc()
+        .timestamp_millis()
+        .checked_sub(1)
+        .ok_or_else(|| TradingError::SystemError("Invalid end timestamp".to_string()))?
+        .try_into()
+        .map_err(|_| TradingError::SystemError("Invalid end timestamp".to_string()))?;
+
+    let historical_trades = fetcher
+        .fetch_historical_trades(&symbol, start_time, end_time)
+        .await?;
+
+    if historical_trades.is_empty() {
+        return Ok(0);
+    }
+
+    let mut existing_index = HashSet::with_capacity(existing_trades.len().saturating_mul(2).max(1));
+    for trade in &existing_trades {
+        let _ = existing_index.insert((
+            trade.timestamp,
+            trade.price,
+            trade.quantity,
+            trade.is_buyer_maker,
+        ));
+    }
+
+    let mut missing_trades = Vec::new();
+    for trade in historical_trades {
+        let key = (
+            trade.timestamp,
+            trade.price,
+            trade.quantity,
+            trade.is_buyer_maker,
+        );
+        if !existing_index.contains(&key) {
+            missing_trades.push(trade);
+        }
+    }
+
+    if missing_trades.is_empty() {
+        return Ok(0);
+    }
+
+    {
+        let storage_guard = storage.lock().await;
+        for trade in &missing_trades {
+            storage_guard.add_trade(trade.clone())?;
+        }
+        storage_guard.flush()?;
+    }
+
+    metrics.record_trade("previous_day_backfill", missing_trades.len() as f64);
+    Ok(missing_trades.len())
 }
 
 /// Process historical trades retrieved from the API and report the last timestamp applied.
@@ -795,6 +923,7 @@ async fn start_enhanced_spot_stream() {
                             }
                             pending_stream = Some(outcome.stream);
                             info!("[SPOT] Reconnection successful");
+                            schedule_previous_day_reconciliation("BTCUSDT").await;
                         }
                         Err(err) => {
                             error!("[SPOT] Reconnection failed: {}", err);
@@ -816,7 +945,7 @@ async fn start_enhanced_spot_stream() {
                 let current_time = current_unix_time();
                 let gap = current_time.saturating_sub(state.last_trade_timestamp);
 
-                if gap > 5000 {
+                if gap >= 1000 {
                     info!(
                         "[SPOT] Detected gap of {} ms, filling with historical data",
                         gap
@@ -836,6 +965,8 @@ async fn start_enhanced_spot_stream() {
                     }
                 }
             }
+
+            schedule_previous_day_reconciliation("BTCUSDT").await;
         }
 
         // Set up health monitoring
@@ -1045,6 +1176,7 @@ async fn start_enhanced_spot_stream() {
                 }
                 pending_stream = Some(outcome.stream);
                 info!("[SPOT] Reconnection successful");
+                schedule_previous_day_reconciliation("BTCUSDT").await;
             }
             Err(e) => {
                 error!("[SPOT] Reconnection failed: {}", e);
@@ -1148,6 +1280,7 @@ async fn start_enhanced_futures_stream() {
                             }
                             pending_stream = Some(outcome.stream);
                             info!("[FUTURES] Reconnection successful");
+                            schedule_previous_day_reconciliation("BTCUSDT").await;
                         }
                         Err(err) => {
                             error!("[FUTURES] Reconnection failed: {}", err);
@@ -1161,6 +1294,7 @@ async fn start_enhanced_futures_stream() {
 
         info!("[FUTURES] Connected to Binance stream");
         metrics().set_connection_count(2.0); // Both spot and futures connected
+        schedule_previous_day_reconciliation("BTCUSDT").await;
 
         let health_check_interval = tokio::time::interval(Duration::from_secs(60));
         tokio::pin!(health_check_interval);
@@ -1331,6 +1465,7 @@ async fn start_enhanced_futures_stream() {
                 }
                 pending_stream = Some(outcome.stream);
                 info!("[FUTURES] Reconnection successful");
+                schedule_previous_day_reconciliation("BTCUSDT").await;
             }
             Err(e) => {
                 error!("[FUTURES] Reconnection failed: {}", e);
