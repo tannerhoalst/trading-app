@@ -1,7 +1,7 @@
-use chrono::{Days, NaiveDate, Utc};
+use chrono::{DateTime, Days, Duration as ChronoDuration, NaiveDate, NaiveTime, TimeZone, Utc};
 use futures_util::{SinkExt, StreamExt};
 use once_cell::sync::{Lazy, OnceCell};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::convert::{TryFrom, TryInto};
 use std::sync::Arc;
@@ -23,10 +23,12 @@ use crate::storage::{DataStorage, StoredTrade};
 
 // === Professional Features ===
 use crate::circuit_breaker::CircuitBreaker;
+use crate::config::DataManagementConfig;
 use crate::error::{Result, TradingError};
 use crate::historical::HistoricalDataFetcher;
 use crate::metrics::{MetricsCollector, PerfTimer};
 use crate::rate_limiter::RateLimiterManager;
+use serde_json::{json, Value};
 
 // === Types ===
 #[derive(Debug, Deserialize)]
@@ -68,7 +70,7 @@ struct BookTicker {
 #[derive(Debug, Deserialize)]
 struct StreamMessage {
     stream: String,
-    data: serde_json::Value,
+    data: Value,
 }
 
 #[derive(Debug)]
@@ -160,12 +162,38 @@ static RELATIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> 
 static LIVE_TX: Lazy<Mutex<Option<tokio::sync::broadcast::Sender<String>>>> =
     Lazy::new(|| Mutex::new(None));
 static LAST_DAILY_BACKFILL: Lazy<Mutex<Option<NaiveDate>>> = Lazy::new(|| Mutex::new(None));
+static DAILY_BACKFILL_IN_PROGRESS: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
+static DAILY_RECONCILIATION_SETTINGS: OnceCell<DailyReconciliationSettings> = OnceCell::new();
+static DAILY_RECONCILIATION_TASK_STARTED: OnceCell<()> = OnceCell::new();
 
 // Professional features - initialized from main
 static METRICS: OnceCell<Arc<MetricsCollector>> = OnceCell::new();
 static API_BREAKER: OnceCell<Arc<CircuitBreaker>> = OnceCell::new();
 static RATE_LIMITER: OnceCell<Arc<RateLimiterManager>> = OnceCell::new();
 static HISTORICAL_FETCHER: OnceCell<Arc<HistoricalDataFetcher>> = OnceCell::new();
+
+#[derive(Clone, Debug)]
+pub struct DailyReconciliationSettings {
+    pub enabled: bool,
+    pub publish_time_utc: NaiveTime,
+    pub grace_minutes: u32,
+}
+
+impl DailyReconciliationSettings {
+    pub fn from_config(config: &DataManagementConfig) -> Self {
+        let publish_time = NaiveTime::parse_from_str(&config.daily_publish_time_utc, "%H:%M")
+            .unwrap_or_else(|_| {
+                // Fallback to 10:00 if parsing fails; validation should catch earlier
+                NaiveTime::from_hms_opt(10, 0, 0).unwrap()
+            });
+
+        Self {
+            enabled: config.enable_daily_reconciliation,
+            publish_time_utc: publish_time,
+            grace_minutes: config.publish_grace_minutes,
+        }
+    }
+}
 
 fn metrics() -> Arc<MetricsCollector> {
     METRICS.get().cloned().unwrap_or_else(|| {
@@ -242,6 +270,12 @@ pub fn init_historical_fetcher(fetcher: Arc<HistoricalDataFetcher>) {
     }
 }
 
+pub fn init_daily_reconciliation(settings: DailyReconciliationSettings) {
+    if DAILY_RECONCILIATION_SETTINGS.set(settings).is_err() {
+        tracing::warn!("Daily reconciliation already initialised; ignoring duplicate init");
+    }
+}
+
 // Rate limiting for broadcasts
 static LAST_BROADCAST_TIME: Lazy<Mutex<u64>> = Lazy::new(|| Mutex::new(0));
 const MIN_BROADCAST_INTERVAL_MS: u64 = 50;
@@ -249,6 +283,7 @@ const MIN_BROADCAST_INTERVAL_MS: u64 = 50;
 // Buffer management
 const MAX_BUFFER_SIZE: usize = 100000; // Maximum trades in buffer
 const BUFFER_CLEANUP_THRESHOLD: usize = 90000; // Trigger cleanup at 90% capacity
+const PRIMARY_SYMBOL: &str = "BTCUSDT";
 
 pub async fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
     let mut relative_tx = RELATIVE_TX.lock().await;
@@ -258,6 +293,59 @@ pub async fn set_relative_tx(tx: tokio::sync::broadcast::Sender<String>) {
 pub async fn set_live_tx(tx: tokio::sync::broadcast::Sender<String>) {
     let mut live_tx = LIVE_TX.lock().await;
     *live_tx = Some(tx);
+}
+
+#[derive(Serialize)]
+struct HistoricalSnapshotPayload {
+    r#type: String,
+    data: Vec<TotalData>,
+    count: usize,
+}
+
+async fn send_system_event(
+    event: &str,
+    status: &str,
+    details: Option<String>,
+    data: Option<Value>,
+) {
+    let message = WebSocketMessage::SystemEvent {
+        event: event.to_string(),
+        status: status.to_string(),
+        details,
+        data,
+    };
+
+    if let Ok(json) = serde_json::to_string(&message) {
+        let live_tx = LIVE_TX.lock().await;
+        if let Some(tx) = live_tx.as_ref() {
+            let _ = tx.send(json);
+        }
+    }
+}
+
+async fn broadcast_historical_snapshot() -> Result<()> {
+    let snapshot = {
+        let buffer = DATA.lock().await;
+        buffer.get_deduplicated_candles()
+    };
+
+    let count = snapshot.len();
+    let payload = HistoricalSnapshotPayload {
+        r#type: "historical".to_string(),
+        data: snapshot,
+        count,
+    };
+
+    let json = serde_json::to_string(&payload).map_err(|e| {
+        TradingError::SystemError(format!("Failed to serialize historical payload: {}", e))
+    })?;
+
+    let live_tx = LIVE_TX.lock().await;
+    if let Some(tx) = live_tx.as_ref() {
+        let _ = tx.send(json);
+    }
+
+    Ok(())
 }
 
 /// Check buffer size and handle overflow
@@ -293,8 +381,8 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
 
     let gap_ms = current_timestamp.saturating_sub(last_timestamp);
 
-    // Ignore small gaps (< 5 seconds)
-    if gap_ms < 5000 {
+    // Ignore very small gaps (< 1 second)
+    if gap_ms < 1000 {
         return Ok(());
     }
 
@@ -314,7 +402,7 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
 
     // Use historical fetcher to fill the gap
     match historical_fetcher()
-        .fill_gap("BTCUSDT", last_timestamp, current_timestamp)
+        .fill_gap(PRIMARY_SYMBOL, last_timestamp, current_timestamp)
         .await
     {
         Ok(trades) => {
@@ -362,19 +450,26 @@ async fn detect_and_fill_gap(last_timestamp: u64, current_timestamp: u64) -> Res
     }
 }
 
-/// Schedule reconciliation of the previous day's historical trades after a reconnect.
-async fn schedule_previous_day_reconciliation(symbol: &str) {
+/// Trigger reconciliation of the previous day's historical trades.
+async fn trigger_previous_day_reconciliation(symbol: &str) {
     let today = Utc::now().date_naive();
     let Some(previous_day) = today.pred_opt() else {
         return;
     };
 
     {
-        let mut marker = LAST_DAILY_BACKFILL.lock().await;
+        let marker = LAST_DAILY_BACKFILL.lock().await;
         if marker.as_ref() == Some(&previous_day) {
             return;
         }
-        *marker = Some(previous_day);
+    }
+
+    {
+        let mut in_progress = DAILY_BACKFILL_IN_PROGRESS.lock().await;
+        if *in_progress {
+            return;
+        }
+        *in_progress = true;
     }
 
     let storage = storage();
@@ -383,30 +478,118 @@ async fn schedule_previous_day_reconciliation(symbol: &str) {
     let symbol = symbol.to_string();
 
     let _ = tokio::spawn(async move {
-        match reconcile_previous_day(symbol, previous_day, storage, fetcher, metrics).await {
-            Ok(added) => {
+        let day_str = previous_day.format("%Y-%m-%d").to_string();
+        send_system_event(
+            "daily_backfill",
+            "starting",
+            Some(format!("Reconciling {}", day_str)),
+            Some(json!({ "day": day_str })),
+        )
+        .await;
+
+        let result = reconcile_previous_day(symbol, previous_day, storage, fetcher, metrics).await;
+        match result {
+            Ok(mut missing_trades) => {
+                let added = missing_trades.len();
+
                 if added > 0 {
-                    info!(
-                        "✅ Reconciled previous day {} and inserted {} missing trades",
-                        previous_day, added
-                    );
+                    missing_trades.sort_unstable_by_key(|trade| trade.timestamp);
+
+                    let _ = process_historical_trades(missing_trades.clone()).await;
+
+                    if let Err(e) = broadcast_historical_snapshot().await {
+                        error!("Failed to broadcast historical snapshot: {}", e);
+                    }
+
+                    send_system_event(
+                        "daily_backfill",
+                        "completed",
+                        Some(format!("Inserted {} trades for {}", added, day_str)),
+                        Some(json!({ "day": day_str, "inserted": added })),
+                    )
+                    .await;
                 } else {
-                    info!("✅ Previous day {} already complete", previous_day);
+                    send_system_event(
+                        "daily_backfill",
+                        "completed",
+                        Some(format!("No missing trades for {}", day_str)),
+                        Some(json!({ "day": day_str, "inserted": 0 })),
+                    )
+                    .await;
                 }
+
+                let mut marker = LAST_DAILY_BACKFILL.lock().await;
+                *marker = Some(previous_day);
             }
             Err(e) => {
                 error!(
                     "❌ Failed to reconcile previous day {} trades: {}",
                     previous_day, e
                 );
-                // Allow retry on the next reconnection attempt by resetting the marker
-                let mut marker = LAST_DAILY_BACKFILL.lock().await;
-                if marker.as_ref() == Some(&previous_day) {
-                    *marker = previous_day.pred_opt();
-                }
+                send_system_event(
+                    "daily_backfill",
+                    "failed",
+                    Some(e.to_string()),
+                    Some(json!({ "day": day_str })),
+                )
+                .await;
             }
         }
+
+        let mut in_progress = DAILY_BACKFILL_IN_PROGRESS.lock().await;
+        *in_progress = false;
     });
+}
+
+fn start_daily_reconciliation_task_if_needed() {
+    if let Some(settings) = DAILY_RECONCILIATION_SETTINGS.get() {
+        if !settings.enabled {
+            return;
+        }
+
+        if DAILY_RECONCILIATION_TASK_STARTED.set(()).is_ok() {
+            let settings = settings.clone();
+            let _ = tokio::spawn(async move {
+                run_daily_reconciliation_scheduler(settings).await;
+            });
+        }
+    }
+}
+
+async fn run_daily_reconciliation_scheduler(settings: DailyReconciliationSettings) {
+    loop {
+        let now = Utc::now();
+        let next_run = next_scheduled_run(now, &settings);
+
+        let wait_duration = match next_run.signed_duration_since(now).to_std() {
+            Ok(duration) => duration,
+            Err(_) => Duration::from_secs(0),
+        };
+
+        if wait_duration.as_secs() > 0 {
+            tokio::time::sleep(wait_duration).await;
+        }
+
+        trigger_previous_day_reconciliation(PRIMARY_SYMBOL).await;
+    }
+}
+
+fn next_scheduled_run(now: DateTime<Utc>, settings: &DailyReconciliationSettings) -> DateTime<Utc> {
+    let grace = ChronoDuration::minutes(settings.grace_minutes as i64);
+    let today = now.date_naive();
+
+    let publish_naive = today.and_time(settings.publish_time_utc);
+    let mut candidate = Utc.from_utc_datetime(&publish_naive) + grace;
+
+    if candidate <= now {
+        let next_day = today
+            .checked_add_days(Days::new(1))
+            .expect("failed to compute next day for schedule");
+        let next_naive = next_day.and_time(settings.publish_time_utc);
+        candidate = Utc.from_utc_datetime(&next_naive) + grace;
+    }
+
+    candidate
 }
 
 /// Fetch Binance's published data for the previous day and persist any missing trades.
@@ -416,7 +599,7 @@ async fn reconcile_previous_day(
     storage: Arc<Mutex<DataStorage>>,
     fetcher: Arc<HistoricalDataFetcher>,
     metrics: Arc<MetricsCollector>,
-) -> Result<usize> {
+) -> Result<Vec<StoredTrade>> {
     let date_str = previous_day.format("%Y-%m-%d").to_string();
     let existing_trades = {
         let storage_guard = storage.lock().await;
@@ -424,7 +607,7 @@ async fn reconcile_previous_day(
     };
 
     let Some(start_dt) = previous_day.and_hms_opt(0, 0, 0) else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
     let start_time = start_dt
         .and_utc()
@@ -436,7 +619,7 @@ async fn reconcile_previous_day(
         .checked_add_days(Days::new(1))
         .ok_or_else(|| TradingError::SystemError("Failed to compute next day".to_string()))?;
     let Some(end_dt) = next_day.and_hms_opt(0, 0, 0) else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
     let end_time = end_dt
         .and_utc()
@@ -451,7 +634,7 @@ async fn reconcile_previous_day(
         .await?;
 
     if historical_trades.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let mut existing_index = HashSet::with_capacity(existing_trades.len().saturating_mul(2).max(1));
@@ -478,7 +661,7 @@ async fn reconcile_previous_day(
     }
 
     if missing_trades.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     {
@@ -490,7 +673,7 @@ async fn reconcile_previous_day(
     }
 
     metrics.record_trade("previous_day_backfill", missing_trades.len() as f64);
-    Ok(missing_trades.len())
+    Ok(missing_trades)
 }
 
 /// Process historical trades retrieved from the API and report the last timestamp applied.
@@ -765,6 +948,7 @@ async fn fetch_current_open_interest() -> Result<f64> {
 /// Enhanced main entry point with robust reconnection and data continuity
 pub async fn start_binance_stream() {
     info!("🚀 Starting enhanced Binance stream with data integrity checks");
+    start_daily_reconciliation_task_if_needed();
 
     // Step 1: Check stored data integrity and find gaps
     let mut last_stored_timestamp = 0u64;
@@ -902,7 +1086,7 @@ async fn start_enhanced_spot_stream() {
     config.max_delay_ms = 30000;
     config.reset_after_seconds = 600; // Reset counter after 10 minutes of stability
 
-    let connection_manager = ConnectionManager::with_config(url, "SPOT", "BTCUSDT", config);
+    let connection_manager = ConnectionManager::with_config(url, "SPOT", PRIMARY_SYMBOL, config);
     let mut pending_stream: Option<WebSocketStream<MaybeTlsStream<TcpStream>>> = None;
 
     loop {
@@ -923,7 +1107,7 @@ async fn start_enhanced_spot_stream() {
                             }
                             pending_stream = Some(outcome.stream);
                             info!("[SPOT] Reconnection successful");
-                            schedule_previous_day_reconciliation("BTCUSDT").await;
+                            trigger_previous_day_reconciliation(PRIMARY_SYMBOL).await;
                         }
                         Err(err) => {
                             error!("[SPOT] Reconnection failed: {}", err);
@@ -966,7 +1150,7 @@ async fn start_enhanced_spot_stream() {
                 }
             }
 
-            schedule_previous_day_reconciliation("BTCUSDT").await;
+            trigger_previous_day_reconciliation(PRIMARY_SYMBOL).await;
         }
 
         // Set up health monitoring
@@ -1176,7 +1360,7 @@ async fn start_enhanced_spot_stream() {
                 }
                 pending_stream = Some(outcome.stream);
                 info!("[SPOT] Reconnection successful");
-                schedule_previous_day_reconciliation("BTCUSDT").await;
+                trigger_previous_day_reconciliation(PRIMARY_SYMBOL).await;
             }
             Err(e) => {
                 error!("[SPOT] Reconnection failed: {}", e);
@@ -1199,7 +1383,7 @@ async fn start_enhanced_futures_stream() {
     config.max_delay_ms = 30000;
     config.reset_after_seconds = 600;
 
-    let connection_manager = ConnectionManager::with_config(url, "FUTURES", "BTCUSDT", config);
+    let connection_manager = ConnectionManager::with_config(url, "FUTURES", PRIMARY_SYMBOL, config);
     let mut pending_stream: Option<WebSocketStream<MaybeTlsStream<TcpStream>>> = None;
 
     // Spawn background task for open interest updates
@@ -1280,7 +1464,7 @@ async fn start_enhanced_futures_stream() {
                             }
                             pending_stream = Some(outcome.stream);
                             info!("[FUTURES] Reconnection successful");
-                            schedule_previous_day_reconciliation("BTCUSDT").await;
+                            trigger_previous_day_reconciliation(PRIMARY_SYMBOL).await;
                         }
                         Err(err) => {
                             error!("[FUTURES] Reconnection failed: {}", err);
@@ -1294,7 +1478,7 @@ async fn start_enhanced_futures_stream() {
 
         info!("[FUTURES] Connected to Binance stream");
         metrics().set_connection_count(2.0); // Both spot and futures connected
-        schedule_previous_day_reconciliation("BTCUSDT").await;
+        trigger_previous_day_reconciliation(PRIMARY_SYMBOL).await;
 
         let health_check_interval = tokio::time::interval(Duration::from_secs(60));
         tokio::pin!(health_check_interval);
@@ -1465,7 +1649,7 @@ async fn start_enhanced_futures_stream() {
                 }
                 pending_stream = Some(outcome.stream);
                 info!("[FUTURES] Reconnection successful");
-                schedule_previous_day_reconciliation("BTCUSDT").await;
+                trigger_previous_day_reconciliation(PRIMARY_SYMBOL).await;
             }
             Err(e) => {
                 error!("[FUTURES] Reconnection failed: {}", e);

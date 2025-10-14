@@ -55,6 +55,12 @@ deviation_band_multiplier = 2.5
 book_balance_range_pct = 5.0  # Order book depth percentage
 spot_pressure_constant = 1.0  # 'c' value in k = c/σ formula
 
+[data_management]
+enable_daily_reconciliation = true
+# Binance indicates previous-day bulk trade files are typically posted around 10:00 UTC
+daily_publish_time_utc = "10:00"
+publish_grace_minutes = 5  # Wait this long after publish time before reconciling
+
 # Environment variable overrides (for Docker/Kubernetes):
 # TRADING_PORT - Override server.port
 # TRADING_WS_PORT - Override server.ws_port

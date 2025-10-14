@@ -44,8 +44,9 @@ use tokio::sync::{broadcast, Mutex};
 
 // Always use the enhanced implementation with automatic reconnection
 use websocket::binance::{
-    init_binance_metrics, init_circuit_breaker, init_historical_fetcher, init_rate_limiter,
-    init_storage, set_live_tx, set_relative_tx, start_binance_stream, DATA,
+    init_binance_metrics, init_circuit_breaker, init_daily_reconciliation, init_historical_fetcher,
+    init_rate_limiter, init_storage, set_live_tx, set_relative_tx, start_binance_stream,
+    DailyReconciliationSettings, DATA,
 };
 
 use websocket::outbound::{run_ws_server, AppState};
@@ -401,6 +402,9 @@ async fn main() -> Result<()> {
         metrics_collector.clone(),
         config.binance.api_base_url.clone(),
     )));
+    init_daily_reconciliation(DailyReconciliationSettings::from_config(
+        &config.data_management,
+    ));
 
     // Initialize shared broadcast channels with configured buffer size
     let (tx, _) = broadcast::channel(config.performance.channel_buffer_size);

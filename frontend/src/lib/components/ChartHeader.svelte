@@ -5,7 +5,7 @@
 
 	export let connectionStatus = 'disconnected';
 	export let reconnectAttempts = 0;
-	export let maxReconnectAttempts = 5;
+	export let maxReconnectAttempts = Number.POSITIVE_INFINITY;
 	export let crosshairEnabled = true;
 	export let onCrosshairToggle = () => {};
 	export let deviationBandsEnabled = true;

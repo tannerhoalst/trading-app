@@ -1,4 +1,5 @@
 use crate::error::{Result, TradingError};
+use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -11,6 +12,7 @@ pub struct Config {
     pub performance: PerformanceConfig,
     pub monitoring: MonitoringConfig,
     pub trading: TradingConfig,
+    pub data_management: DataManagementConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +81,15 @@ pub struct TradingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataManagementConfig {
+    pub enable_daily_reconciliation: bool,
+    /// Expected publish time for Binance daily aggregated trades (HH:MM in UTC)
+    pub daily_publish_time_utc: String,
+    /// Additional delay in minutes before triggering reconciliation
+    pub publish_grace_minutes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogFormat {
     Json,
@@ -142,6 +153,11 @@ impl Default for Config {
                 deviation_band_multiplier: 2.5,
                 book_balance_range_pct: 5.0,
                 spot_pressure_constant: 1.0,
+            },
+            data_management: DataManagementConfig {
+                enable_daily_reconciliation: true,
+                daily_publish_time_utc: "10:00".to_string(),
+                publish_grace_minutes: 5,
             },
         }
     }
@@ -243,6 +259,23 @@ impl Config {
             return Err(TradingError::ConfigError(
                 "Book balance range must be between 0 and 100 percent".to_string(),
             ));
+        }
+
+        if self.data_management.enable_daily_reconciliation {
+            let _ =
+                NaiveTime::parse_from_str(&self.data_management.daily_publish_time_utc, "%H:%M")
+                    .map_err(|_| {
+                        TradingError::ConfigError(
+                            "data_management.daily_publish_time_utc must be HH:MM (24h)"
+                                .to_string(),
+                        )
+                    })?;
+
+            if self.data_management.publish_grace_minutes > 180 {
+                return Err(TradingError::ConfigError(
+                    "data_management.publish_grace_minutes must be <= 180".to_string(),
+                ));
+            }
         }
 
         Ok(())

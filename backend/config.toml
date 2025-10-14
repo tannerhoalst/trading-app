@@ -47,3 +47,8 @@ vwap_session_start_utc = "13:30"
 deviation_band_multiplier = 2.5
 book_balance_range_pct = 5.0
 spot_pressure_constant = 1.0
+
+[data_management]
+enable_daily_reconciliation = true
+daily_publish_time_utc = "10:00"
+publish_grace_minutes = 5

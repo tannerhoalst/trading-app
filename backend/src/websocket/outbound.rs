@@ -11,6 +11,7 @@ use axum::{
     Router,
 };
 use serde::Serialize;
+use serde_json::Value as JsonValue;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
@@ -98,6 +99,16 @@ pub enum WebSocketMessage {
         outer_lower: f64,
         inner_upper: f64,
         inner_lower: f64,
+    },
+
+    #[serde(rename = "system")]
+    SystemEvent {
+        event: String,
+        status: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        details: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<JsonValue>,
     },
 
     #[cfg(feature = "quant-lab")]

@@ -24,10 +24,12 @@
 	let stochasticDashboardEnabled = false; // Stochastic dashboard disabled by default
 	let currentTimeframe = '1m'; // Current selected timeframe
 	let minuteData = []; // Store all 1-minute candle data
+	let maintenanceEvent = null; // Track backend maintenance windows
+	let maintenanceTimer;
 
 	// Track reconnection attempts
 	let reconnectAttempts = 0;
-	const maxReconnectAttempts = 5;
+	const maxReconnectAttempts = Number.POSITIVE_INFINITY;
 	const reconnectDelay = 2000;
 
 	// Track the current candle time to know when to create new vs update
@@ -205,6 +207,43 @@
 		// Clear pending updates
 		pendingIndicatorUpdates.clear();
 		indicatorBatchTimer = null;
+	}
+
+	function handleSystemEvent(payload) {
+		const { event, status, details, data } = payload;
+
+		if (event === 'daily_backfill') {
+			const dayLabel = data?.day ?? 'previous day';
+
+			if (status === 'starting') {
+				maintenanceEvent = {
+					status: 'starting',
+					message: `Reconciling ${dayLabel} trades…`
+				};
+				dataLoadingProgress = { loaded: 0, total: 0, isLoading: true };
+				connectionStatus = 'maintenance';
+			} else if (status === 'completed') {
+				const inserted = data?.inserted ?? 0;
+				maintenanceEvent = {
+					status: 'completed',
+					message: `Daily backfill complete (${inserted} trades)`
+				};
+				dataLoadingProgress = { ...dataLoadingProgress, isLoading: false };
+				connectionStatus = 'connected';
+
+				clearTimeout(maintenanceTimer);
+				maintenanceTimer = setTimeout(() => {
+					maintenanceEvent = null;
+				}, 5000);
+			} else if (status === 'failed') {
+				maintenanceEvent = {
+					status: 'failed',
+					message: `Daily backfill failed: ${details ?? 'see logs for details'}`
+				};
+				dataLoadingProgress = { ...dataLoadingProgress, isLoading: false };
+				connectionStatus = 'error';
+			}
+		}
 	}
 
 	// Removed updateVisibleIndicators - ChartCanvasV2 handles viewport culling internally
@@ -540,6 +579,8 @@
 						// Start background loading after a small delay
 						setTimeout(processNextChunk, 100);
 					}
+				} else if (payload.type === 'system') {
+					handleSystemEvent(payload);
 				} else if (payload.type === 'relative_ranges') {
 					// Update ranges silently
 					relativeRanges = payload.ranges;
@@ -863,8 +904,12 @@
 			debugLog('[WebSocket] Connection closed. Code:', event.code, 'Reason:', event.reason);
 			connectionStatus = 'disconnected';
 
-			// Attempt to reconnect if we haven't exceeded max attempts
-			if (reconnectAttempts < maxReconnectAttempts && isInitialized) {
+			// Attempt to reconnect if allowed
+			if (
+				isInitialized &&
+				(maxReconnectAttempts === Number.POSITIVE_INFINITY ||
+					reconnectAttempts < maxReconnectAttempts)
+			) {
 				reconnectAttempts++;
 				setTimeout(() => {
 					initializeWebSocket();
@@ -1074,6 +1119,11 @@
 </script>
 
 <div class="chart-container">
+	{#if maintenanceEvent}
+		<div class="maintenance-banner" data-status={maintenanceEvent.status}>
+			<span>{maintenanceEvent.message}</span>
+		</div>
+	{/if}
 	<div class="chart-header">
 		<ChartHeader
 			{connectionStatus}
@@ -1179,6 +1229,33 @@
 		z-index: 10;
 		background: #0a0a0a;
 		border-bottom: 1px solid #1a1a1a;
+	}
+
+	.maintenance-banner {
+		position: relative;
+		z-index: 15;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0.35rem 0.75rem;
+		font-size: 0.75rem;
+		line-height: 1.1;
+		color: #dbeafe;
+		background: rgba(37, 99, 235, 0.18);
+		border-bottom: 1px solid rgba(96, 165, 250, 0.25);
+		backdrop-filter: blur(6px);
+	}
+
+	.maintenance-banner[data-status='failed'] {
+		color: #fee2e2;
+		background: rgba(220, 38, 38, 0.18);
+		border-color: rgba(248, 113, 113, 0.3);
+	}
+
+	.maintenance-banner[data-status='completed'] {
+		color: #dcfce7;
+		background: rgba(34, 197, 94, 0.18);
+		border-color: rgba(134, 239, 172, 0.3);
 	}
 
 	.chart-area {

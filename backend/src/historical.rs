@@ -10,6 +10,8 @@ use std::time::Duration;
 /// Binance historical trade response
 #[derive(Debug, Deserialize)]
 struct BinanceHistoricalTrade {
+    #[serde(rename = "a")]
+    _aggregate_id: u64,
     #[serde(rename = "p")]
     price: String,
     #[serde(rename = "q")]
@@ -49,14 +51,54 @@ impl HistoricalDataFetcher {
     ) -> Result<Vec<StoredTrade>> {
         let timer = PerfTimer::new("fetch_historical_trades");
 
-        // Use circuit breaker for API call
-        let trades = self
-            .circuit_breaker
-            .call(|| async { self.fetch_trades_batch(symbol, start_time, end_time).await })
-            .await?;
+        let mut all_trades = Vec::new();
+        let mut current_start = start_time;
+
+        while current_start <= end_time {
+            let batch = self
+                .circuit_breaker
+                .call(|| async {
+                    self.fetch_trades_batch(symbol, current_start, end_time)
+                        .await
+                })
+                .await?;
+
+            if batch.is_empty() {
+                break;
+            }
+
+            let last_timestamp = batch.last().map(|t| t.timestamp).unwrap_or(current_start);
+
+            // Convert to StoredTrade format and filter to requested window
+            for trade in batch {
+                if trade.timestamp > end_time {
+                    break;
+                }
+
+                let price = trade.price.parse::<f64>().unwrap_or(0.0);
+                let quantity = trade.quantity.parse::<f64>().unwrap_or(0.0);
+
+                all_trades.push(StoredTrade::new(
+                    (price * 100.0) as u64,
+                    (quantity * 100000000.0) as u64,
+                    trade.is_buyer_maker,
+                    trade.timestamp,
+                ));
+            }
+
+            if last_timestamp >= end_time {
+                break;
+            }
+
+            // Advance start time to avoid duplicate results
+            current_start = last_timestamp.saturating_add(1);
+
+            // Respect Binance API rate limits
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
         timer.record_histogram("historical_fetch_duration");
-        Ok(trades)
+        Ok(all_trades)
     }
 
     /// Fetch a batch of trades from Binance API
@@ -65,7 +107,7 @@ impl HistoricalDataFetcher {
         symbol: &str,
         start_time: u64,
         end_time: u64,
-    ) -> Result<Vec<StoredTrade>> {
+    ) -> Result<Vec<BinanceHistoricalTrade>> {
         let url = format!(
             "{}/fapi/v1/aggTrades?symbol={}&startTime={}&endTime={}&limit=1000",
             self.api_base_url, symbol, start_time, end_time
@@ -107,25 +149,9 @@ impl HistoricalDataFetcher {
             .await
             .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
 
-        // Convert to StoredTrade format
-        let trades: Vec<StoredTrade> = binance_trades
-            .into_iter()
-            .map(|t| {
-                let price = t.price.parse::<f64>().unwrap_or(0.0);
-                let quantity = t.quantity.parse::<f64>().unwrap_or(0.0);
-                // Convert to integer format for storage (2 decimals for price, 8 for quantity)
-                StoredTrade::new(
-                    (price * 100.0) as u64,
-                    (quantity * 100000000.0) as u64,
-                    t.is_buyer_maker,
-                    t.timestamp,
-                )
-            })
-            .collect();
-
         tracing::info!(
             "Fetched {} historical trades from {} to {}",
-            trades.len(),
+            binance_trades.len(),
             DateTime::<Utc>::from_timestamp_millis(start_time as i64)
                 .map(|dt| dt.to_rfc3339())
                 .unwrap_or_else(|| "invalid".to_string()),
@@ -134,7 +160,7 @@ impl HistoricalDataFetcher {
                 .unwrap_or_else(|| "invalid".to_string())
         );
 
-        Ok(trades)
+        Ok(binance_trades)
     }
 
     /// Fill data gap with historical trades

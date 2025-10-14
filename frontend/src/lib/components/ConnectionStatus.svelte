@@ -3,14 +3,18 @@
 
 	export let status = 'disconnected';
 	export let reconnectAttempts = 0;
-	export let maxReconnectAttempts = 5;
+	export let maxReconnectAttempts = Number.POSITIVE_INFINITY;
+
+	$: attemptsLabel = maxReconnectAttempts === Number.POSITIVE_INFINITY ? '∞' : maxReconnectAttempts;
 
 	$: statusColor =
 		{
 			connected: 'bg-green-500',
 			connecting: 'bg-yellow-500',
 			disconnected: 'bg-red-500',
-			reconnecting: 'bg-orange-500'
+			reconnecting: 'bg-orange-500',
+			maintenance: 'bg-blue-500',
+			error: 'bg-red-600'
 		}[status] || 'bg-gray-500';
 
 	$: statusText =
@@ -18,7 +22,9 @@
 			connected: 'Connected',
 			connecting: 'Connecting...',
 			disconnected: 'Disconnected',
-			reconnecting: `Reconnecting (${reconnectAttempts}/${maxReconnectAttempts})`
+			reconnecting: `Reconnecting (${reconnectAttempts}/${attemptsLabel})`,
+			maintenance: 'Maintenance',
+			error: 'Error'
 		}[status] || 'Unknown';
 
 	let showMenu = false;
