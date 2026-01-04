@@ -1,8 +1,13 @@
 use metrics::{counter, describe_counter, describe_gauge, describe_histogram, gauge, histogram};
 use parking_lot::RwLock;
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+#[cfg(any(not(target_os = "linux"), test))]
+use sysinfo::System;
 
 /// Initialize all metric descriptions
 pub fn init_metrics() {
@@ -12,6 +17,22 @@ pub fn init_metrics() {
         "Total WebSocket messages received"
     );
     describe_counter!("websocket_errors_total", "Total WebSocket errors");
+    describe_counter!(
+        "websocket_messages_dropped_total",
+        "Total WebSocket messages dropped due to backpressure"
+    );
+    describe_counter!(
+        "websocket_send_timeouts_total",
+        "Total WebSocket send timeouts"
+    );
+    describe_counter!(
+        "websocket_lag_disconnects_total",
+        "Total WebSocket disconnects due to lag"
+    );
+    describe_counter!(
+        "ingest_pipeline_drops_total",
+        "Total trade events dropped due to ingest pipeline backpressure"
+    );
     describe_gauge!("websocket_connections", "Current WebSocket connections");
     describe_histogram!(
         "websocket_message_latency",
@@ -26,6 +47,25 @@ pub fn init_metrics() {
     );
     describe_gauge!("trade_buffer_size", "Current trade buffer size");
     describe_counter!("trades_stored_total", "Total trades stored to disk");
+
+    // Storage metrics
+    describe_gauge!("storage_queue_depth", "Current storage writer queue depth");
+    describe_counter!(
+        "storage_queue_drops_total",
+        "Total trades dropped due to full storage queue"
+    );
+    describe_gauge!(
+        "book_ticker_queue_depth",
+        "Current book ticker writer queue depth"
+    );
+    describe_counter!(
+        "book_ticker_queue_drops_total",
+        "Total book ticker snapshots dropped due to full queue"
+    );
+    describe_counter!(
+        "book_ticker_snapshots_total",
+        "Total book ticker snapshots accepted for persistence"
+    );
 
     // API metrics
     describe_counter!("api_requests_total", "Total API requests");
@@ -50,6 +90,10 @@ pub fn init_metrics() {
 pub struct MetricsCollector {
     start_time: Arc<RwLock<Instant>>,
     trade_counts: Arc<RwLock<HashMap<String, u64>>>,
+    cpu_usage_percent: Arc<RwLock<f64>>,
+    buffer_size: Arc<AtomicUsize>,
+    storage_size_bytes: Arc<AtomicU64>,
+    cpu_tracker: Arc<RwLock<CpuUsageTracker>>,
 }
 
 impl MetricsCollector {
@@ -59,6 +103,10 @@ impl MetricsCollector {
         Self {
             start_time: Arc::new(RwLock::new(Instant::now())),
             trade_counts: Arc::new(RwLock::new(HashMap::new())),
+            cpu_usage_percent: Arc::new(RwLock::new(0.0)),
+            buffer_size: Arc::new(AtomicUsize::new(0)),
+            storage_size_bytes: Arc::new(AtomicU64::new(0)),
+            cpu_tracker: Arc::new(RwLock::new(CpuUsageTracker::new())),
         }
     }
 
@@ -122,6 +170,7 @@ impl MetricsCollector {
             counter!(
                 "api_errors_total",
                 "endpoint" => endpoint.to_string(),
+                "method" => method.to_string(),
                 "status" => status.to_string()
             )
             .increment(1);
@@ -150,10 +199,38 @@ impl MetricsCollector {
             gauge!("memory_usage_bytes").set(used as f64);
         }
 
-        // CPU usage (simplified - in production use a proper system monitor)
-        if let Ok(loadavg) = sys_info::loadavg() {
-            gauge!("cpu_usage_percent").set(loadavg.one * 100.0);
+        // CPU usage from /proc/stat (Linux). Falls back to last value if unavailable.
+        if let Some(cpu_usage) = self.cpu_tracker.write().sample() {
+            gauge!("cpu_usage_percent").set(cpu_usage);
+            *self.cpu_usage_percent.write() = cpu_usage;
         }
+    }
+
+    /// Store the latest trade buffer size.
+    pub fn set_buffer_size(&self, size: usize) {
+        self.buffer_size.store(size, Ordering::Relaxed);
+        gauge!("trade_buffer_size").set(size as f64);
+    }
+
+    /// Store the latest on-disk storage size.
+    pub fn set_storage_size_bytes(&self, bytes: u64) {
+        self.storage_size_bytes.store(bytes, Ordering::Relaxed);
+        gauge!("disk_usage_bytes").set(bytes as f64);
+    }
+
+    /// Get the latest CPU usage percent.
+    pub fn cpu_usage_percent(&self) -> f64 {
+        *self.cpu_usage_percent.read()
+    }
+
+    /// Get the latest trade buffer size.
+    pub fn buffer_size(&self) -> usize {
+        self.buffer_size.load(Ordering::Relaxed)
+    }
+
+    /// Get the latest storage size in bytes.
+    pub fn storage_size_bytes(&self) -> u64 {
+        self.storage_size_bytes.load(Ordering::Relaxed)
     }
 
     /// Get uptime in seconds
@@ -165,6 +242,264 @@ impl MetricsCollector {
     pub fn trade_stats(&self) -> HashMap<String, u64> {
         self.trade_counts.read().clone()
     }
+}
+
+enum CpuSampler {
+    #[cfg(target_os = "linux")]
+    Procfs { last: Option<CpuSnapshot> },
+    #[cfg(any(not(target_os = "linux"), test))]
+    Sysinfo { system: System, warmed_up: bool },
+}
+
+struct CpuUsageTracker {
+    sampler: CpuSampler,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct CpuSnapshot {
+    total: u64,
+    idle: u64,
+}
+
+impl CpuUsageTracker {
+    fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self {
+                sampler: CpuSampler::Procfs { last: None },
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut system = System::new();
+            system.refresh_cpu();
+            Self {
+                sampler: CpuSampler::Sysinfo {
+                    system,
+                    warmed_up: false,
+                },
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn new_sysinfo_for_tests() -> Self {
+        let mut system = System::new();
+        system.refresh_cpu();
+        Self {
+            sampler: CpuSampler::Sysinfo {
+                system,
+                warmed_up: false,
+            },
+        }
+    }
+
+    fn sample(&mut self) -> Option<f64> {
+        match &mut self.sampler {
+            #[cfg(target_os = "linux")]
+            CpuSampler::Procfs { last } => {
+                let current = read_cpu_snapshot()?;
+                if let Some(previous) = *last {
+                    let total_delta = current.total.saturating_sub(previous.total);
+                    if total_delta == 0 {
+                        *last = Some(current);
+                        return None;
+                    }
+                    let idle_delta = current.idle.saturating_sub(previous.idle);
+                    let busy = total_delta.saturating_sub(idle_delta);
+                    let usage = (busy as f64 / total_delta as f64) * 100.0;
+                    *last = Some(current);
+                    Some(usage)
+                } else {
+                    *last = Some(current);
+                    None
+                }
+            }
+            #[cfg(any(not(target_os = "linux"), test))]
+            CpuSampler::Sysinfo { system, warmed_up } => {
+                system.refresh_cpu();
+                let usage = system.global_cpu_info().cpu_usage() as f64;
+                if !*warmed_up {
+                    *warmed_up = true;
+                    return None;
+                }
+                Some(usage)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod metrics_audit_tests {
+    use super::*;
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use std::sync::OnceLock;
+
+    fn install_test_recorder() -> &'static metrics_exporter_prometheus::PrometheusHandle {
+        static HANDLE: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
+        HANDLE.get_or_init(|| {
+            PrometheusBuilder::new()
+                .install_recorder()
+                .expect("failed to install Prometheus recorder")
+        })
+    }
+
+    fn find_metric_value(
+        rendered: &str,
+        name: &str,
+        labels: &[(&str, &str)],
+    ) -> Option<f64> {
+        for line in rendered.lines() {
+            if line.starts_with('#') || !line.starts_with(name) {
+                continue;
+            }
+            if !labels.is_empty() {
+                let mut matched = true;
+                for (key, value) in labels {
+                    let needle = format!(r#"{key}="{value}""#);
+                    if !line.contains(&needle) {
+                        matched = false;
+                        break;
+                    }
+                }
+                if !matched {
+                    continue;
+                }
+            }
+
+            let value_str = line.split_whitespace().last()?;
+            if let Ok(value) = value_str.parse::<f64>() {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn test_metrics_audit_smoke() {
+        let handle = install_test_recorder();
+        let collector = MetricsCollector::new();
+
+        let before = handle.render();
+        let before_api = find_metric_value(
+            &before,
+            "api_requests_total",
+            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+        )
+        .unwrap_or(0.0);
+        let before_api_err = find_metric_value(
+            &before,
+            "api_errors_total",
+            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+        )
+        .unwrap_or(0.0);
+
+        collector.record_api_request("metrics_audit", "TEST", 12.0, 500);
+        collector.record_trade("audit_trade", 42.0);
+        collector.record_ws_message("audit_stream");
+        collector.record_ws_error("audit_stream", "audit_error");
+        collector.set_connection_count(7.0);
+        collector.set_buffer_size(4242);
+        collector.set_storage_size_bytes(1234);
+        collector.update_business_metrics(101.0, 202.0, 303.0, 404.0);
+
+        let after = handle.render();
+        let after_api = find_metric_value(
+            &after,
+            "api_requests_total",
+            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+        )
+        .unwrap_or(0.0);
+        let after_api_err = find_metric_value(
+            &after,
+            "api_errors_total",
+            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+        )
+        .unwrap_or(0.0);
+
+        assert!(after_api >= before_api + 1.0);
+        assert!(after_api_err >= before_api_err + 1.0);
+        assert_eq!(
+            find_metric_value(&after, "trade_buffer_size", &[]).unwrap_or(0.0),
+            4242.0
+        );
+        assert_eq!(
+            find_metric_value(&after, "disk_usage_bytes", &[]).unwrap_or(0.0),
+            1234.0
+        );
+        assert_eq!(
+            find_metric_value(&after, "websocket_connections", &[]).unwrap_or(0.0),
+            7.0
+        );
+        assert_eq!(
+            find_metric_value(&after, "current_price", &[]).unwrap_or(0.0),
+            101.0
+        );
+        assert_eq!(
+            find_metric_value(&after, "open_interest", &[]).unwrap_or(0.0),
+            202.0
+        );
+        assert_eq!(
+            find_metric_value(&after, "spot_pressure", &[]).unwrap_or(0.0),
+            303.0
+        );
+        assert_eq!(
+            find_metric_value(&after, "perp_imbalance", &[]).unwrap_or(0.0),
+            404.0
+        );
+        assert!(
+            find_metric_value(
+                &after,
+                "websocket_messages_total",
+                &[("stream", "audit_stream")]
+            )
+            .unwrap_or(0.0)
+                >= 1.0
+        );
+        assert!(
+            find_metric_value(
+                &after,
+                "websocket_errors_total",
+                &[("stream", "audit_stream"), ("error", "audit_error")]
+            )
+            .unwrap_or(0.0)
+                >= 1.0
+        );
+        assert!(
+            find_metric_value(
+                &after,
+                "trades_processed_total",
+                &[("type", "audit_trade")]
+            )
+            .unwrap_or(0.0)
+                >= 1.0
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_cpu_snapshot() -> Option<CpuSnapshot> {
+    let contents = fs::read_to_string("/proc/stat").ok()?;
+    let line = contents.lines().next()?;
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "cpu" {
+        return None;
+    }
+
+    let mut values = Vec::new();
+    for part in parts {
+        let value = part.parse::<u64>().ok()?;
+        values.push(value);
+    }
+
+    if values.len() < 4 {
+        return None;
+    }
+
+    let idle = values[3] + values.get(4).copied().unwrap_or(0);
+    let total: u64 = values.iter().sum();
+    Some(CpuSnapshot { total, idle })
 }
 
 /// Performance timer for measuring operation latency
@@ -221,6 +556,28 @@ mod tests {
 
         // Test uptime - just verify it doesn't panic
         let _ = collector.uptime_seconds();
+    }
+
+    #[test]
+    fn test_cpu_usage_sampling() {
+        let mut tracker = CpuUsageTracker::new();
+        let _ = tracker.sample();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if let Some(value) = tracker.sample() {
+            assert!(value >= 0.0);
+            assert!(value <= 100.0);
+        }
+    }
+
+    #[test]
+    fn test_cpu_usage_sysinfo_fallback() {
+        let mut tracker = CpuUsageTracker::new_sysinfo_for_tests();
+        let _ = tracker.sample();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        if let Some(value) = tracker.sample() {
+            assert!(value >= 0.0);
+            assert!(value <= 100.0);
+        }
     }
 
     #[test]

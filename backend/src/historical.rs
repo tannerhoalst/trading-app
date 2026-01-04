@@ -7,6 +7,21 @@ use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[derive(Debug, Clone, Copy)]
+pub enum MarketKind {
+    Spot,
+    Futures,
+}
+
+impl MarketKind {
+    fn agg_trades_path(self) -> &'static str {
+        match self {
+            Self::Spot => "/api/v3/aggTrades",
+            Self::Futures => "/fapi/v1/aggTrades",
+        }
+    }
+}
+
 /// Binance historical trade response
 #[derive(Debug, Deserialize)]
 struct BinanceHistoricalTrade {
@@ -27,10 +42,12 @@ pub struct HistoricalDataFetcher {
     circuit_breaker: Arc<CircuitBreaker>,
     metrics: Arc<MetricsCollector>,
     api_base_url: String,
+    market: MarketKind,
 }
 
 impl HistoricalDataFetcher {
     pub fn new(
+        market: MarketKind,
         circuit_breaker: Arc<CircuitBreaker>,
         metrics: Arc<MetricsCollector>,
         api_base_url: String,
@@ -39,8 +56,15 @@ impl HistoricalDataFetcher {
             circuit_breaker,
             metrics,
             api_base_url,
+            market,
         }
     }
+
+    #[must_use]
+    pub fn api_base_url(&self) -> &str {
+        &self.api_base_url
+    }
+
 
     /// Fetch historical trades for a given time range
     pub async fn fetch_historical_trades(
@@ -101,6 +125,84 @@ impl HistoricalDataFetcher {
         Ok(all_trades)
     }
 
+    /// Fetch a range of trades (alias for fetch_historical_trades)
+    pub async fn fetch_trades_range(
+        &self,
+        symbol: &str,
+        start_time: u64,
+        end_time: u64,
+    ) -> Result<Vec<StoredTrade>> {
+        self.fetch_historical_trades(symbol, start_time, end_time)
+            .await
+    }
+
+    /// Fetch recent trades up to a limit (useful for short gaps)
+    pub async fn fetch_recent_trades(
+        &self,
+        symbol: &str,
+        limit: u16,
+    ) -> Result<Vec<StoredTrade>> {
+        let timer = PerfTimer::new("fetch_recent_trades");
+
+        let url = format!(
+            "{}{}?symbol={}&limit={}",
+            self.api_base_url.trim_end_matches('/'),
+            self.market.agg_trades_path(),
+            symbol,
+            limit
+        );
+
+        let start = std::time::Instant::now();
+        let client = reqwest::Client::new();
+
+        let response = client
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+
+        let status = response.status().as_u16();
+        let duration_ms = start.elapsed().as_millis() as f64;
+
+        self.metrics
+            .record_api_request(self.market.agg_trades_path(), "GET", duration_ms, status);
+
+        if !response.status().is_success() {
+            if status == 429 {
+                return Err(TradingError::RateLimitExceeded(
+                    "Binance API rate limit exceeded (1200/60s)".to_string(),
+                ));
+            }
+
+            return Err(TradingError::ApiError(format!(
+                "Failed to fetch recent trades from Binance: {}",
+                response.status()
+            )));
+        }
+
+        let binance_trades: Vec<BinanceHistoricalTrade> = response
+            .json()
+            .await
+            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+
+        let mut trades = Vec::with_capacity(binance_trades.len());
+        for trade in binance_trades {
+            let price = trade.price.parse::<f64>().unwrap_or(0.0);
+            let quantity = trade.quantity.parse::<f64>().unwrap_or(0.0);
+
+            trades.push(StoredTrade::new(
+                (price * 100.0) as u64,
+                (quantity * 100000000.0) as u64,
+                trade.is_buyer_maker,
+                trade.timestamp,
+            ));
+        }
+
+        timer.record_histogram("historical_fetch_duration");
+        Ok(trades)
+    }
+
     /// Fetch a batch of trades from Binance API
     async fn fetch_trades_batch(
         &self,
@@ -109,8 +211,12 @@ impl HistoricalDataFetcher {
         end_time: u64,
     ) -> Result<Vec<BinanceHistoricalTrade>> {
         let url = format!(
-            "{}/fapi/v1/aggTrades?symbol={}&startTime={}&endTime={}&limit=1000",
-            self.api_base_url, symbol, start_time, end_time
+            "{}{}?symbol={}&startTime={}&endTime={}&limit=1000",
+            self.api_base_url.trim_end_matches('/'),
+            self.market.agg_trades_path(),
+            symbol,
+            start_time,
+            end_time
         );
 
         let start = std::time::Instant::now();
@@ -128,7 +234,7 @@ impl HistoricalDataFetcher {
 
         // Record metrics
         self.metrics
-            .record_api_request("/fapi/v1/aggTrades", "GET", duration_ms, status);
+            .record_api_request(self.market.agg_trades_path(), "GET", duration_ms, status);
 
         if !response.status().is_success() {
             // Check for rate limiting
@@ -256,8 +362,12 @@ mod tests {
     async fn test_gap_detection() {
         let cb = Arc::new(CircuitBreaker::new("test"));
         let metrics = Arc::new(MetricsCollector::new());
-        let fetcher =
-            HistoricalDataFetcher::new(cb, metrics, "https://fapi.binance.com".to_string());
+        let fetcher = HistoricalDataFetcher::new(
+            MarketKind::Futures,
+            cb,
+            metrics,
+            "https://fapi.binance.com".to_string(),
+        );
 
         // Small gap should return empty
         let result = fetcher.fill_gap("BTCUSDT", 1000, 3000).await;

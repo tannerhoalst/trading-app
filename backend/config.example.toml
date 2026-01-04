@@ -2,16 +2,18 @@
 # Copy this file to config.toml and adjust values as needed
 
 [server]
-host = "0.0.0.0"
+host = "127.0.0.1"
 port = 3000
 ws_port = 3001
 max_connections = 100
 connection_timeout_secs = 30
 request_timeout_secs = 10
+ws_lag_disconnect_threshold = 5
 
 [binance]
 spot_ws_url = "wss://stream.binance.com:9443/ws/btcusdt@trade"
 futures_ws_url = "wss://fstream.binance.com/stream?streams=btcusdt@trade"
+spot_api_base_url = "https://api.binance.com"
 api_base_url = "https://fapi.binance.com"
 reconnect_delay_ms = 500
 max_reconnect_delay_ms = 30000
@@ -26,6 +28,7 @@ compression_enabled = true
 compression_level = 6  # 0-9, higher = better compression but slower
 buffer_size = 1000  # Trades to buffer before flushing
 flush_interval_secs = 30
+fsync_on_flush = false  # Ensure durability by fsync-ing each flush
 use_binary_format = true  # Binary format is more efficient
 archive_after_days = 7  # Move to compressed archive after N days
 cleanup_after_days = 30  # Delete old archives after N days
@@ -47,6 +50,17 @@ log_format = "compact"  # json, pretty, compact
 enable_jaeger = false
 jaeger_endpoint = "http://localhost:14268/api/traces"
 
+[security]
+# If set, requires "Authorization: Bearer <token>" or X-Admin-Token for /admin
+admin_token = ""
+# If set, requires "Authorization: Bearer <token>" or X-Metrics-Token for /metrics
+metrics_token = ""
+# Allow binding to non-loopback addresses without TLS (only behind a reverse proxy).
+allow_insecure_http = false
+# Direct TLS (optional). If set, the API/metrics/WS servers serve HTTPS/WSS.
+# tls_cert_path = "/etc/ssl/certs/trading-backend.pem"
+# tls_key_path = "/etc/ssl/private/trading-backend.key"
+
 [trading]
 candle_interval_secs = 60  # 1-minute candles
 volatility_window = 100  # Last N trades for volatility calculation
@@ -66,5 +80,10 @@ publish_grace_minutes = 5  # Wait this long after publish time before reconcilin
 # TRADING_WS_PORT - Override server.ws_port
 # TRADING_DATA_DIR - Override storage.data_dir
 # TRADING_LOG_LEVEL - Override monitoring.log_level
+# TRADING_ADMIN_TOKEN - Set /admin auth token
+# TRADING_METRICS_TOKEN - Set /metrics auth token
+# TRADING_ALLOW_INSECURE_HTTP - Allow non-loopback HTTP binding without TLS (true/false)
+# TRADING_TLS_CERT_PATH - TLS certificate path for direct HTTPS/WSS
+# TRADING_TLS_KEY_PATH - TLS key path for direct HTTPS/WSS
 # BINANCE_API_KEY - Set Binance API key
 # BINANCE_API_SECRET - Set Binance API secret

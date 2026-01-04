@@ -37,6 +37,7 @@ arc-swap = "1.7"  # Atomic Arc swapping
 
 # Web framework
 axum = { version = "0.8.3", features = ["ws", "macros"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
 hyper = { version = "1.6.0", features = ["server", "http2"] }
 tower = { version = "0.5", features = ["timeout", "limit", "buffer"] }
 tower-http = { version = "0.5", features = ["compression-gzip", "cors", "trace"] }
@@ -55,6 +56,7 @@ anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 url = "2.5.4"
 sys-info = "0.9"  # System information for metrics
+sysinfo = "0.30"  # Cross-platform system metrics
 toml = "0.8"  # Configuration files
 
 # HTTP client with circuit breaker
@@ -95,8 +97,3 @@ strip = true
 inherits = "release"
 opt-level = "z"  # Optimize for size on Pi
 strip = true
-
-[[bench]]
-name = "stochastic_bench"
-harness = false
-required-features = ["quant-lab"]

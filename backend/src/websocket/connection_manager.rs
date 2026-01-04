@@ -11,7 +11,7 @@ use tokio_tungstenite::{
 };
 use tracing::{debug, error, info, warn};
 
-use super::historical::HistoricalDataFetcher;
+use crate::historical::HistoricalDataFetcher;
 use crate::storage::StoredTrade;
 
 /// Get current Unix timestamp in milliseconds
@@ -70,6 +70,115 @@ impl ConnectionState {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit_breaker::CircuitBreaker;
+    use crate::error::TradingError;
+    use crate::historical::MarketKind;
+    use crate::metrics::MetricsCollector;
+    use axum::http::StatusCode;
+    use axum::{routing::get, Router};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async;
+
+    #[tokio::test]
+    #[ignore = "requires local socket binding"]
+    async fn test_handle_reconnection_after_disconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(stream).await.unwrap();
+                sleep(Duration::from_millis(25)).await;
+                let _ = ws.close(None).await;
+            }
+        });
+
+        let breaker = Arc::new(CircuitBreaker::new("test"));
+        let metrics = Arc::new(MetricsCollector::new());
+        let fetcher = Arc::new(HistoricalDataFetcher::new(
+            MarketKind::Spot,
+            breaker,
+            metrics,
+            "http://127.0.0.1:1".to_string(),
+        ));
+
+        let config = ReconnectionConfig {
+            initial_delay_ms: 0,
+            max_delay_ms: 1,
+            backoff_factor: 1.0,
+            reset_after_seconds: 0,
+            connection_timeout_seconds: 2,
+            ping_interval_seconds: 1,
+            pong_timeout_seconds: 1,
+        };
+
+        let manager = ConnectionManager::with_config(
+            format!("ws://{}", addr),
+            "TEST",
+            "BTCUSDT",
+            fetcher,
+            config,
+        );
+
+        let stream = manager.connect().await.unwrap();
+        manager.update_last_trade(current_unix_time()).await;
+        drop(stream);
+
+        let outcome = manager.handle_reconnection().await.unwrap();
+        assert!(outcome.gap_trades.is_empty());
+
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local socket binding"]
+    async fn test_fill_gap_rate_limit_resets_state() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let app = Router::new().route(
+            "/api/v3/aggTrades",
+            get(|| async { StatusCode::TOO_MANY_REQUESTS }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let breaker = Arc::new(CircuitBreaker::new("test"));
+        let metrics = Arc::new(MetricsCollector::new());
+        let fetcher = Arc::new(HistoricalDataFetcher::new(
+            MarketKind::Spot,
+            breaker,
+            metrics,
+            format!("http://{}", addr),
+        ));
+
+        let manager = ConnectionManager::new(
+            format!("ws://{}", addr),
+            "TEST",
+            "BTCUSDT",
+            fetcher,
+        );
+
+        let result = manager.fill_gap(1000, 2000).await;
+        let err = result.err().expect("expected rate limit error");
+        let rate_limited = err
+            .downcast_ref::<TradingError>()
+            .map(|e| matches!(e, TradingError::RateLimitExceeded(_)))
+            .unwrap_or(false);
+        assert!(rate_limited);
+
+        let state = manager.get_state().await;
+        assert!(!state.filling_gap);
+
+        server.abort();
+    }
+}
+
 /// Configuration for reconnection behavior
 #[derive(Debug, Clone)]
 pub struct ReconnectionConfig {
@@ -113,6 +222,8 @@ pub struct ConnectionManager {
     config: ReconnectionConfig,
     /// Historical data fetcher
     historical_fetcher: Arc<HistoricalDataFetcher>,
+    /// Symbol for historical queries
+    symbol: String,
     /// Name for logging
     name: String,
 }
@@ -127,12 +238,18 @@ pub struct ReconnectionOutcome {
 
 impl ConnectionManager {
     /// Creates a new connection manager
-    pub fn new(url: impl Into<String>, name: impl Into<String>, symbol: impl Into<String>) -> Self {
+    pub fn new(
+        url: impl Into<String>,
+        name: impl Into<String>,
+        symbol: impl Into<String>,
+        historical_fetcher: Arc<HistoricalDataFetcher>,
+    ) -> Self {
         Self {
             url: url.into(),
             state: Arc::new(RwLock::new(ConnectionState::new())),
             config: ReconnectionConfig::default(),
-            historical_fetcher: Arc::new(HistoricalDataFetcher::new(symbol)),
+            historical_fetcher,
+            symbol: symbol.into(),
             name: name.into(),
         }
     }
@@ -142,13 +259,15 @@ impl ConnectionManager {
         url: impl Into<String>,
         name: impl Into<String>,
         symbol: impl Into<String>,
+        historical_fetcher: Arc<HistoricalDataFetcher>,
         config: ReconnectionConfig,
     ) -> Self {
         Self {
             url: url.into(),
             state: Arc::new(RwLock::new(ConnectionState::new())),
             config,
-            historical_fetcher: Arc::new(HistoricalDataFetcher::new(symbol)),
+            historical_fetcher,
+            symbol: symbol.into(),
             name: name.into(),
         }
     }
@@ -213,7 +332,10 @@ impl ConnectionManager {
         let result = if gap_duration < 300000 {
             // Less than 5 minutes
             // For small gaps, use recent trades endpoint
-            let trades = self.historical_fetcher.fetch_recent_trades().await?;
+            let trades = self
+                .historical_fetcher
+                .fetch_recent_trades(&self.symbol, 500)
+                .await?;
             // Filter to only trades in our gap window
             Ok(trades
                 .into_iter()
@@ -221,9 +343,11 @@ impl ConnectionManager {
                 .collect())
         } else {
             // For larger gaps, use historical range endpoint
-            self.historical_fetcher
-                .fetch_trades_range(from_timestamp, to_timestamp)
-                .await
+            let trades = self
+                .historical_fetcher
+                .fetch_trades_range(&self.symbol, from_timestamp, to_timestamp)
+                .await?;
+            Ok(trades)
         };
 
         // Clear gap filling flag

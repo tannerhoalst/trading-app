@@ -33,9 +33,9 @@ pub struct CurrentRanges {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RollingWeeklyData {
-    pub data: Vec<Option<TotalData>>,
-    pub start_index: usize,
-    pub len: usize,
+    data: Vec<Option<TotalData>>,
+    start_index: usize,
+    len: usize,
     #[serde(skip)]
     perp_imbalance_tree: SegmentTree<f64>,
     #[serde(skip)]
@@ -437,9 +437,73 @@ impl RollingWeeklyData {
         candles.into_values().collect()
     }
 
+    /// Update open interest for a specific candle without violating buffer invariants.
+    /// Returns true if relative values were recalculated.
+    pub fn update_open_interest_for_candle(
+        &mut self,
+        candle_open_time: u64,
+        open_interest: f64,
+    ) -> bool {
+        if self.len == 0 {
+            return false;
+        }
+
+        let mut target_idx = None;
+
+        for offset in 0..self.len {
+            let idx = (self.start_index + self.len - 1 - offset) % self.data.len();
+            if let Some(data) = &self.data[idx] {
+                if data.candle_open_time == candle_open_time {
+                    target_idx = Some(idx);
+                    break;
+                }
+                if data.candle_open_time < candle_open_time {
+                    break;
+                }
+            }
+        }
+
+        let idx = match target_idx {
+            Some(idx) => idx,
+            None => return false,
+        };
+
+        let (oi_min, oi_min_idx) = self.open_interest_tree.query_min();
+        let (oi_max, oi_max_idx) = self.open_interest_tree.query_max();
+        let old_was_extreme = idx == oi_min_idx || idx == oi_max_idx;
+        let new_is_extreme = open_interest < oi_min || open_interest > oi_max;
+
+        if let Some(item) = self.data[idx].as_mut() {
+            item.imbalance.open_interest = open_interest;
+        }
+
+        self.open_interest_tree.update(idx, open_interest);
+
+        let mut recalculated = false;
+        if old_was_extreme || new_is_extreme {
+            self.recalc_open_interest_relative();
+            recalculated = true;
+        } else if let Some(item) = self.data[idx].as_mut() {
+            let (new_min, _) = self.open_interest_tree.query_min();
+            let (new_max, _) = self.open_interest_tree.query_max();
+            item.imbalance.relative_open_interest = if new_max > new_min {
+                (open_interest - new_min) / (new_max - new_min) * 100.0
+            } else {
+                50.0
+            };
+        }
+
+        recalculated
+    }
+
     /// Get the current number of items in the buffer
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// Get the capacity of the buffer
+    pub fn capacity(&self) -> usize {
+        self.data.len()
     }
 
     /// Check if the buffer is empty

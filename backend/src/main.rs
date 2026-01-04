@@ -24,8 +24,9 @@
 //! This backend provides real-time market data collection, processing, and distribution
 //! with Jane Street-tier performance and reliability standards.
 
-mod lockfree;
 mod math;
+mod admin;
+mod auth;
 mod router;
 mod storage;
 mod websocket;
@@ -39,30 +40,35 @@ mod historical;
 mod metrics;
 mod rate_limiter;
 
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::Router;
+use axum_server::Handle;
+use axum_server::tls_rustls::RustlsConfig;
 use std::sync::Arc;
-use tokio::sync::{broadcast, Mutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, watch, Mutex};
 
 // Always use the enhanced implementation with automatic reconnection
-use websocket::binance::{
-    init_binance_metrics, init_circuit_breaker, init_daily_reconciliation, init_historical_fetcher,
-    init_rate_limiter, init_storage, set_live_tx, set_relative_tx, start_binance_stream,
-    DailyReconciliationSettings, DATA,
-};
+use websocket::binance::{start_binance_stream, BinanceContext, DailyReconciliationSettings};
 
 use websocket::outbound::{run_ws_server, AppState};
 
 use {
     circuit_breaker::{CircuitBreaker, CircuitBreakerConfig},
-    config::Config,
+    config::{Config, TlsPaths},
     error::Result,
-    health::HealthManager,
-    historical::HistoricalDataFetcher,
+    health::{HealthManager, HealthStatus},
+    historical::{HistoricalDataFetcher, MarketKind},
     metrics::MetricsCollector,
-    metrics_exporter_prometheus::PrometheusBuilder,
+    metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle},
     rate_limiter::RateLimiterManager,
-    storage::DataStorage,
+    storage::{BookTickerStorage, DataStorage, StorageSettings},
     tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer},
 };
+
+use crate::math::rolling_week::RollingWeeklyData;
+use crate::math::trades::EnhancedCandlestickBuilder;
 
 /// Initialize logging
 fn init_logging(config: &Config) {
@@ -93,25 +99,135 @@ fn init_logging(config: &Config) {
         .init();
 }
 
-/// Initialize Prometheus metrics exporter
-fn init_metrics(config: &Config) -> Result<()> {
-    if config.monitoring.metrics_enabled {
-        PrometheusBuilder::new()
-            .with_http_listener(([0, 0, 0, 0], config.monitoring.metrics_port))
-            .install()
-            .map_err(|e| {
-                error::TradingError::SystemError(format!(
-                    "Failed to install Prometheus metrics: {}",
-                    e
-                ))
-            })?;
-
-        tracing::info!(
-            "Prometheus metrics available at http://0.0.0.0:{}/metrics",
-            config.monitoring.metrics_port
-        );
+/// Initialize Prometheus metrics recorder.
+fn init_metrics(config: &Config) -> Result<Option<PrometheusHandle>> {
+    if !config.monitoring.metrics_enabled {
+        return Ok(None);
     }
-    Ok(())
+
+    let handle = PrometheusBuilder::new()
+        .install_recorder()
+        .map_err(|e| {
+            error::TradingError::SystemError(format!("Failed to install Prometheus recorder: {}", e))
+        })?;
+
+    Ok(Some(handle))
+}
+
+fn shutdown_triggered(shutdown_rx: &watch::Receiver<bool>) -> bool {
+    *shutdown_rx.borrow()
+}
+
+async fn wait_for_shutdown(mut shutdown_rx: watch::Receiver<bool>) {
+    loop {
+        if shutdown_triggered(&shutdown_rx) {
+            break;
+        }
+        if shutdown_rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct MetricsState {
+    handle: PrometheusHandle,
+    metrics_token: Option<String>,
+}
+
+async fn metrics_handler(State(state): State<MetricsState>) -> String {
+    state.handle.render()
+}
+
+async fn require_metrics_token(
+    State(state): State<MetricsState>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> std::result::Result<axum::response::Response, StatusCode> {
+    let Some(token) = state.metrics_token.as_ref() else {
+        return Ok(next.run(request).await);
+    };
+
+    if auth::token_matches(request.headers(), token, "x-metrics-token") {
+        Ok(next.run(request).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn run_metrics_server(
+    handle: PrometheusHandle,
+    host: String,
+    port: u16,
+    metrics_token: Option<String>,
+    shutdown_rx: watch::Receiver<bool>,
+    tls: Option<TlsPaths>,
+) {
+    let state = MetricsState {
+        handle,
+        metrics_token,
+    };
+    let app = Router::new()
+        .route("/metrics", axum::routing::get(metrics_handler))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_metrics_token,
+        ))
+        .with_state(state);
+
+    serve_with_optional_tls(
+        app,
+        host,
+        port,
+        tls,
+        shutdown_rx,
+        "Metrics server",
+        "/metrics",
+    )
+    .await;
+}
+
+async fn serve_with_optional_tls(
+    app: Router,
+    host: String,
+    port: u16,
+    tls: Option<TlsPaths>,
+    shutdown_rx: watch::Receiver<bool>,
+    label: &str,
+    path: &str,
+) {
+    let addr: std::net::SocketAddr = format!("{}:{}", host, port)
+        .parse()
+        .expect("Invalid bind address");
+
+    let handle = Handle::new();
+    let shutdown_handle = handle.clone();
+    let _ = tokio::spawn(async move {
+        wait_for_shutdown(shutdown_rx).await;
+        shutdown_handle.graceful_shutdown(Some(Duration::from_secs(30)));
+    });
+
+    match tls {
+        Some(tls_paths) => {
+            let config = RustlsConfig::from_pem_file(tls_paths.cert_path, tls_paths.key_path)
+                .await
+                .expect("Failed to load TLS certificate/key");
+            tracing::info!("🔐 {label} listening on https://{}{path}", addr);
+            axum_server::bind_rustls(addr, config)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+                .expect("Failed to start TLS server");
+        }
+        None => {
+            tracing::info!("📡 {label} listening on http://{}{path}", addr);
+            axum_server::bind(addr)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+                .expect("Failed to start HTTP server");
+        }
+    }
 }
 
 #[tokio::main]
@@ -171,20 +287,20 @@ async fn main() -> Result<()> {
                     .or_else(|_| Config::from_file("config.toml"))
                     .unwrap_or_default();
                 init_logging(&config);
-                init_metrics(&config)?;
+                let _ = init_metrics(&config)?;
 
                 // Create necessary components
                 let metrics = Arc::new(MetricsCollector::new());
                 let circuit_breaker = Arc::new(CircuitBreaker::new("binance_api"));
                 let fetcher = HistoricalDataFetcher::new(
+                    MarketKind::Spot,
                     circuit_breaker,
                     metrics,
-                    "https://fapi.binance.com".to_string(),
+                    config.binance.spot_api_base_url.clone(),
                 );
 
                 // Run backfill
-                let runtime = tokio::runtime::Runtime::new()?;
-                let result = runtime.block_on(fetcher.backfill(symbol, hours));
+                let result = fetcher.backfill(symbol, hours).await;
 
                 match result {
                     Ok(trades) => {
@@ -214,8 +330,7 @@ async fn main() -> Result<()> {
                 let metrics = Arc::new(MetricsCollector::new());
                 let health_manager = Arc::new(HealthManager::new(metrics.clone()));
 
-                let runtime = tokio::runtime::Runtime::new()?;
-                let status = runtime.block_on(health_manager.check_health());
+                let status = health_manager.check_health().await;
                 let system_health = health_manager.get_system_health();
 
                 println!("\n📊 Health Check Results:");
@@ -226,11 +341,9 @@ async fn main() -> Result<()> {
 
                 // Check if buffer is empty
                 println!("\nBuffer Status:");
-                let buffer = &*DATA;
-                let data = buffer.lock().await;
-                println!("  Empty: {}", data.is_empty());
-                println!("  Size: {} entries", data.len);
-                drop(data);
+                let buffer = RollingWeeklyData::new();
+                println!("  Empty: {}", buffer.is_empty());
+                println!("  Size: {} entries", buffer.len());
 
                 println!("\nComponents:");
                 for component in &system_health.components {
@@ -356,16 +469,32 @@ async fn main() -> Result<()> {
     tracing::info!("  - Metrics enabled: {}", config.monitoring.metrics_enabled);
 
     // Initialize metrics
-    init_metrics(&config)?;
+    let metrics_handle = init_metrics(&config)?;
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let metrics_collector = Arc::new(MetricsCollector::new());
-    let data_storage = Arc::new(Mutex::new(DataStorage::new(&config.storage.data_dir)));
+    let storage_settings = StorageSettings {
+        buffer_size: config.storage.buffer_size,
+        flush_interval_secs: config.storage.flush_interval_secs,
+        fsync_on_flush: config.storage.fsync_on_flush,
+    };
+    let data_storage = Arc::new(Mutex::new(DataStorage::new(
+        &config.storage.data_dir,
+        storage_settings.clone(),
+    )?));
+    {
+        let mut storage = data_storage.lock().await;
+        storage.set_metrics(metrics_collector.clone());
+    }
+    let book_ticker_storage = Arc::new(BookTickerStorage::new(
+        &config.storage.data_dir,
+        storage_settings,
+    )?);
 
     // Initialize health manager
     let health_manager = Arc::new(HealthManager::new(metrics_collector.clone()));
 
     // Initialize rate limiter manager
     let rate_limiter_manager = Arc::new(RateLimiterManager::new_binance());
-    init_rate_limiter(rate_limiter_manager.clone());
 
     // Check initial rate limiter state
     tracing::info!("Rate Limiter initialized with Binance API limits");
@@ -385,53 +514,177 @@ async fn main() -> Result<()> {
         CircuitBreakerConfig {
             failure_threshold: 5,
             success_threshold: 3,
-            window_duration: std::time::Duration::from_secs(60),
-            timeout_duration: std::time::Duration::from_secs(30),
+            window_duration: Duration::from_secs(60),
+            timeout_duration: Duration::from_secs(30),
             half_open_max_requests: 3,
         },
     ));
 
     health_manager.register_circuit_breaker(binance_api_breaker.clone());
 
-    // Initialize binance module with metrics and circuit breaker
-    init_binance_metrics(metrics_collector.clone());
-    init_circuit_breaker(binance_api_breaker.clone());
-    init_storage(data_storage.clone());
-    init_historical_fetcher(Arc::new(HistoricalDataFetcher::new(
+    let spot_fetcher = Arc::new(HistoricalDataFetcher::new(
+        MarketKind::Spot,
+        binance_api_breaker.clone(),
+        metrics_collector.clone(),
+        config.binance.spot_api_base_url.clone(),
+    ));
+    let futures_fetcher = Arc::new(HistoricalDataFetcher::new(
+        MarketKind::Futures,
         binance_api_breaker.clone(),
         metrics_collector.clone(),
         config.binance.api_base_url.clone(),
-    )));
-    init_daily_reconciliation(DailyReconciliationSettings::from_config(
-        &config.data_management,
     ));
+    let daily_settings = DailyReconciliationSettings::from_config(&config.data_management);
+
+    let builder = Arc::new(Mutex::new(EnhancedCandlestickBuilder::new(
+        config.trading.candle_interval_secs,
+    )));
+    let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
+    let latest_spot_price = Arc::new(Mutex::new(0.0));
+    let latest_mark_price = Arc::new(Mutex::new(0.0));
 
     // Initialize shared broadcast channels with configured buffer size
     let (tx, _) = broadcast::channel(config.performance.channel_buffer_size);
     let (relative_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
 
+    let binance_ctx = Arc::new(BinanceContext::new(
+        builder,
+        buffer.clone(),
+        latest_spot_price,
+        latest_mark_price,
+        data_storage.clone(),
+        book_ticker_storage.clone(),
+        tx.clone(),
+        relative_tx.clone(),
+        metrics_collector.clone(),
+        binance_api_breaker.clone(),
+        rate_limiter_manager.clone(),
+        spot_fetcher,
+        futures_fetcher,
+        daily_settings,
+        config.performance.channel_buffer_size,
+        shutdown_rx.clone(),
+    ));
+
     // Create application state
     let app_state = AppState {
-        buffer: Arc::clone(&DATA),
+        buffer: buffer.clone(),
         tx: tx.clone(),
         relative_tx: relative_tx.clone(),
+        shutdown_rx: shutdown_rx.clone(),
+        max_lag_events: config.server.ws_lag_disconnect_threshold,
     };
 
-    // Make broadcast channels available globally
-    set_relative_tx(relative_tx.clone()).await;
-    set_live_tx(tx.clone()).await;
+    let mut background_tasks = Vec::new();
+    let storage_dir = {
+        let storage = data_storage.lock().await;
+        storage.data_dir()
+    };
+    let initial_storage_bytes = DataStorage::dir_size_bytes(&storage_dir);
+    metrics_collector.set_storage_size_bytes(initial_storage_bytes);
 
     // Start health check background task
     {
         let health_manager = health_manager.clone();
         let check_interval = config.monitoring.health_check_interval_secs;
-        let _ = tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(check_interval));
+        let storage = data_storage.clone();
+        let metrics_collector = metrics_collector.clone();
+        let buffer = buffer.clone();
+        let flush_interval_secs = config.storage.flush_interval_secs;
+        let mut shutdown_rx = shutdown_rx.clone();
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(check_interval));
             loop {
-                let _ = interval.tick().await;
+                tokio::select! {
+                    result = shutdown_rx.changed() => {
+                        if result.is_err() || shutdown_triggered(&shutdown_rx) {
+                            break;
+                        }
+                    }
+                    _ = interval.tick() => {}
+                }
+
+                if shutdown_triggered(&shutdown_rx) {
+                    break;
+                }
+
                 let status = health_manager.check_health().await;
                 let system_health = health_manager.get_system_health();
+
+                let (
+                    storage_error,
+                    queue_depth,
+                    dropped_trades,
+                    write_errors,
+                    last_flush_time,
+                ) = {
+                    let storage = storage.lock().await;
+                    let stats = storage.stats();
+                    (
+                        storage.last_error(),
+                        stats
+                            .current_buffer_size
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        stats
+                            .total_dropped_trades
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        stats
+                            .total_write_errors
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        stats
+                            .last_flush_time
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                    )
+                };
+                let storage_bytes = metrics_collector.storage_size_bytes();
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let lag_threshold_ms = flush_interval_secs.saturating_mul(2).saturating_mul(1000);
+                let last_flush_age_ms = now_ms.saturating_sub(last_flush_time);
+                let storage_lagging = queue_depth > 0
+                    && (last_flush_time == 0 || last_flush_age_ms > lag_threshold_ms);
+                let storage_metrics = serde_json::json!({
+                    "queue_depth": queue_depth,
+                    "total_dropped_trades": dropped_trades,
+                    "total_write_errors": write_errors,
+                    "storage_bytes": storage_bytes,
+                    "last_flush_time": last_flush_time,
+                    "last_flush_age_ms": last_flush_age_ms,
+                });
+
+                let buffer_len = {
+                    let buffer = buffer.lock().await;
+                    buffer.len()
+                };
+                metrics_collector.set_buffer_size(buffer_len);
+
+                if let Some(error) = storage_error {
+                    health_manager.update_component_with_metrics(
+                        "storage_writer",
+                        HealthStatus::Unhealthy,
+                        Some(error),
+                        Some(storage_metrics),
+                    );
+                } else if storage_lagging {
+                    health_manager.update_component_with_metrics(
+                        "storage_writer",
+                        HealthStatus::Unhealthy,
+                        Some(format!(
+                            "writer lagging: queue_depth={}, last_flush_age_ms={}, threshold_ms={}",
+                            queue_depth, last_flush_age_ms, lag_threshold_ms
+                        )),
+                        Some(storage_metrics),
+                    );
+                } else {
+                    health_manager.update_component_with_metrics(
+                        "storage_writer",
+                        HealthStatus::Healthy,
+                        None,
+                        Some(storage_metrics),
+                    );
+                }
 
                 // Log comprehensive health information
                 tracing::debug!(
@@ -443,63 +696,121 @@ async fn main() -> Result<()> {
                 );
             }
         });
+        background_tasks.push(handle);
     }
 
     // Start metrics update background task
     {
         let metrics = metrics_collector.clone();
-        let _ = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        let metrics_handle = metrics_handle.clone();
+        let storage_dir = storage_dir.clone();
+        let mut shutdown_rx = shutdown_rx.clone();
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(10));
             loop {
-                let _ = interval.tick().await;
+                tokio::select! {
+                    result = shutdown_rx.changed() => {
+                        if result.is_err() || shutdown_triggered(&shutdown_rx) {
+                            break;
+                        }
+                    }
+                    _ = interval.tick() => {}
+                }
+
+                if shutdown_triggered(&shutdown_rx) {
+                    break;
+                }
+
                 metrics.update_system_metrics();
+                let storage_bytes = DataStorage::dir_size_bytes(&storage_dir);
+                metrics.set_storage_size_bytes(storage_bytes);
+                if let Some(handle) = &metrics_handle {
+                    handle.run_upkeep();
+                }
             }
         });
+        background_tasks.push(handle);
+    }
+
+    // Start metrics server if enabled
+    if let Some(handle) = metrics_handle.clone() {
+        let host = config.server.host.clone();
+        let port = config.monitoring.metrics_port;
+        let token = config.security.metrics_token.clone();
+        let shutdown_rx = shutdown_rx.clone();
+        let tls = config.security.tls_paths();
+        let handle = tokio::spawn(run_metrics_server(
+            handle,
+            host,
+            port,
+            token,
+            shutdown_rx,
+            tls,
+        ));
+        background_tasks.push(handle);
     }
 
     // Start HTTP API server with health and admin endpoints
     {
         let health_manager = health_manager.clone();
         let server_config = config.server.clone();
+        let admin_token = config.security.admin_token.clone();
+        let tls = config.security.tls_paths();
         let metrics_collector = metrics_collector.clone();
         let storage = data_storage.clone();
+        let shutdown_rx = shutdown_rx.clone();
 
-        let _ = tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             use axum::Router;
 
             let app = Router::new()
                 .nest(
                     "/api",
-                    router::create_api_router_with_metrics(metrics_collector, storage),
+                    router::create_api_router_with_metrics(metrics_collector, storage.clone()),
                 )
-                .merge(health::health_routes(health_manager));
+                .merge(health::health_routes(health_manager))
+                .nest("/admin", admin::admin_routes(storage, admin_token));
 
-            let addr = format!("{}:{}", server_config.host, server_config.port);
-            let listener = tokio::net::TcpListener::bind(&addr)
-                .await
-                .expect("Failed to bind API server");
-
-            tracing::info!("📡 API server listening on http://{}", addr);
-            tracing::info!("🔧 Admin endpoints available at http://{}/admin", addr);
-
-            axum::serve(listener, app)
-                .await
-                .expect("Failed to start API server");
+            serve_with_optional_tls(
+                app,
+                server_config.host,
+                server_config.port,
+                tls,
+                shutdown_rx,
+                "API server",
+                "/",
+            )
+            .await;
         });
+        background_tasks.push(handle);
     }
 
     // Start WebSocket server for frontend
     let ws_host = config.server.host.clone();
     let ws_port = config.server.ws_port;
-    let _ = tokio::spawn(run_ws_server(app_state.clone(), ws_host, ws_port));
+    let ws_tls = config.security.tls_paths();
+    let handle = tokio::spawn(run_ws_server(app_state.clone(), ws_host, ws_port, ws_tls));
+    background_tasks.push(handle);
 
     // Monitor memory usage and trigger cleanup if needed
     {
         let memory_limit_mb = config.performance.memory_limit_mb;
-        let _ = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        let mut shutdown_rx = shutdown_rx.clone();
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
             loop {
-                let _ = interval.tick().await;
+                tokio::select! {
+                    result = shutdown_rx.changed() => {
+                        if result.is_err() || shutdown_triggered(&shutdown_rx) {
+                            break;
+                        }
+                    }
+                    _ = interval.tick() => {}
+                }
+
+                if shutdown_triggered(&shutdown_rx) {
+                    break;
+                }
 
                 if let Ok(mem_info) = sys_info::mem_info() {
                     let used_mb = (mem_info.total - mem_info.free) / 1024;
@@ -520,17 +831,37 @@ async fn main() -> Result<()> {
                 }
             }
         });
+        background_tasks.push(handle);
     }
 
     // Start Binance data streams
     let binance_config = config.binance.clone();
-    let _ = tokio::spawn(async move {
+    let binance_ctx = binance_ctx.clone();
+    let mut shutdown_rx = shutdown_rx.clone();
+    let handle = tokio::spawn(async move {
         // Initial delay to ensure all systems are ready
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let initial_delay = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(initial_delay);
+        tokio::select! {
+            result = shutdown_rx.changed() => {
+                if result.is_err() || shutdown_triggered(&shutdown_rx) {
+                    return;
+                }
+            }
+            _ = &mut initial_delay => {}
+        }
 
-        loop {
+        'stream: loop {
+            if shutdown_triggered(&shutdown_rx) {
+                break;
+            }
+
             tracing::info!("Starting Binance streams...");
-            start_binance_stream().await;
+            start_binance_stream(binance_ctx.clone()).await;
+
+            if shutdown_triggered(&shutdown_rx) {
+                break;
+            }
 
             // If we reach here, the stream ended unexpectedly
             tracing::error!(
@@ -538,16 +869,30 @@ async fn main() -> Result<()> {
                 binance_config.reconnect_delay_ms
             );
 
-            tokio::time::sleep(std::time::Duration::from_millis(
+            let backoff = tokio::time::sleep(Duration::from_millis(
                 binance_config.reconnect_delay_ms,
-            ))
-            .await;
+            ));
+            tokio::pin!(backoff);
+            tokio::select! {
+                result = shutdown_rx.changed() => {
+                    if result.is_err() || shutdown_triggered(&shutdown_rx) {
+                        break 'stream;
+                    }
+                }
+                _ = &mut backoff => {}
+            }
         }
     });
+    background_tasks.push(handle);
 
     // Keep the main task running
     tokio::signal::ctrl_c().await?;
     tracing::info!("Shutting down gracefully...");
+    let _ = shutdown_tx.send(true);
+
+    for handle in background_tasks {
+        let _ = handle.await;
+    }
 
     Ok(())
 }

@@ -80,6 +80,17 @@ impl HealthManager {
         status: HealthStatus,
         message: Option<String>,
     ) {
+        self.update_component_with_metrics(name, status, message, None);
+    }
+
+    /// Update component health with optional metrics.
+    pub fn update_component_with_metrics(
+        &self,
+        name: impl Into<String>,
+        status: HealthStatus,
+        message: Option<String>,
+        metrics: Option<serde_json::Value>,
+    ) {
         let mut components = self.components.write();
         let name = name.into();
         let now = current_unix_time();
@@ -88,13 +99,14 @@ impl HealthManager {
             component.status = status;
             component.message = message;
             component.last_check = now;
+            component.metrics = metrics;
         } else {
             components.push(ComponentHealth {
                 name,
                 status,
                 message,
                 last_check: now,
-                metrics: None,
+                metrics,
             });
         }
     }
@@ -157,7 +169,7 @@ impl HealthManager {
         });
         let memory_usage_mb = ((mem_info.total - mem_info.free) / 1024) as f64;
 
-        let cpu_usage = sys_info::loadavg().map(|l| l.one * 100.0).unwrap_or(0.0);
+        let cpu_usage = self.metrics.cpu_usage_percent();
 
         let trade_stats = self.metrics.trade_stats();
         let total_trades: u64 = trade_stats.values().sum();
@@ -178,8 +190,8 @@ impl HealthManager {
             trade_stats: TradeStats {
                 total_trades,
                 trades_per_second,
-                buffer_size: 0,       // To be updated with actual buffer size
-                storage_size_mb: 0.0, // To be updated with actual storage size
+                buffer_size: self.metrics.buffer_size(),
+                storage_size_mb: self.metrics.storage_size_bytes() as f64 / 1_048_576.0,
             },
         }
     }

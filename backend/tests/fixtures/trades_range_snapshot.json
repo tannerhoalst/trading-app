@@ -1,0 +1,23 @@
+{
+  "trades": [
+    {
+      "price": 10000,
+      "quantity": 100000000,
+      "is_buyer_maker": false,
+      "timestamp": 1700000000000
+    },
+    {
+      "price": 10001,
+      "quantity": 100000000,
+      "is_buyer_maker": true,
+      "timestamp": 1700000001000
+    }
+  ],
+  "count": 2,
+  "date_range": "2024-01-15 to 2024-01-15",
+  "limit": 2,
+  "offset": 0,
+  "total_available": 3,
+  "total_complete": true,
+  "next_offset": 2
+}

@@ -7,26 +7,32 @@
 //! - Compression with zstd for historical data
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use crossbeam_channel::{bounded, Sender};
+use metrics::{counter, gauge};
 use memmap2::{Mmap, MmapOptions};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, TradingError};
-use crate::lockfree::SpscRingBuffer;
 use crate::metrics::MetricsCollector;
 
-/// Maximum buffer size before forced flush
-const MAX_BUFFER_SIZE: usize = 10_000;
-/// Flush interval in seconds
-const FLUSH_INTERVAL_SECS: u64 = 30;
+pub mod book_ticker;
+pub use book_ticker::{BookTickerMarket, BookTickerSnapshot, BookTickerStorage};
+
+/// Storage writer configuration.
+#[derive(Debug, Clone)]
+pub struct StorageSettings {
+    pub buffer_size: usize,
+    pub flush_interval_secs: u64,
+    pub fsync_on_flush: bool,
+}
 
 /// Stored trade format optimized for space efficiency
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,103 +78,192 @@ pub struct StorageStats {
     pub total_flushes: AtomicU64,
     pub last_flush_time: AtomicU64,
     pub current_buffer_size: AtomicUsize,
+    pub total_write_errors: AtomicU64,
+    pub total_dropped_trades: AtomicU64,
 }
 
 impl StorageStats {}
+
+/// Paginated trade query results.
+#[derive(Debug)]
+pub struct PaginatedTrades {
+    pub trades: Vec<StoredTrade>,
+    pub total_available: usize,
+    pub total_complete: bool,
+}
 
 /// High-performance data storage with zero-copy optimization
 pub struct DataStorage {
     /// Base directory for data files
     data_dir: PathBuf,
-    /// Write buffer using lock-free ring buffer
-    buffer: Arc<SpscRingBuffer<StoredTrade>>,
     /// Background writer thread handle
     writer_handle: Option<std::thread::JoinHandle<()>>,
     /// Channel to signal writer thread
-    writer_tx: Option<Sender<WriterCommand>>,
+    writer_tx: Option<Sender<WriterMessage>>,
     /// Storage statistics
     stats: Arc<StorageStats>,
     /// Metrics collector
     metrics: Option<Arc<MetricsCollector>>,
     /// Memory-mapped files cache
     mmap_cache: Arc<RwLock<lru::LruCache<PathBuf, Arc<Mmap>>>>,
+    /// Last write error captured by the writer.
+    last_error: Arc<RwLock<Option<String>>>,
 }
 
-/// Commands for the background writer thread
-#[allow(dead_code)]
-enum WriterCommand {
+/// Commands for the background writer thread.
+enum WriterMessage {
+    Trade(StoredTrade),
     Flush,
     Shutdown,
 }
 
 impl DataStorage {
     /// Create new storage instance with background writer
-    #[must_use]
-    pub fn new(data_dir: impl AsRef<Path>) -> Self {
-        let data_dir = data_dir.as_ref().to_path_buf();
-        let _ = fs::create_dir_all(&data_dir).ok();
+    pub fn new(data_dir: impl AsRef<Path>, settings: StorageSettings) -> Result<Self> {
+        if settings.buffer_size == 0 {
+            return Err(TradingError::ConfigError(
+                "storage.buffer_size must be greater than 0".to_string(),
+            ));
+        }
+        if settings.flush_interval_secs == 0 {
+            return Err(TradingError::ConfigError(
+                "storage.flush_interval_secs must be greater than 0".to_string(),
+            ));
+        }
 
-        let buffer = Arc::new(SpscRingBuffer::new(MAX_BUFFER_SIZE));
+        let data_dir = data_dir.as_ref().to_path_buf();
+        fs::create_dir_all(&data_dir).map_err(TradingError::StorageError)?;
+
         let stats = Arc::new(StorageStats::default());
-        let (tx, rx) = bounded::<WriterCommand>(10);
+        let existing_bytes = Self::dir_size_bytes(&data_dir);
+        stats
+            .total_bytes_written
+            .store(existing_bytes, Ordering::Relaxed);
+        let last_error = Arc::new(RwLock::new(None));
+        let (tx, rx) = bounded::<WriterMessage>(settings.buffer_size);
 
         // Start background writer thread
-        let writer_buffer = buffer.clone();
         let writer_stats = stats.clone();
         let writer_dir = data_dir.clone();
+        let writer_last_error = last_error.clone();
+        let writer_settings = settings.clone();
 
         let writer_handle = std::thread::spawn(move || {
             let mut last_flush = Instant::now();
             let mut file_cache = None;
+            let mut pending = Vec::with_capacity(writer_settings.buffer_size);
+            let ticker = crossbeam_channel::tick(Duration::from_secs(
+                writer_settings.flush_interval_secs,
+            ));
 
             loop {
-                // Check for commands
-                if let Ok(cmd) = rx.try_recv() {
-                    match cmd {
-                        WriterCommand::Flush => {
-                            Self::flush_buffer(
-                                &writer_buffer,
+                crossbeam_channel::select! {
+                    recv(rx) -> msg => {
+                        match msg {
+                            Ok(WriterMessage::Trade(trade)) => {
+                                pending.push(trade);
+                                let pending_size = pending.len().saturating_add(rx.len());
+                                writer_stats.current_buffer_size.store(pending_size, Ordering::Relaxed);
+                                gauge!("storage_queue_depth").set(pending_size as f64);
+
+                                if pending.len() >= writer_settings.buffer_size {
+                                    if let Err(err) = Self::flush_pending(
+                                        &mut pending,
+                                        &writer_dir,
+                                        &writer_stats,
+                                        &mut file_cache,
+                                        writer_settings.fsync_on_flush,
+                                    ) {
+                                        Self::record_write_error(&writer_stats, &writer_last_error, &err);
+                                    }
+                                    let pending_size = pending.len().saturating_add(rx.len());
+                                    writer_stats
+                                        .current_buffer_size
+                                        .store(pending_size, Ordering::Relaxed);
+                                    gauge!("storage_queue_depth").set(pending_size as f64);
+                                    last_flush = Instant::now();
+                                }
+                            }
+                            Ok(WriterMessage::Flush) => {
+                                if let Err(err) = Self::flush_pending(
+                                    &mut pending,
+                                    &writer_dir,
+                                    &writer_stats,
+                                    &mut file_cache,
+                                    writer_settings.fsync_on_flush,
+                                ) {
+                                    Self::record_write_error(&writer_stats, &writer_last_error, &err);
+                                }
+                                let pending_size = pending.len().saturating_add(rx.len());
+                                writer_stats
+                                    .current_buffer_size
+                                    .store(pending_size, Ordering::Relaxed);
+                                gauge!("storage_queue_depth").set(pending_size as f64);
+                                last_flush = Instant::now();
+                            }
+                            Ok(WriterMessage::Shutdown) => {
+                                if let Err(err) = Self::flush_pending(
+                                    &mut pending,
+                                    &writer_dir,
+                                    &writer_stats,
+                                    &mut file_cache,
+                                    writer_settings.fsync_on_flush,
+                                ) {
+                                    Self::record_write_error(&writer_stats, &writer_last_error, &err);
+                                }
+                                let pending_size = pending.len().saturating_add(rx.len());
+                                writer_stats
+                                    .current_buffer_size
+                                    .store(pending_size, Ordering::Relaxed);
+                                gauge!("storage_queue_depth").set(pending_size as f64);
+                                break;
+                            }
+                            Err(_) => {
+                                if let Err(err) = Self::flush_pending(
+                                    &mut pending,
+                                    &writer_dir,
+                                    &writer_stats,
+                                    &mut file_cache,
+                                    writer_settings.fsync_on_flush,
+                                ) {
+                                    Self::record_write_error(&writer_stats, &writer_last_error, &err);
+                                }
+                                let pending_size = pending.len().saturating_add(rx.len());
+                                writer_stats
+                                    .current_buffer_size
+                                    .store(pending_size, Ordering::Relaxed);
+                                gauge!("storage_queue_depth").set(pending_size as f64);
+                                break;
+                            }
+                        }
+                    }
+                    recv(ticker) -> _ => {
+                        if !pending.is_empty()
+                            && last_flush.elapsed().as_secs() >= writer_settings.flush_interval_secs
+                        {
+                            if let Err(err) = Self::flush_pending(
+                                &mut pending,
                                 &writer_dir,
                                 &writer_stats,
                                 &mut file_cache,
-                            );
+                                writer_settings.fsync_on_flush,
+                            ) {
+                                Self::record_write_error(&writer_stats, &writer_last_error, &err);
+                            }
+                            let pending_size = pending.len().saturating_add(rx.len());
+                            writer_stats
+                                .current_buffer_size
+                                .store(pending_size, Ordering::Relaxed);
+                            gauge!("storage_queue_depth").set(pending_size as f64);
                             last_flush = Instant::now();
                         }
-                        WriterCommand::Shutdown => {
-                            Self::flush_buffer(
-                                &writer_buffer,
-                                &writer_dir,
-                                &writer_stats,
-                                &mut file_cache,
-                            );
-                            break;
-                        }
                     }
                 }
-
-                // Auto-flush on interval or buffer size
-                let buffer_size = writer_buffer.len();
-                if buffer_size >= MAX_BUFFER_SIZE / 2
-                    || last_flush.elapsed().as_secs() >= FLUSH_INTERVAL_SECS
-                {
-                    if buffer_size > 0 {
-                        Self::flush_buffer(
-                            &writer_buffer,
-                            &writer_dir,
-                            &writer_stats,
-                            &mut file_cache,
-                        );
-                        last_flush = Instant::now();
-                    }
-                }
-
-                std::thread::sleep(std::time::Duration::from_millis(100));
             }
         });
 
-        Self {
+        Ok(Self {
             data_dir,
-            buffer,
             writer_handle: Some(writer_handle),
             writer_tx: Some(tx),
             stats,
@@ -176,25 +271,42 @@ impl DataStorage {
             mmap_cache: Arc::new(RwLock::new(lru::LruCache::new(
                 std::num::NonZeroUsize::new(10).unwrap(),
             ))),
-        }
+            last_error,
+        })
     }
 
-    /// Add trade to storage buffer (lock-free)
+    /// Add trade to storage buffer.
     #[inline]
     pub fn add_trade(&self, trade: StoredTrade) -> Result<()> {
-        if self.buffer.try_push(trade) {
-            let _ = self.stats.total_trades.fetch_add(1, Ordering::Relaxed);
-            self.stats
-                .current_buffer_size
-                .store(self.buffer.len(), Ordering::Relaxed);
+        let Some(ref tx) = self.writer_tx else {
+            return Err(TradingError::SystemError(
+                "Storage writer not available".to_string(),
+            ));
+        };
 
-            if let Some(ref metrics) = self.metrics {
-                metrics.record_trade("stored", 0.0);
+        match tx.try_send(WriterMessage::Trade(trade)) {
+            Ok(()) => {
+                let _ = self.stats.total_trades.fetch_add(1, Ordering::Relaxed);
+                let depth = tx.len();
+                self.stats
+                    .current_buffer_size
+                    .store(depth, Ordering::Relaxed);
+                gauge!("storage_queue_depth").set(depth as f64);
+
+                if let Some(ref metrics) = self.metrics {
+                    metrics.record_trade("stored", 0.0);
+                }
+
+                Ok(())
             }
-
-            Ok(())
-        } else {
-            Err(TradingError::BufferOverflow)
+            Err(crossbeam_channel::TrySendError::Full(_)) => {
+                let _ = self.stats.total_dropped_trades.fetch_add(1, Ordering::Relaxed);
+                counter!("storage_queue_drops_total").increment(1);
+                Err(TradingError::BufferOverflow)
+            }
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => Err(
+                TradingError::SystemError("Storage writer disconnected".to_string()),
+            ),
         }
     }
 
@@ -202,7 +314,7 @@ impl DataStorage {
     #[allow(dead_code)]
     pub fn flush(&self) -> Result<()> {
         if let Some(ref tx) = self.writer_tx {
-            tx.send(WriterCommand::Flush).map_err(|_| {
+            tx.send(WriterMessage::Flush).map_err(|_| {
                 TradingError::SystemError(
                     "Failed to send flush command to storage writer".to_string(),
                 )
@@ -212,27 +324,26 @@ impl DataStorage {
     }
 
     /// Internal buffer flush implementation
-    fn flush_buffer(
-        buffer: &SpscRingBuffer<StoredTrade>,
+    fn flush_pending(
+        pending: &mut Vec<StoredTrade>,
         data_dir: &Path,
         stats: &StorageStats,
         file_cache: &mut Option<(PathBuf, File)>,
-    ) {
-        let mut trades = Vec::with_capacity(buffer.len());
-        while let Some(trade) = buffer.try_pop() {
-            trades.push(trade);
+        fsync_on_flush: bool,
+    ) -> Result<()> {
+        if pending.is_empty() {
+            return Ok(());
         }
 
-        if trades.is_empty() {
-            return;
-        }
+        let trades = std::mem::take(pending);
 
         let date = Utc::now().format("%Y-%m-%d").to_string();
         let hour = Utc::now().format("%H").to_string();
         let dir = data_dir.join(&date);
 
-        if fs::create_dir_all(&dir).is_err() {
-            return;
+        if let Err(err) = fs::create_dir_all(&dir) {
+            *pending = trades;
+            return Err(TradingError::StorageError(err));
         }
 
         let file_path = dir.join(format!("trades_{}.jsonl", hour));
@@ -241,30 +352,74 @@ impl DataStorage {
         let file = match file_cache {
             Some((path, file)) if path == &file_path => file,
             _ => {
-                match OpenOptions::new()
+                let opened = OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(&file_path)
-                {
+                    .open(&file_path);
+
+                match opened {
                     Ok(f) => {
                         *file_cache = Some((file_path.clone(), f));
                         &mut file_cache.as_mut().unwrap().1
                     }
-                    Err(_) => return,
+                    Err(err) => {
+                        *pending = trades;
+                        return Err(TradingError::StorageError(err));
+                    }
                 }
             }
         };
 
         let mut bytes_written = 0;
-        for trade in &trades {
-            if let Ok(json) = serde_json::to_string(trade) {
-                if writeln!(file, "{}", json).is_ok() {
-                    bytes_written += json.len() + 1;
+        let mut failure = None;
+        let mut remaining = Vec::new();
+
+        for trade in trades {
+            if failure.is_some() {
+                remaining.push(trade);
+                continue;
+            }
+
+            match serde_json::to_string(&trade) {
+                Ok(json) => {
+                    match writeln!(file, "{}", json) {
+                        Ok(()) => {
+                            bytes_written += json.len() + 1;
+                        }
+                        Err(err) => {
+                            remaining.push(trade);
+                            failure = Some(TradingError::StorageError(err));
+                        }
+                    }
+                }
+                Err(err) => {
+                    remaining.push(trade);
+                    failure = Some(TradingError::SystemError(format!(
+                        "Failed to serialize trade record: {}",
+                        err
+                    )));
                 }
             }
         }
 
-        let _ = file.flush();
+        if let Err(err) = file.flush() {
+            failure = Some(TradingError::StorageError(err));
+        }
+
+        if fsync_on_flush {
+            if let Err(err) = file.sync_all() {
+                failure = Some(TradingError::StorageError(err));
+            }
+        }
+
+        *pending = remaining;
+        stats
+            .current_buffer_size
+            .store(pending.len(), Ordering::Relaxed);
+
+        if let Some(err) = failure {
+            return Err(err);
+        }
 
         let _ = stats
             .total_bytes_written
@@ -273,7 +428,8 @@ impl DataStorage {
         stats
             .last_flush_time
             .store(Utc::now().timestamp_millis() as u64, Ordering::Relaxed);
-        stats.current_buffer_size.store(0, Ordering::Relaxed);
+
+        Ok(())
     }
 
     /// Load today's data using memory mapping for efficiency
@@ -303,6 +459,84 @@ impl DataStorage {
 
         all_trades.sort_unstable_by_key(|t| t.timestamp);
         Ok(all_trades)
+    }
+
+    /// Load a paginated date range without loading all trades into memory.
+    pub fn load_date_range_paginated(
+        &self,
+        start_date: &str,
+        end_date: &str,
+        offset: usize,
+        limit: usize,
+        include_total: bool,
+    ) -> Result<PaginatedTrades> {
+        let start = chrono::NaiveDate::parse_from_str(start_date, "%Y-%m-%d")
+            .map_err(|_| TradingError::InvalidTradeData("Invalid start_date format".to_string()))?;
+        let end = chrono::NaiveDate::parse_from_str(end_date, "%Y-%m-%d")
+            .map_err(|_| TradingError::InvalidTradeData("Invalid end_date format".to_string()))?;
+
+        let mut current = start;
+        let mut total = 0usize;
+        let mut trades = Vec::with_capacity(limit.min(1024));
+        let target_end = offset.saturating_add(limit);
+        let mut stop_early = false;
+
+        'date_loop: while current <= end {
+            let date_str = current.format("%Y-%m-%d").to_string();
+            let dir = self.data_dir.join(&date_str);
+            if dir.exists() {
+                let mut files = Vec::new();
+                for entry in fs::read_dir(&dir).map_err(TradingError::StorageError)? {
+                    let entry = entry.map_err(TradingError::StorageError)?;
+                    let path = entry.path();
+                    if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                        files.push(path);
+                    }
+                }
+                files.sort();
+
+                for path in files {
+                    let file = File::open(&path).map_err(TradingError::StorageError)?;
+                    let reader = BufReader::new(file);
+                    for line in reader.lines() {
+                        let line = line.map_err(TradingError::StorageError)?;
+                        if line.is_empty() {
+                            continue;
+                        }
+                        if let Ok(trade) = serde_json::from_str::<StoredTrade>(&line) {
+                            if total >= offset && trades.len() < limit {
+                                trades.push(trade);
+                            }
+                            total += 1;
+
+                            if !include_total && total >= target_end && trades.len() >= limit {
+                                stop_early = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if stop_early {
+                        break;
+                    }
+                }
+            }
+
+            if stop_early {
+                break 'date_loop;
+            }
+
+            match current.succ_opt() {
+                Some(next) => current = next,
+                None => break,
+            }
+        }
+
+        Ok(PaginatedTrades {
+            trades,
+            total_available: if include_total { total } else { 0 },
+            total_complete: include_total,
+        })
     }
 
     /// Load file using memory mapping for zero-copy reads
@@ -340,6 +574,7 @@ impl DataStorage {
     }
 
     /// Load data for date range
+    #[allow(dead_code)]
     pub fn load_date_range(&self, start_date: &str, end_date: &str) -> Result<Vec<StoredTrade>> {
         let start = chrono::NaiveDate::parse_from_str(start_date, "%Y-%m-%d")
             .map_err(|_| TradingError::InvalidTradeData("Invalid start_date format".to_string()))?;
@@ -366,13 +601,58 @@ impl DataStorage {
     pub fn stats(&self) -> &StorageStats {
         &self.stats
     }
+
+    /// Last write error reported by the writer, if any.
+    #[must_use]
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.read().clone()
+    }
+
+    /// Get the storage directory path.
+    #[must_use]
+    pub fn data_dir(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+
+    /// Attach a metrics collector for storage write tracking.
+    pub fn set_metrics(&mut self, metrics: Arc<MetricsCollector>) {
+        self.metrics = Some(metrics);
+    }
+
+    fn record_write_error(
+        stats: &StorageStats,
+        last_error: &Arc<RwLock<Option<String>>>,
+        error: &TradingError,
+    ) {
+        let _ = stats.total_write_errors.fetch_add(1, Ordering::Relaxed);
+        *last_error.write() = Some(error.to_string());
+    }
+
+    pub fn dir_size_bytes(path: &Path) -> u64 {
+        let mut total: u64 = 0;
+        let entries = match fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(_) => return 0,
+        };
+
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path.is_dir() {
+                total = total.saturating_add(Self::dir_size_bytes(&entry_path));
+            } else if let Ok(metadata) = entry.metadata() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+
+        total
+    }
 }
 
 impl Drop for DataStorage {
     fn drop(&mut self) {
         // Signal shutdown to writer thread
         if let Some(tx) = self.writer_tx.take() {
-            let _ = tx.send(WriterCommand::Shutdown);
+            let _ = tx.send(WriterMessage::Shutdown);
         }
 
         // Wait for writer thread to finish
@@ -386,18 +666,27 @@ impl Drop for DataStorage {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn test_storage_basic() {
         let dir = tempdir().unwrap();
-        let storage = DataStorage::new(dir.path());
+        let storage = DataStorage::new(
+            dir.path(),
+            StorageSettings {
+                buffer_size: 16,
+                flush_interval_secs: 1,
+                fsync_on_flush: false,
+            },
+        )
+        .unwrap();
 
         let trade = StoredTrade::new(10000, 100000000, true, 1234567890);
         storage.add_trade(trade.clone()).unwrap();
 
         // Force flush
         storage.flush().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(200));
 
         assert_eq!(storage.stats().total_trades.load(Ordering::Relaxed), 1);
     }
@@ -405,7 +694,15 @@ mod tests {
     #[test]
     fn test_storage_load() {
         let dir = tempdir().unwrap();
-        let storage = DataStorage::new(dir.path());
+        let storage = DataStorage::new(
+            dir.path(),
+            StorageSettings {
+                buffer_size: 16,
+                flush_interval_secs: 1,
+                fsync_on_flush: false,
+            },
+        )
+        .unwrap();
 
         // Add some trades
         for i in 0..10 {
@@ -414,10 +711,144 @@ mod tests {
         }
 
         storage.flush().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(200));
 
         // Load today's data
         let trades = storage.load_today_data().unwrap();
         assert_eq!(trades.len(), 10);
+    }
+
+    #[test]
+    fn test_storage_paginated_range() {
+        let dir = tempdir().unwrap();
+        let storage = DataStorage::new(
+            dir.path(),
+            StorageSettings {
+                buffer_size: 16,
+                flush_interval_secs: 1,
+                fsync_on_flush: false,
+            },
+        )
+        .unwrap();
+
+        for i in 0..10 {
+            let trade = StoredTrade::new(10000 + i, 100000000, i % 2 == 0, 1234567890 + i);
+            storage.add_trade(trade).unwrap();
+        }
+
+        storage.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let result = storage
+            .load_date_range_paginated(&today, &today, 2, 3, true)
+            .unwrap();
+
+        assert_eq!(result.total_available, 10);
+        assert_eq!(result.trades.len(), 3);
+    }
+
+    #[test]
+    fn test_storage_paginated_range_without_total() {
+        let dir = tempdir().unwrap();
+        let storage = DataStorage::new(
+            dir.path(),
+            StorageSettings {
+                buffer_size: 16,
+                flush_interval_secs: 1,
+                fsync_on_flush: false,
+            },
+        )
+        .unwrap();
+
+        for i in 0..10 {
+            let trade = StoredTrade::new(10000 + i, 100000000, i % 2 == 0, 1234567890 + i);
+            storage.add_trade(trade).unwrap();
+        }
+
+        storage.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let result = storage
+            .load_date_range_paginated(&today, &today, 0, 4, false)
+            .unwrap();
+
+        assert_eq!(result.total_available, 0);
+        assert!(!result.total_complete);
+        assert_eq!(result.trades.len(), 4);
+    }
+
+    #[test]
+    fn test_storage_fsync_persists_on_restart() {
+        let dir = tempdir().unwrap();
+        let settings = StorageSettings {
+            buffer_size: 16,
+            flush_interval_secs: 1,
+            fsync_on_flush: true,
+        };
+
+        {
+            let storage = DataStorage::new(dir.path(), settings.clone()).unwrap();
+            let trade = StoredTrade::new(12345, 100000000, false, 1700000000000);
+            storage.add_trade(trade).unwrap();
+            storage.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+
+        let storage = DataStorage::new(dir.path(), settings).unwrap();
+        let trades = storage.load_today_data().unwrap();
+        assert_eq!(trades.len(), 1);
+    }
+
+    #[test]
+    fn test_storage_rejects_invalid_settings() {
+        let dir = tempdir().unwrap();
+        let bad_settings = StorageSettings {
+            buffer_size: 0,
+            flush_interval_secs: 1,
+            fsync_on_flush: false,
+        };
+        assert!(DataStorage::new(dir.path(), bad_settings).is_err());
+
+        let bad_settings = StorageSettings {
+            buffer_size: 1,
+            flush_interval_secs: 0,
+            fsync_on_flush: false,
+        };
+        assert!(DataStorage::new(dir.path(), bad_settings).is_err());
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_paginated_range() {
+        let dir = tempdir().unwrap();
+        let storage = DataStorage::new(
+            dir.path(),
+            StorageSettings {
+                buffer_size: 1024,
+                flush_interval_secs: 1,
+                fsync_on_flush: false,
+            },
+        )
+        .unwrap();
+
+        for i in 0..50_000 {
+            let trade = StoredTrade::new(10000 + i, 100000000, i % 2 == 0, 1700000000000 + i);
+            storage.add_trade(trade).unwrap();
+        }
+
+        storage.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let start = Instant::now();
+        let result = storage
+            .load_date_range_paginated(&today, &today, 0, 10_000, false)
+            .unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(result.trades.len(), 10_000);
+        println!("Paginated load of 10k trades took {:?}", elapsed);
     }
 }

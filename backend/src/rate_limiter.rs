@@ -82,7 +82,7 @@ impl RateLimiter {
         loop {
             match self.check_rate_limit() {
                 Ok(()) => return Ok(()),
-                Err(TradingError::RateLimitExceeded { .. }) => {
+                Err(TradingError::RateLimitExceeded(_)) => {
                     // Calculate backoff time
                     let now = Instant::now();
                     let wait_time = {
@@ -159,10 +159,30 @@ impl RateLimiterManager {
             "/fapi/v1/openInterest".to_string(),
             RateLimiter::new("binance_oi", 100, 60), // Weight: 1
         );
+        let _ = limiters.insert(
+            "/futures/data/openInterestHist".to_string(),
+            RateLimiter::new("binance_oi_hist", 60, 60), // Weight: 1
+        );
 
         let _ = limiters.insert(
             "/api/v3/trades".to_string(),
             RateLimiter::new("binance_spot_trades", 20, 60), // Weight: 10
+        );
+        let _ = limiters.insert(
+            "/api/v3/ticker/bookTicker".to_string(),
+            RateLimiter::new("binance_spot_book", 120, 60), // Weight: 1
+        );
+        let _ = limiters.insert(
+            "/fapi/v1/ticker/bookTicker".to_string(),
+            RateLimiter::new("binance_futures_book", 120, 60), // Weight: 1
+        );
+        let _ = limiters.insert(
+            "/fapi/v1/premiumIndex".to_string(),
+            RateLimiter::new("binance_mark_price", 120, 60), // Weight: 1
+        );
+        let _ = limiters.insert(
+            "/fapi/v1/markPriceKlines".to_string(),
+            RateLimiter::new("binance_mark_price_klines", 60, 60), // Weight: 1
         );
 
         Self {
@@ -209,6 +229,7 @@ impl RateLimiterManager {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -224,7 +245,7 @@ mod tests {
         // 4th request should fail
         assert!(matches!(
             limiter.check_rate_limit(),
-            Err(TradingError::RateLimitExceeded { .. })
+            Err(TradingError::RateLimitExceeded(_))
         ));
 
         // Wait for window to expire
@@ -250,5 +271,17 @@ mod tests {
         // Should have waited approximately 1 second
         assert!(elapsed >= Duration::from_millis(900));
         assert!(elapsed < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn test_rate_limiter_exceeds_limit() {
+        let limiter = RateLimiter::new("test", 2, 60);
+        assert!(limiter.check_rate_limit().is_ok());
+        assert!(limiter.check_rate_limit().is_ok());
+        let err = limiter.check_rate_limit().unwrap_err();
+        match err {
+            TradingError::RateLimitExceeded(_) => {}
+            other => panic!("unexpected error: {:?}", other),
+        }
     }
 }

@@ -1,0 +1,74 @@
+{
+  "live": [
+    {
+      "type": "candle",
+      "time": 1700000000000,
+      "open": 100.0,
+      "high": 110.0,
+      "low": 90.0,
+      "close": 105.0,
+      "volume": 12.5,
+      "tape_speed": 42
+    },
+    {
+      "type": "oi",
+      "time": 1700000060000,
+      "value": 1234.5
+    },
+    {
+      "type": "premium",
+      "time": 1700000060000,
+      "value": 0.99
+    },
+    {
+      "type": "tape_speed",
+      "time": 1700000060000,
+      "value": 87
+    },
+    {
+      "type": "imbalance",
+      "time": 1700000060000,
+      "value": 1.25,
+      "perp_delta": 0.5,
+      "spot_delta": -0.25
+    },
+    {
+      "type": "bands",
+      "time": 1700000060000,
+      "vwap": 100.0,
+      "outer_upper": 120.0,
+      "outer_lower": 80.0,
+      "inner_upper": 110.0,
+      "inner_lower": 90.0
+    },
+    {
+      "type": "system",
+      "event": "daily_backfill",
+      "status": "starting",
+      "details": "Reconciling 2024-01-15",
+      "data": {
+        "day": "2024-01-15"
+      }
+    }
+  ],
+  "relative": {
+    "type": "relative_ranges",
+    "ranges": {
+      "tape_speed": {
+        "min": 1.0,
+        "max": 100.0
+      },
+      "open_interest": {
+        "min": 900.0,
+        "max": 1500.0
+      },
+      "perp_imbalance": {
+        "max": 2.5
+      },
+      "premium": {
+        "min": 0.95,
+        "max": 1.05
+      }
+    }
+  }
+}
