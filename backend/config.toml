@@ -5,10 +5,12 @@ ws_port = 3001
 max_connections = 100
 connection_timeout_secs = 30
 request_timeout_secs = 10
+ws_lag_disconnect_threshold = 5
 
 [binance]
 spot_ws_url = "wss://stream.binance.com:9443/ws/btcusdt@trade"
 futures_ws_url = "wss://fstream.binance.com/stream?streams=btcusdt@trade"
+spot_api_base_url = "https://api.binance.com"
 api_base_url = "https://fapi.binance.com"
 reconnect_delay_ms = 500
 max_reconnect_delay_ms = 30000
@@ -20,6 +22,7 @@ compression_enabled = true
 compression_level = 6
 buffer_size = 1000
 flush_interval_secs = 30
+fsync_on_flush = false
 use_binary_format = true
 archive_after_days = 7
 cleanup_after_days = 30
@@ -39,6 +42,9 @@ health_check_interval_secs = 60
 log_level = "info"
 log_format = "compact"
 enable_jaeger = false
+
+[security]
+allow_insecure_http = false
 
 [trading]
 candle_interval_secs = 60

@@ -19,7 +19,7 @@ use super::outbound::WebSocketMessage;
 // === MATH MODULES ===
 use crate::math::rolling_week::RollingWeeklyData;
 use crate::math::trades::{EnhancedCandlestickBuilder, TradeType};
-use crate::math::types::TotalData;
+use crate::math::types::{BookBalance, TotalData};
 use crate::storage::{BookTickerMarket, BookTickerSnapshot, BookTickerStorage, DataStorage, StoredTrade};
 
 // === Professional Features ===
@@ -61,11 +61,11 @@ struct BookTicker {
     #[serde(rename = "b")]
     bid_price: String,
     #[serde(rename = "B")]
-    _bid_quantity: String,
+    bid_quantity: String,
     #[serde(rename = "a")]
     ask_price: String,
     #[serde(rename = "A")]
-    _ask_quantity: String,
+    ask_quantity: String,
     #[serde(rename = "E")]
     event_time: Option<u64>,
 }
@@ -74,6 +74,8 @@ struct BookTicker {
 struct BookTickerUpdate {
     bid: f64,
     ask: f64,
+    bid_qty: f64,
+    ask_qty: f64,
     timestamp_ms: u64,
 }
 
@@ -87,6 +89,22 @@ struct MarkPriceUpdate {
 struct OpenInterestSample {
     value: f64,
     timestamp_ms: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForceOrderEvent {
+    #[serde(rename = "o")]
+    order: ForceOrderPayload,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForceOrderPayload {
+    #[serde(rename = "S")]
+    side: String,
+    #[serde(rename = "z")]
+    filled_qty: Option<String>,
+    #[serde(rename = "q")]
+    quantity: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,6 +277,10 @@ pub struct BinanceContext {
     pub last_futures_book_ticker_ts: AtomicU64,
     pub last_mark_price_ts: AtomicU64,
     pub last_open_interest_ts: AtomicU64,
+    pub last_spot_ping_ts: AtomicU64,
+    pub last_spot_pong_ts: AtomicU64,
+    pub last_futures_ping_ts: AtomicU64,
+    pub last_futures_pong_ts: AtomicU64,
     pub last_spot_book_backfill_ts: AtomicU64,
     pub last_futures_book_backfill_ts: AtomicU64,
     pub last_mark_price_backfill_ts: AtomicU64,
@@ -332,6 +354,10 @@ impl BinanceContext {
             last_futures_book_ticker_ts: AtomicU64::new(0),
             last_mark_price_ts: AtomicU64::new(0),
             last_open_interest_ts: AtomicU64::new(0),
+            last_spot_ping_ts: AtomicU64::new(0),
+            last_spot_pong_ts: AtomicU64::new(0),
+            last_futures_ping_ts: AtomicU64::new(0),
+            last_futures_pong_ts: AtomicU64::new(0),
             last_spot_book_backfill_ts: AtomicU64::new(0),
             last_futures_book_backfill_ts: AtomicU64::new(0),
             last_mark_price_backfill_ts: AtomicU64::new(0),
@@ -677,10 +703,28 @@ fn spawn_spot_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<Val
                             continue;
                         }
                     };
+                    let bid_qty = match raw_ticker.bid_quantity.parse::<f64>() {
+                        Ok(bid_qty) => bid_qty,
+                        Err(_) => {
+                            ctx_decode
+                                .metrics
+                                .record_ws_error("spot", "invalid_book_ticker_bid_qty");
+                            continue;
+                        }
+                    };
                     let ask = match raw_ticker.ask_price.parse::<f64>() {
                         Ok(ask) => ask,
                         Err(_) => {
                             ctx_decode.metrics.record_ws_error("spot", "invalid_book_ticker_ask");
+                            continue;
+                        }
+                    };
+                    let ask_qty = match raw_ticker.ask_quantity.parse::<f64>() {
+                        Ok(ask_qty) => ask_qty,
+                        Err(_) => {
+                            ctx_decode
+                                .metrics
+                                .record_ws_error("spot", "invalid_book_ticker_ask_qty");
                             continue;
                         }
                     };
@@ -689,6 +733,8 @@ fn spawn_spot_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<Val
                         .send(BookTickerUpdate {
                             bid,
                             ask,
+                            bid_qty,
+                            ask_qty,
                             timestamp_ms,
                         })
                         .await
@@ -716,6 +762,8 @@ fn spawn_spot_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<Val
                     if update.bid <= 0.0
                         || update.ask <= 0.0
                         || update.bid > update.ask
+                        || update.bid_qty < 0.0
+                        || update.ask_qty < 0.0
                         || update.timestamp_ms == 0
                     {
                         ctx_validate
@@ -745,6 +793,21 @@ fn spawn_spot_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<Val
                     let Some(update) = msg else { break; };
                     let mut builder = ctx_apply.builder.lock().await;
                     builder.update_order_book(update.bid, update.ask);
+                    let total_bid_value = update.bid * update.bid_qty;
+                    let total_ask_value = update.ask * update.ask_qty;
+                    let balance_pct = if total_bid_value + total_ask_value > 0.0 {
+                        (total_bid_value - total_ask_value)
+                            / (total_bid_value + total_ask_value)
+                            * 100.0
+                    } else {
+                        0.0
+                    };
+                    builder.update_book_balance(BookBalance {
+                        balance_pct,
+                        total_bid_value,
+                        total_ask_value,
+                        mid_price: (update.bid + update.ask) / 2.0,
+                    });
                     ctx_apply
                         .last_spot_book_ticker_ts
                         .store(update.timestamp_ms, Ordering::Relaxed);
@@ -800,10 +863,28 @@ fn spawn_futures_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<
                             continue;
                         }
                     };
+                    let bid_qty = match raw_ticker.bid_quantity.parse::<f64>() {
+                        Ok(bid_qty) => bid_qty,
+                        Err(_) => {
+                            ctx_decode
+                                .metrics
+                                .record_ws_error("futures", "invalid_book_ticker_bid_qty");
+                            continue;
+                        }
+                    };
                     let ask = match raw_ticker.ask_price.parse::<f64>() {
                         Ok(ask) => ask,
                         Err(_) => {
                             ctx_decode.metrics.record_ws_error("futures", "invalid_book_ticker_ask");
+                            continue;
+                        }
+                    };
+                    let ask_qty = match raw_ticker.ask_quantity.parse::<f64>() {
+                        Ok(ask_qty) => ask_qty,
+                        Err(_) => {
+                            ctx_decode
+                                .metrics
+                                .record_ws_error("futures", "invalid_book_ticker_ask_qty");
                             continue;
                         }
                     };
@@ -812,6 +893,8 @@ fn spawn_futures_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<
                         .send(BookTickerUpdate {
                             bid,
                             ask,
+                            bid_qty,
+                            ask_qty,
                             timestamp_ms,
                         })
                         .await
@@ -839,6 +922,8 @@ fn spawn_futures_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<
                     if update.bid <= 0.0
                         || update.ask <= 0.0
                         || update.bid > update.ask
+                        || update.bid_qty < 0.0
+                        || update.ask_qty < 0.0
                         || update.timestamp_ms == 0
                     {
                         ctx_validate
@@ -1040,6 +1125,54 @@ fn spawn_open_interest_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<OpenIn
                     };
 
                     broadcast_oi_update(&ctx_apply, current_candle_start, sample.value).await;
+                }
+            }
+        }
+    });
+
+    raw_tx
+}
+
+fn spawn_liquidation_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<Value> {
+    let capacity = pipeline_capacity(&ctx);
+    let (raw_tx, mut raw_rx) = mpsc::channel::<Value>(capacity);
+
+    let ctx_process = ctx.clone();
+    let mut shutdown_rx = ctx.shutdown_rx.clone();
+    let _ = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if is_shutdown(&shutdown_rx) {
+                        break;
+                    }
+                }
+                msg = raw_rx.recv() => {
+                    let Some(value) = msg else { break; };
+                    let event = match serde_json::from_value::<ForceOrderEvent>(value) {
+                        Ok(event) => event,
+                        Err(_) => {
+                            ctx_process.metrics.record_ws_error("futures", "invalid_liquidation_parse");
+                            continue;
+                        }
+                    };
+                    let qty_str = event.order.filled_qty.as_deref().unwrap_or(&event.order.quantity);
+                    let qty = match qty_str.parse::<f64>() {
+                        Ok(qty) if qty > 0.0 => qty,
+                        _ => {
+                            ctx_process.metrics.record_ws_error("futures", "invalid_liquidation_qty");
+                            continue;
+                        }
+                    };
+                    let side = event.order.side.as_str();
+                    let is_buy = side.eq_ignore_ascii_case("BUY");
+                    let is_sell = side.eq_ignore_ascii_case("SELL");
+                    if !is_buy && !is_sell {
+                        ctx_process.metrics.record_ws_error("futures", "invalid_liquidation_side");
+                        continue;
+                    }
+                    let mut builder = ctx_process.builder.lock().await;
+                    builder.process_liquidation(qty, is_buy);
                 }
             }
         }
@@ -2069,8 +2202,12 @@ async fn fetch_spot_book_ticker(ctx: &BinanceContext) -> Result<BookTickerUpdate
     struct BookTickerResponse {
         #[serde(rename = "bidPrice")]
         bid_price: String,
+        #[serde(rename = "bidQty")]
+        bid_qty: String,
         #[serde(rename = "askPrice")]
         ask_price: String,
+        #[serde(rename = "askQty")]
+        ask_qty: String,
     }
 
     let endpoint = "/api/v3/ticker/bookTicker";
@@ -2119,14 +2256,22 @@ async fn fetch_spot_book_ticker(ctx: &BinanceContext) -> Result<BookTickerUpdate
             let bid = payload.bid_price.parse::<f64>().map_err(|_| {
                 TradingError::InvalidTradeData("Invalid spot bid price".to_string())
             })?;
+            let bid_qty = payload.bid_qty.parse::<f64>().map_err(|_| {
+                TradingError::InvalidTradeData("Invalid spot bid quantity".to_string())
+            })?;
             let ask = payload.ask_price.parse::<f64>().map_err(|_| {
                 TradingError::InvalidTradeData("Invalid spot ask price".to_string())
+            })?;
+            let ask_qty = payload.ask_qty.parse::<f64>().map_err(|_| {
+                TradingError::InvalidTradeData("Invalid spot ask quantity".to_string())
             })?;
 
             timer.record_histogram("api_request_duration");
             Ok(BookTickerUpdate {
                 bid,
                 ask,
+                bid_qty,
+                ask_qty,
                 timestamp_ms: current_unix_time(),
             })
         })
@@ -2138,8 +2283,12 @@ async fn fetch_futures_book_ticker(ctx: &BinanceContext) -> Result<BookTickerUpd
     struct BookTickerResponse {
         #[serde(rename = "bidPrice")]
         bid_price: String,
+        #[serde(rename = "bidQty")]
+        bid_qty: String,
         #[serde(rename = "askPrice")]
         ask_price: String,
+        #[serde(rename = "askQty")]
+        ask_qty: String,
     }
 
     let endpoint = "/fapi/v1/ticker/bookTicker";
@@ -2188,14 +2337,22 @@ async fn fetch_futures_book_ticker(ctx: &BinanceContext) -> Result<BookTickerUpd
             let bid = payload.bid_price.parse::<f64>().map_err(|_| {
                 TradingError::InvalidTradeData("Invalid futures bid price".to_string())
             })?;
+            let bid_qty = payload.bid_qty.parse::<f64>().map_err(|_| {
+                TradingError::InvalidTradeData("Invalid futures bid quantity".to_string())
+            })?;
             let ask = payload.ask_price.parse::<f64>().map_err(|_| {
                 TradingError::InvalidTradeData("Invalid futures ask price".to_string())
+            })?;
+            let ask_qty = payload.ask_qty.parse::<f64>().map_err(|_| {
+                TradingError::InvalidTradeData("Invalid futures ask quantity".to_string())
             })?;
 
             timer.record_histogram("api_request_duration");
             Ok(BookTickerUpdate {
                 bid,
                 ask,
+                bid_qty,
+                ask_qty,
                 timestamp_ms: current_unix_time(),
             })
         })
@@ -2266,6 +2423,41 @@ async fn fetch_mark_price(ctx: &BinanceContext) -> Result<MarkPriceUpdate> {
 }
 
 async fn seed_spot_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mpsc::Sender<Value>) {
+    let now = current_unix_time();
+    let storage = ctx.book_ticker_storage.clone();
+    let recent_snapshot = tokio::task::spawn_blocking(move || {
+        storage.load_latest_before(
+            BookTickerMarket::Spot,
+            now.saturating_sub(BOOK_TICKER_STALE_MS),
+            now,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+
+    if let Some(snapshot) = recent_snapshot {
+        let payload = make_book_ticker_payload(BookTickerUpdate {
+            bid: snapshot.bid,
+            ask: snapshot.ask,
+            bid_qty: 0.0,
+            ask_qty: 0.0,
+            timestamp_ms: snapshot.timestamp_ms,
+        });
+        match book_ticker_tx.try_send(payload) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                counter!("ingest_pipeline_drops_total", "stream" => "spot", "stage" => "book_ticker_seed").increment(1);
+                return;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                error!("[SPOT] Book ticker seed pipeline closed");
+                return;
+            }
+        }
+    }
+
     match fetch_spot_book_ticker(&ctx).await {
         Ok(update) => {
             let payload = make_book_ticker_payload(update);
@@ -2284,6 +2476,41 @@ async fn seed_spot_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mpsc::S
 }
 
 async fn seed_futures_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mpsc::Sender<Value>) {
+    let now = current_unix_time();
+    let storage = ctx.book_ticker_storage.clone();
+    let recent_snapshot = tokio::task::spawn_blocking(move || {
+        storage.load_latest_before(
+            BookTickerMarket::Futures,
+            now.saturating_sub(BOOK_TICKER_STALE_MS),
+            now,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+
+    if let Some(snapshot) = recent_snapshot {
+        let payload = make_book_ticker_payload(BookTickerUpdate {
+            bid: snapshot.bid,
+            ask: snapshot.ask,
+            bid_qty: 0.0,
+            ask_qty: 0.0,
+            timestamp_ms: snapshot.timestamp_ms,
+        });
+        match book_ticker_tx.try_send(payload) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "book_ticker_seed").increment(1);
+                return;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                error!("[FUTURES] Book ticker seed pipeline closed");
+                return;
+            }
+        }
+    }
+
     match fetch_futures_book_ticker(&ctx).await {
         Ok(update) => {
             let payload = make_book_ticker_payload(update);
@@ -2322,9 +2549,9 @@ async fn seed_mark_price(ctx: Arc<BinanceContext>, mark_price_tx: mpsc::Sender<V
 fn make_book_ticker_payload(update: BookTickerUpdate) -> Value {
     json!({
         "b": update.bid.to_string(),
-        "B": "0",
+        "B": update.bid_qty.to_string(),
         "a": update.ask.to_string(),
-        "A": "0",
+        "A": update.ask_qty.to_string(),
         "E": update.timestamp_ms
     })
 }
@@ -2361,6 +2588,8 @@ async fn backfill_spot_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mps
             let payload = make_book_ticker_payload(BookTickerUpdate {
                 bid: snapshot.bid,
                 ask: snapshot.ask,
+                bid_qty: 0.0,
+                ask_qty: 0.0,
                 timestamp_ms: snapshot.timestamp_ms,
             });
             match book_ticker_tx.try_send(payload) {
@@ -2426,6 +2655,8 @@ async fn backfill_futures_book_ticker(
             let payload = make_book_ticker_payload(BookTickerUpdate {
                 bid: snapshot.bid,
                 ask: snapshot.ask,
+                bid_qty: 0.0,
+                ask_qty: 0.0,
                 timestamp_ms: snapshot.timestamp_ms,
             });
             match book_ticker_tx.try_send(payload) {
@@ -2926,7 +3157,8 @@ async fn start_enhanced_spot_stream(
         }
 
         // Set up health monitoring
-        let health_check_interval = tokio::time::interval(Duration::from_secs(60));
+        let ping_interval_secs = connection_manager.ping_interval_secs().max(1);
+        let health_check_interval = tokio::time::interval(Duration::from_secs(ping_interval_secs));
         tokio::pin!(health_check_interval);
 
         let (mut write, mut read) = ws_stream.split();
@@ -2982,6 +3214,11 @@ async fn start_enhanced_spot_stream(
                                 break;
                             }
                         }
+                        Some(Ok(Message::Pong(_))) => {
+                            ctx.metrics.record_ws_message("spot_pong");
+                            ctx.last_spot_pong_ts
+                                .store(current_unix_time(), Ordering::Relaxed);
+                        }
                         Some(Ok(Message::Close(frame))) => {
                             warn!("SPOT stream closed: {:?}", frame);
                             ctx.metrics.record_ws_error("spot", "connection_closed");
@@ -3004,6 +3241,25 @@ async fn start_enhanced_spot_stream(
                 // Periodic health check
                 _ = health_check_interval.tick() => {
                     debug!("[SPOT] Performing health check");
+                    let now = current_unix_time();
+                    let last_ping = ctx.last_spot_ping_ts.load(Ordering::Relaxed);
+                    let last_pong = ctx.last_spot_pong_ts.load(Ordering::Relaxed);
+                    let pong_timeout_ms = connection_manager
+                        .pong_timeout_secs()
+                        .saturating_mul(1000);
+                    if pong_timeout_ms > 0
+                        && last_ping > 0
+                        && last_pong < last_ping
+                        && now.saturating_sub(last_ping) > pong_timeout_ms
+                    {
+                        ctx.metrics.record_ws_error("spot", "pong_timeout");
+                        break;
+                    }
+                    if !connection_manager.monitor_health(&mut write).await {
+                        ctx.metrics.record_ws_error("spot", "health_ping_failed");
+                        break;
+                    }
+                    ctx.last_spot_ping_ts.store(now, Ordering::Relaxed);
                     // The connection is implicitly healthy if we're still receiving messages
                     let state = connection_manager.get_state().await;
                     debug!("[SPOT] Connection uptime: {} seconds, trades processed: {}",
@@ -3050,7 +3306,7 @@ async fn start_enhanced_spot_stream(
 /// Enhanced futures stream with connection management
 async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
     // Subscribe to trade, book ticker, and mark price streams for complete data
-    let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@bookTicker/btcusdt@markPrice";
+    let url = "wss://fstream.binance.com/stream?streams=btcusdt@trade/btcusdt@bookTicker/btcusdt@markPrice/btcusdt@forceOrder";
 
     // Create custom reconnection config for futures
     let mut config = ReconnectionConfig::default();
@@ -3070,6 +3326,7 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
     let book_ticker_tx = spawn_futures_book_ticker_pipeline(ctx.clone());
     let mark_price_tx = spawn_mark_price_pipeline(ctx.clone());
     let open_interest_tx = spawn_open_interest_pipeline(ctx.clone());
+    let liquidation_tx = spawn_liquidation_pipeline(ctx.clone());
     spawn_futures_book_ticker_backfill_monitor(ctx.clone(), book_ticker_tx.clone());
     spawn_mark_price_backfill_monitor(ctx.clone(), mark_price_tx.clone());
     spawn_open_interest_backfill_monitor(ctx.clone(), open_interest_tx.clone());
@@ -3212,7 +3469,8 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
             });
         }
 
-        let health_check_interval = tokio::time::interval(Duration::from_secs(60));
+        let ping_interval_secs = connection_manager.ping_interval_secs().max(1);
+        let health_check_interval = tokio::time::interval(Duration::from_secs(ping_interval_secs));
         tokio::pin!(health_check_interval);
 
         let (mut write, mut read) = ws_stream.split();
@@ -3266,6 +3524,17 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
                                                     break;
                                                 }
                                             }
+                                        } else if stream_type.ends_with("@forceOrder") {
+                                            match liquidation_tx.try_send(data_field.clone()) {
+                                                Ok(()) => {}
+                                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                                    counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "liquidation").increment(1);
+                                                }
+                                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                                    error!("[FUTURES] Liquidation pipeline closed");
+                                                    break;
+                                                }
+                                            }
                                         }
                                     } else {
                                         ctx.metrics.record_ws_error("futures", "invalid_json");
@@ -3278,6 +3547,11 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
                                         ctx.metrics.record_ws_error("futures", "pong_failed");
                                         break;
                                     }
+                                }
+                                Some(Ok(Message::Pong(_))) => {
+                                    ctx.metrics.record_ws_message("futures_pong");
+                                    ctx.last_futures_pong_ts
+                                        .store(current_unix_time(), Ordering::Relaxed);
                                 }
                                 Some(Ok(Message::Close(frame))) => {
                                     warn!("FUTURES stream closed: {:?}", frame);
@@ -3300,6 +3574,26 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
 
                 _ = health_check_interval.tick() => {
                     debug!("[FUTURES] Performing health check");
+                    let now = current_unix_time();
+                    let last_ping = ctx.last_futures_ping_ts.load(Ordering::Relaxed);
+                    let last_pong = ctx.last_futures_pong_ts.load(Ordering::Relaxed);
+                    let pong_timeout_ms = connection_manager
+                        .pong_timeout_secs()
+                        .saturating_mul(1000);
+                    if pong_timeout_ms > 0
+                        && last_ping > 0
+                        && last_pong < last_ping
+                        && now.saturating_sub(last_ping) > pong_timeout_ms
+                    {
+                        ctx.metrics.record_ws_error("futures", "pong_timeout");
+                        break;
+                    }
+                    if !connection_manager.monitor_health(&mut write).await {
+                        ctx.metrics.record_ws_error("futures", "health_ping_failed");
+                        break;
+                    }
+                    ctx.last_futures_ping_ts
+                        .store(now, Ordering::Relaxed);
                     let state = connection_manager.get_state().await;
                     debug!("[FUTURES] Connection uptime: {} seconds, trades processed: {}",
                         state.uptime_seconds(), state.trades_processed);

@@ -2,6 +2,7 @@ use crate::error::{Result, TradingError};
 use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::path::Path;
 
 /// Main configuration for the trading backend
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11,7 +12,6 @@ pub struct Config {
     pub storage: StorageConfig,
     pub performance: PerformanceConfig,
     pub monitoring: MonitoringConfig,
-    #[serde(default)]
     pub security: SecurityConfig,
     pub trading: TradingConfig,
     pub data_management: DataManagementConfig,
@@ -32,7 +32,6 @@ pub struct ServerConfig {
 pub struct BinanceConfig {
     pub spot_ws_url: String,
     pub futures_ws_url: String,
-    #[serde(default = "default_spot_api_base_url")]
     pub spot_api_base_url: String,
     pub api_base_url: String,
     pub reconnect_delay_ms: u64,
@@ -49,7 +48,6 @@ pub struct StorageConfig {
     pub compression_level: u32,
     pub buffer_size: usize,
     pub flush_interval_secs: u64,
-    #[serde(default)]
     pub fsync_on_flush: bool,
     pub use_binary_format: bool,
     pub archive_after_days: u32,
@@ -81,7 +79,6 @@ pub struct MonitoringConfig {
 pub struct SecurityConfig {
     pub admin_token: Option<String>,
     pub metrics_token: Option<String>,
-    #[serde(default)]
     pub allow_insecure_http: bool,
     pub tls_cert_path: Option<PathBuf>,
     pub tls_key_path: Option<PathBuf>,
@@ -208,10 +205,6 @@ impl Default for Config {
     }
 }
 
-fn default_spot_api_base_url() -> String {
-    "https://api.binance.com".to_string()
-}
-
 impl Config {
     /// Load configuration from file
     pub fn from_file(path: &str) -> Result<Self> {
@@ -224,71 +217,87 @@ impl Config {
         Ok(config)
     }
 
-    /// Load from environment variables with prefix TRADING_
-    pub fn from_env() -> Result<Self> {
-        let mut config = Self::default();
+    /// Load configuration from file when present, applying env overrides when set.
+    pub fn load(path: &str) -> Result<Self> {
+        let file_path = Path::new(path);
+        let mut config = if file_path.exists() {
+            Self::from_file(path)?
+        } else {
+            return Err(TradingError::ConfigError(format!(
+                "Missing configuration file: {}",
+                file_path.display()
+            )));
+        };
 
-        // Override with environment variables
+        config.apply_env_overrides()?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Apply environment overrides in-place.
+    pub fn apply_env_overrides(&mut self) -> Result<()> {
         if let Ok(port) = std::env::var("TRADING_PORT") {
-            config.server.port = port
+            self.server.port = port
                 .parse()
                 .map_err(|_| TradingError::ConfigError("Invalid TRADING_PORT value".to_string()))?;
         }
 
         if let Ok(ws_port) = std::env::var("TRADING_WS_PORT") {
-            config.server.ws_port = ws_port.parse().map_err(|_| {
+            self.server.ws_port = ws_port.parse().map_err(|_| {
                 TradingError::ConfigError("Invalid TRADING_WS_PORT value".to_string())
             })?;
         }
 
         if let Ok(data_dir) = std::env::var("TRADING_DATA_DIR") {
-            config.storage.data_dir = PathBuf::from(data_dir);
+            self.storage.data_dir = PathBuf::from(data_dir);
         }
 
         if let Ok(log_level) = std::env::var("TRADING_LOG_LEVEL") {
-            config.monitoring.log_level = log_level;
+            self.monitoring.log_level = log_level;
         }
 
         if let Ok(api_key) = std::env::var("BINANCE_API_KEY") {
-            config.binance.api_key = Some(api_key);
+            self.binance.api_key = Some(api_key);
         }
 
         if let Ok(api_secret) = std::env::var("BINANCE_API_SECRET") {
-            config.binance.api_secret = Some(api_secret);
+            self.binance.api_secret = Some(api_secret);
         }
 
         if let Ok(spot_api_base_url) = std::env::var("BINANCE_SPOT_API_BASE_URL") {
-            config.binance.spot_api_base_url = spot_api_base_url;
+            self.binance.spot_api_base_url = spot_api_base_url;
         }
 
         if let Ok(admin_token) = std::env::var("TRADING_ADMIN_TOKEN") {
             if !admin_token.trim().is_empty() {
-                config.security.admin_token = Some(admin_token);
+                self.security.admin_token = Some(admin_token);
             }
         }
 
         if let Ok(metrics_token) = std::env::var("TRADING_METRICS_TOKEN") {
             if !metrics_token.trim().is_empty() {
-                config.security.metrics_token = Some(metrics_token);
-            }
-        }
-        if let Ok(allow_http) = std::env::var("TRADING_ALLOW_INSECURE_HTTP") {
-            let value = allow_http.to_lowercase();
-            config.security.allow_insecure_http = matches!(value.as_str(), "1" | "true" | "yes");
-        }
-        if let Ok(cert_path) = std::env::var("TRADING_TLS_CERT_PATH") {
-            if !cert_path.is_empty() {
-                config.security.tls_cert_path = Some(PathBuf::from(cert_path));
-            }
-        }
-        if let Ok(key_path) = std::env::var("TRADING_TLS_KEY_PATH") {
-            if !key_path.is_empty() {
-                config.security.tls_key_path = Some(PathBuf::from(key_path));
+                self.security.metrics_token = Some(metrics_token);
             }
         }
 
-        config.validate()?;
-        Ok(config)
+        if let Ok(allow_http) = std::env::var("TRADING_ALLOW_INSECURE_HTTP") {
+            let value = allow_http.to_lowercase();
+            self.security.allow_insecure_http = matches!(value.as_str(), "1" | "true" | "yes");
+        }
+
+        if let Ok(cert_path) = std::env::var("TRADING_TLS_CERT_PATH") {
+            if !cert_path.is_empty() {
+                self.security.tls_cert_path = Some(PathBuf::from(cert_path));
+            }
+        }
+
+        if let Ok(key_path) = std::env::var("TRADING_TLS_KEY_PATH") {
+            if !key_path.is_empty() {
+                self.security.tls_key_path = Some(PathBuf::from(key_path));
+            }
+        }
+
+        Ok(())
     }
 
     /// Validate configuration

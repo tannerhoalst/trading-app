@@ -60,6 +60,20 @@ impl RollingWeeklyData {
         }
     }
 
+    #[cfg(test)]
+    fn with_capacity_for_test(capacity: usize) -> Self {
+        assert!(capacity > 0, "capacity must be non-zero");
+        Self {
+            data: vec![None; capacity],
+            start_index: 0,
+            len: 0,
+            perp_imbalance_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+            tape_speed_tree: SegmentTree::new(capacity, u64::MAX, 0),
+            open_interest_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+            premium_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+        }
+    }
+
     fn recalc_perp_relative(&mut self) {
         let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
         for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
@@ -136,28 +150,6 @@ impl RollingWeeklyData {
         let capacity = self.data.len();
         let index = (self.start_index + self.len) % capacity;
 
-        // Check if we're about to overwrite an extreme value
-        let old_was_extreme = if self.len == capacity {
-            // Only check if buffer is full (we're actually overwriting)
-            let (_, perp_max_idx_old) = self.perp_imbalance_tree.query_max();
-            let (_, tape_max_idx_old) = self.tape_speed_tree.query_max();
-            let (_, tape_min_idx_old) = self.tape_speed_tree.query_min();
-            let (_, oi_max_idx_old) = self.open_interest_tree.query_max();
-            let (_, oi_min_idx_old) = self.open_interest_tree.query_min();
-            let (_, premium_max_idx_old) = self.premium_tree.query_max();
-            let (_, premium_min_idx_old) = self.premium_tree.query_min();
-
-            index == perp_max_idx_old
-                || index == tape_max_idx_old
-                || index == tape_min_idx_old
-                || index == oi_max_idx_old
-                || index == oi_min_idx_old
-                || index == premium_max_idx_old
-                || index == premium_min_idx_old
-        } else {
-            false
-        };
-
         if let Some(old_item) = &self.data[index] {
             item.cumulative_perp_volume_delta -= old_item.imbalance.perp_volume_delta;
             item.cumulative_spot_volume_delta -= old_item.imbalance.spot_volume_delta;
@@ -171,87 +163,94 @@ impl RollingWeeklyData {
             0.0
         };
 
-        // Retrieve indices for potential recompute
-        let (_, perp_max_idx) = self.perp_imbalance_tree.query_max();
-        let (_, tape_max_idx) = self.tape_speed_tree.query_max();
-        let (_, tape_min_idx) = self.tape_speed_tree.query_min();
-        let (_, oi_max_idx) = self.open_interest_tree.query_max();
-        let (_, oi_min_idx) = self.open_interest_tree.query_min();
-        let (_, premium_max_idx) = self.premium_tree.query_max();
-        let (_, premium_min_idx) = self.premium_tree.query_min();
+        let (old_perp_max, old_perp_max_idx) = self.perp_imbalance_tree.query_max();
+        let (old_tape_min, old_tape_min_idx) = self.tape_speed_tree.query_min();
+        let (old_tape_max, old_tape_max_idx) = self.tape_speed_tree.query_max();
+        let (old_oi_min, old_oi_min_idx) = self.open_interest_tree.query_min();
+        let (old_oi_max, old_oi_max_idx) = self.open_interest_tree.query_max();
+        let (old_premium_min, old_premium_min_idx) = self.premium_tree.query_min();
+        let (old_premium_max, old_premium_max_idx) = self.premium_tree.query_max();
 
-        // Compute relative values for this item
-        let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
-        item.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
-            // Preserve sign, normalize to -1 to 1 range
-            item.imbalance.perp_imbalance / global_perp_max
-        } else {
-            0.0
-        };
+        let overwriting = self.len == capacity;
+        let old_perp_extreme = overwriting && index == old_perp_max_idx;
+        let old_tape_extreme =
+            overwriting && (index == old_tape_min_idx || index == old_tape_max_idx);
+        let old_oi_extreme = overwriting && (index == old_oi_min_idx || index == old_oi_max_idx);
+        let old_premium_extreme =
+            overwriting && (index == old_premium_min_idx || index == old_premium_max_idx);
 
-        let (oi_min, _) = self.open_interest_tree.query_min();
-        let (oi_max, _) = self.open_interest_tree.query_max();
-        if oi_max > oi_min {
-            // 0 when at min, 100 when at max
-            item.imbalance.relative_open_interest =
-                (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
-        } else {
-            item.imbalance.relative_open_interest = 50.0; // Default to middle if no range
-        }
+        let new_perp_value = item.imbalance.perp_imbalance.abs();
+        let new_tape_value = item.tape.number_of_trades;
+        let new_oi_value = item.imbalance.open_interest;
+        let new_premium_value = item.premium.premium;
 
-        let (ts_min, _) = self.tape_speed_tree.query_min();
-        let (ts_max, _) = self.tape_speed_tree.query_max();
-        if ts_max > ts_min {
-            item.tape.relative_tape_speed = ((item.tape.number_of_trades.saturating_sub(ts_min))
-                as f64)
-                / ((ts_max - ts_min) as f64)
-                * 100.0;
-        } else {
-            item.tape.relative_tape_speed = 0.0;
-        }
-
-        let (pmin, _) = self.premium_tree.query_min();
-        let (pmax, _) = self.premium_tree.query_max();
-        if pmax > pmin {
-            item.premium.relative_premium = (item.premium.premium - pmin) / (pmax - pmin) * 100.0;
-        } else {
-            item.premium.relative_premium = 0.0;
-        }
+        let new_perp_extreme = new_perp_value > old_perp_max;
+        let new_tape_extreme = new_tape_value < old_tape_min || new_tape_value > old_tape_max;
+        let new_oi_extreme = new_oi_value < old_oi_min || new_oi_value > old_oi_max;
+        let new_premium_extreme =
+            new_premium_value < old_premium_min || new_premium_value > old_premium_max;
 
         self.data[index] = Some(item.clone());
 
-        self.perp_imbalance_tree
-            .update(index, item.imbalance.perp_imbalance.abs());
-        self.tape_speed_tree
-            .update(index, item.tape.number_of_trades);
-        self.open_interest_tree
-            .update(index, item.imbalance.open_interest);
-        self.premium_tree.update(index, item.premium.premium);
+        self.perp_imbalance_tree.update(index, new_perp_value);
+        self.tape_speed_tree.update(index, new_tape_value);
+        self.open_interest_tree.update(index, new_oi_value);
+        self.premium_tree.update(index, new_premium_value);
 
-        // If we overwrote an extreme value, we need to recalculate everything
-        if old_was_extreme {
+        if old_perp_extreme || new_perp_extreme {
             self.recalc_perp_relative();
+            recalculated = true;
+        }
+        if old_tape_extreme || new_tape_extreme {
             self.recalc_tape_relative();
+            recalculated = true;
+        }
+        if old_oi_extreme || new_oi_extreme {
             self.recalc_open_interest_relative();
+            recalculated = true;
+        }
+        if old_premium_extreme || new_premium_extreme {
             self.recalc_premium_relative();
             recalculated = true;
-        } else {
-            // Otherwise, only recalculate if the new value becomes an extreme
-            if index == perp_max_idx {
-                self.recalc_perp_relative();
-                recalculated = true;
+        }
+
+        if let Some(stored) = self.data[index].as_mut() {
+            if !old_perp_extreme && !new_perp_extreme {
+                let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
+                stored.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
+                    stored.imbalance.perp_imbalance / global_perp_max
+                } else {
+                    0.0
+                };
             }
-            if index == tape_max_idx || index == tape_min_idx {
-                self.recalc_tape_relative();
-                recalculated = true;
+            if !old_oi_extreme && !new_oi_extreme {
+                let (oi_min, _) = self.open_interest_tree.query_min();
+                let (oi_max, _) = self.open_interest_tree.query_max();
+                stored.imbalance.relative_open_interest = if oi_max > oi_min {
+                    (stored.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0
+                } else {
+                    50.0
+                };
             }
-            if index == oi_max_idx || index == oi_min_idx {
-                self.recalc_open_interest_relative();
-                recalculated = true;
+            if !old_tape_extreme && !new_tape_extreme {
+                let (ts_min, _) = self.tape_speed_tree.query_min();
+                let (ts_max, _) = self.tape_speed_tree.query_max();
+                stored.tape.relative_tape_speed = if ts_max > ts_min {
+                    (stored.tape.number_of_trades.saturating_sub(ts_min) as f64)
+                        / ((ts_max - ts_min) as f64)
+                        * 100.0
+                } else {
+                    50.0
+                };
             }
-            if index == premium_max_idx || index == premium_min_idx {
-                self.recalc_premium_relative();
-                recalculated = true;
+            if !old_premium_extreme && !new_premium_extreme {
+                let (pmin, _) = self.premium_tree.query_min();
+                let (pmax, _) = self.premium_tree.query_max();
+                stored.premium.relative_premium = if pmax > pmin {
+                    (stored.premium.premium - pmin) / (pmax - pmin) * 100.0
+                } else {
+                    0.0
+                };
             }
         }
 
@@ -280,54 +279,91 @@ impl RollingWeeklyData {
             0.0
         };
 
-        // Update relative values
-        let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
-        item.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
-            // Preserve sign, normalize to -1 to 1 range
-            item.imbalance.perp_imbalance / global_perp_max
-        } else {
-            0.0
-        };
+        let (old_perp_max, old_perp_max_idx) = self.perp_imbalance_tree.query_max();
+        let (old_tape_min, old_tape_min_idx) = self.tape_speed_tree.query_min();
+        let (old_tape_max, old_tape_max_idx) = self.tape_speed_tree.query_max();
+        let (old_oi_min, old_oi_min_idx) = self.open_interest_tree.query_min();
+        let (old_oi_max, old_oi_max_idx) = self.open_interest_tree.query_max();
+        let (old_premium_min, old_premium_min_idx) = self.premium_tree.query_min();
+        let (old_premium_max, old_premium_max_idx) = self.premium_tree.query_max();
 
-        let (oi_min, _) = self.open_interest_tree.query_min();
-        let (oi_max, _) = self.open_interest_tree.query_max();
-        if oi_max > oi_min {
-            // 0 when at min, 100 when at max
-            item.imbalance.relative_open_interest =
-                (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0;
-        } else {
-            item.imbalance.relative_open_interest = 50.0; // Default to middle if no range
-        }
+        let old_perp_extreme = idx == old_perp_max_idx;
+        let old_tape_extreme = idx == old_tape_min_idx || idx == old_tape_max_idx;
+        let old_oi_extreme = idx == old_oi_min_idx || idx == old_oi_max_idx;
+        let old_premium_extreme = idx == old_premium_min_idx || idx == old_premium_max_idx;
 
-        let (ts_min, _) = self.tape_speed_tree.query_min();
-        let (ts_max, _) = self.tape_speed_tree.query_max();
-        if ts_max > ts_min {
-            item.tape.relative_tape_speed = ((item.tape.number_of_trades.saturating_sub(ts_min))
-                as f64)
-                / ((ts_max - ts_min) as f64)
-                * 100.0;
-        } else {
-            item.tape.relative_tape_speed = 0.0;
-        }
+        let new_perp_value = item.imbalance.perp_imbalance.abs();
+        let new_tape_value = item.tape.number_of_trades;
+        let new_oi_value = item.imbalance.open_interest;
+        let new_premium_value = item.premium.premium;
 
-        let (pmin, _) = self.premium_tree.query_min();
-        let (pmax, _) = self.premium_tree.query_max();
-        if pmax > pmin {
-            item.premium.relative_premium = (item.premium.premium - pmin) / (pmax - pmin) * 100.0;
-        } else {
-            item.premium.relative_premium = 0.0;
-        }
+        let new_perp_extreme = new_perp_value > old_perp_max;
+        let new_tape_extreme = new_tape_value < old_tape_min || new_tape_value > old_tape_max;
+        let new_oi_extreme = new_oi_value < old_oi_min || new_oi_value > old_oi_max;
+        let new_premium_extreme =
+            new_premium_value < old_premium_min || new_premium_value > old_premium_max;
 
         // Update the data
         self.data[idx] = Some(item.clone());
 
         // Update segment trees
-        self.perp_imbalance_tree
-            .update(idx, item.imbalance.perp_imbalance.abs());
-        self.tape_speed_tree.update(idx, item.tape.number_of_trades);
-        self.open_interest_tree
-            .update(idx, item.imbalance.open_interest);
-        self.premium_tree.update(idx, item.premium.premium);
+        self.perp_imbalance_tree.update(idx, new_perp_value);
+        self.tape_speed_tree.update(idx, new_tape_value);
+        self.open_interest_tree.update(idx, new_oi_value);
+        self.premium_tree.update(idx, new_premium_value);
+
+        if old_perp_extreme || new_perp_extreme {
+            self.recalc_perp_relative();
+        }
+        if old_tape_extreme || new_tape_extreme {
+            self.recalc_tape_relative();
+        }
+        if old_oi_extreme || new_oi_extreme {
+            self.recalc_open_interest_relative();
+        }
+        if old_premium_extreme || new_premium_extreme {
+            self.recalc_premium_relative();
+        }
+
+        if let Some(stored) = self.data[idx].as_mut() {
+            if !old_perp_extreme && !new_perp_extreme {
+                let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
+                stored.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
+                    stored.imbalance.perp_imbalance / global_perp_max
+                } else {
+                    0.0
+                };
+            }
+            if !old_oi_extreme && !new_oi_extreme {
+                let (oi_min, _) = self.open_interest_tree.query_min();
+                let (oi_max, _) = self.open_interest_tree.query_max();
+                stored.imbalance.relative_open_interest = if oi_max > oi_min {
+                    (stored.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0
+                } else {
+                    50.0
+                };
+            }
+            if !old_tape_extreme && !new_tape_extreme {
+                let (ts_min, _) = self.tape_speed_tree.query_min();
+                let (ts_max, _) = self.tape_speed_tree.query_max();
+                stored.tape.relative_tape_speed = if ts_max > ts_min {
+                    (stored.tape.number_of_trades.saturating_sub(ts_min) as f64)
+                        / ((ts_max - ts_min) as f64)
+                        * 100.0
+                } else {
+                    50.0
+                };
+            }
+            if !old_premium_extreme && !new_premium_extreme {
+                let (pmin, _) = self.premium_tree.query_min();
+                let (pmax, _) = self.premium_tree.query_max();
+                stored.premium.relative_premium = if pmax > pmin {
+                    (stored.premium.premium - pmin) / (pmax - pmin) * 100.0
+                } else {
+                    0.0
+                };
+            }
+        }
     }
     /// Get current min/max ranges from segment trees for frontend calculation
     pub fn get_current_ranges(&self) -> CurrentRanges {
@@ -548,5 +584,190 @@ impl RollingWeeklyData {
         self.recalc_premium_relative();
 
         tracing::info!("Cleaned up {} old entries from buffer", to_remove);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::types::{
+        BookBalance, Candle, DeviationBand, LiquidationDelta, PerpImbalance, PremiumIndex,
+        SpotPressure, TapeSpeed, TotalData,
+    };
+    use proptest::prelude::*;
+
+    const EPSILON: f64 = 1e-6;
+
+    fn make_total_data(
+        candle_open_time: u64,
+        tape_trades: u64,
+        perp_imbalance: f64,
+        open_interest: f64,
+        premium_ratio: f64,
+    ) -> TotalData {
+        let spot_close = 100.0;
+        let close = premium_ratio * spot_close;
+        TotalData {
+            candle_open_time,
+            current_time: candle_open_time,
+            candle: Candle {
+                open: close,
+                high: close,
+                low: close,
+                close,
+                volume: 0.0,
+                spot_close,
+            },
+            bands: DeviationBand {
+                vwap: 0.0,
+                std: 0.0,
+                outer_upper: 0.0,
+                outer_lower: 0.0,
+                inner_upper: 0.0,
+                inner_lower: 0.0,
+            },
+            tape: TapeSpeed {
+                number_of_trades: tape_trades,
+                relative_tape_speed: 0.0,
+            },
+            imbalance: PerpImbalance {
+                perp_imbalance,
+                relative_perp_imbalance: 0.0,
+                open_interest,
+                relative_open_interest: 0.0,
+                perp_volume_delta: 0.0,
+                spot_volume_delta: 0.0,
+            },
+            premium: PremiumIndex {
+                premium: 0.0,
+                relative_premium: 0.0,
+            },
+            spot_pressure: SpotPressure::default(),
+            book_balance: BookBalance::default(),
+            liquidations: LiquidationDelta::default(),
+            cumulative_perp_volume_delta: 0.0,
+            cumulative_spot_volume_delta: 0.0,
+        }
+    }
+
+    fn assert_relative_consistency(buffer: &RollingWeeklyData) {
+        let data = buffer.get_all_data();
+        if data.is_empty() {
+            return;
+        }
+
+        let mut perp_max = 0.0f64;
+        let mut ts_min = u64::MAX;
+        let mut ts_max = 0u64;
+        let mut oi_min = f64::INFINITY;
+        let mut oi_max = -f64::INFINITY;
+        let mut premium_min = f64::INFINITY;
+        let mut premium_max = -f64::INFINITY;
+
+        for item in &data {
+            perp_max = perp_max.max(item.imbalance.perp_imbalance.abs());
+            ts_min = ts_min.min(item.tape.number_of_trades);
+            ts_max = ts_max.max(item.tape.number_of_trades);
+            oi_min = oi_min.min(item.imbalance.open_interest);
+            oi_max = oi_max.max(item.imbalance.open_interest);
+            premium_min = premium_min.min(item.premium.premium);
+            premium_max = premium_max.max(item.premium.premium);
+        }
+
+        for item in &data {
+            let expected_perp = if perp_max != 0.0 {
+                item.imbalance.perp_imbalance / perp_max
+            } else {
+                0.0
+            };
+            let expected_open_interest = if oi_max > oi_min {
+                (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0
+            } else {
+                50.0
+            };
+            let expected_tape = if ts_max > ts_min {
+                (item.tape.number_of_trades.saturating_sub(ts_min) as f64)
+                    / ((ts_max - ts_min) as f64)
+                    * 100.0
+            } else {
+                50.0
+            };
+            let expected_premium = if premium_max > premium_min {
+                (item.premium.premium - premium_min) / (premium_max - premium_min) * 100.0
+            } else {
+                0.0
+            };
+
+            assert!(
+                (item.imbalance.relative_perp_imbalance - expected_perp).abs() <= EPSILON,
+                "perp imbalance out of range"
+            );
+            assert!(
+                (item.imbalance.relative_open_interest - expected_open_interest).abs() <= EPSILON,
+                "open interest out of range"
+            );
+            assert!(
+                (item.tape.relative_tape_speed - expected_tape).abs() <= EPSILON,
+                "tape speed out of range"
+            );
+            assert!(
+                (item.premium.relative_premium - expected_premium).abs() <= EPSILON,
+                "premium out of range"
+            );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn prop_relative_values_match_extremes(
+            series in prop::collection::vec(
+                (0u64..5000, -10000.0f64..10000.0, 0.0f64..50000.0, 0.5f64..1.5f64),
+                1..64
+            )
+        ) {
+            let mut buffer = RollingWeeklyData::with_capacity_for_test(8);
+            let base_time = 1_700_000_000_000u64;
+            for (idx, (tape, perp, oi, premium_ratio)) in series.iter().enumerate() {
+                let item = make_total_data(
+                    base_time + (idx as u64) * 60_000,
+                    *tape,
+                    *perp,
+                    *oi,
+                    *premium_ratio,
+                );
+                let _ = buffer.push(item);
+            }
+
+            assert_relative_consistency(&buffer);
+        }
+
+        #[test]
+        fn prop_open_interest_update_recalculates(
+            series in prop::collection::vec(
+                (0u64..5000, -10000.0f64..10000.0, 0.0f64..50000.0, 0.5f64..1.5f64),
+                1..64
+            ),
+            updated_oi in 0.0f64..50000.0,
+        ) {
+            let mut buffer = RollingWeeklyData::with_capacity_for_test(8);
+            let base_time = 1_700_000_000_000u64;
+            for (idx, (tape, perp, oi, premium_ratio)) in series.iter().enumerate() {
+                let item = make_total_data(
+                    base_time + (idx as u64) * 60_000,
+                    *tape,
+                    *perp,
+                    *oi,
+                    *premium_ratio,
+                );
+                let _ = buffer.push(item);
+            }
+
+            let data = buffer.get_all_data();
+            if let Some(target) = data.last() {
+                let _ = buffer.update_open_interest_for_candle(target.candle_open_time, updated_oi);
+            }
+
+            assert_relative_consistency(&buffer);
+        }
     }
 }

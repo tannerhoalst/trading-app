@@ -208,12 +208,10 @@ impl BookTickerStorage {
         })
     }
 
-    #[allow(dead_code)]
     pub fn stats(&self) -> Arc<BookTickerStats> {
         self.stats.clone()
     }
 
-    #[allow(dead_code)]
     pub fn last_error(&self) -> Option<String> {
         self.last_error.read().clone()
     }
@@ -247,7 +245,6 @@ impl BookTickerStorage {
         }
     }
 
-    #[allow(dead_code)]
     pub fn flush(&self) -> Result<()> {
         if let Some(ref tx) = self.writer_tx {
             tx.send(WriterMessage::Flush).map_err(|_| {
@@ -330,7 +327,6 @@ impl BookTickerStorage {
         Ok(snapshots)
     }
 
-    #[allow(dead_code)]
     pub fn load_latest_before(
         &self,
         market: BookTickerMarket,

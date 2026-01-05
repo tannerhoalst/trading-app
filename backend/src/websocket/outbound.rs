@@ -420,7 +420,6 @@ async fn send_with_timeout(
 mod tests {
     use super::*;
     use std::path::Path;
-    use std::time::Instant;
 
     #[test]
     fn test_lag_disconnect_threshold() {
@@ -514,30 +513,4 @@ mod tests {
         assert_eq!(snapshot, expected);
     }
 
-    #[test]
-    #[ignore]
-    fn perf_websocket_serialization() {
-        let msg = WebSocketMessage::CandleUpdate {
-            time: 1700000000000,
-            open: 100.0,
-            high: 110.0,
-            low: 90.0,
-            close: 105.0,
-            volume: 12.5,
-            tape_speed: 42,
-        };
-
-        let iterations = 100_000;
-        let start = Instant::now();
-        for _ in 0..iterations {
-            let _ = serde_json::to_string(&msg).unwrap();
-        }
-        let elapsed = start.elapsed();
-        println!(
-            "Serialized {} messages in {:?} ({:.2} msg/s)",
-            iterations,
-            elapsed,
-            iterations as f64 / elapsed.as_secs_f64()
-        );
-    }
 }

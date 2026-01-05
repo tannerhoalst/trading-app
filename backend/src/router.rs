@@ -19,6 +19,7 @@ use crate::{
 
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 10_000;
+const MAX_WINDOW: usize = 100_000;
 const MAX_RANGE_DAYS: i64 = 31;
 
 #[derive(Deserialize)]
@@ -27,6 +28,8 @@ struct DateRangeQuery {
     end: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
+    cursor: Option<String>,
+    max_window: Option<usize>,
     include_total: Option<bool>,
 }
 
@@ -34,6 +37,8 @@ struct DateRangeQuery {
 struct PaginationQuery {
     limit: Option<usize>,
     offset: Option<usize>,
+    cursor: Option<String>,
+    max_window: Option<usize>,
     include_total: Option<bool>,
 }
 
@@ -44,9 +49,12 @@ struct DataResponse {
     date_range: String,
     limit: usize,
     offset: usize,
+    cursor: usize,
+    max_window: usize,
     total_available: usize,
     total_complete: bool,
     next_offset: Option<usize>,
+    next_cursor: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -69,6 +77,22 @@ impl ApiState {
             metrics.record_api_request(endpoint, method, duration_ms, status);
         }
     }
+}
+
+async fn storage_read<R, F>(
+    storage: Arc<Mutex<DataStorage>>,
+    f: F,
+) -> Result<R, TradingError>
+where
+    F: FnOnce(&DataStorage) -> Result<R, TradingError> + Send + 'static,
+    R: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let storage = storage.blocking_lock();
+        f(&storage)
+    })
+    .await
+    .map_err(|e| TradingError::SystemError(format!("storage read task failed: {}", e)))?
 }
 
 #[derive(Serialize)]
@@ -94,10 +118,9 @@ pub fn create_api_router_with_metrics(
 
 async fn get_status(State(state): State<ApiState>) -> Json<StatusResponse> {
     let start = Instant::now();
-    let trades = {
-        let storage = state.storage.lock().await;
-        storage.load_today_data().unwrap_or_default()
-    };
+    let trades = storage_read(state.storage.clone(), |storage| storage.load_today_data())
+        .await
+        .unwrap_or_default();
 
     let latest_trade_time = trades.last().map(|t| t.datetime());
 
@@ -121,7 +144,12 @@ async fn get_today_trades(
     State(state): State<ApiState>,
 ) -> Result<Json<DataResponse>, (StatusCode, Json<ApiError>)> {
     let start = Instant::now();
-    let (limit, offset) = match parse_pagination(params.limit, params.offset) {
+    let (limit, cursor, max_window) = match parse_pagination(
+        params.limit,
+        params.offset,
+        params.cursor,
+        params.max_window,
+    ) {
         Ok(values) => values,
         Err(response) => {
             state.record_metric(
@@ -136,10 +164,11 @@ async fn get_today_trades(
     let include_total = parse_include_total(params.include_total);
 
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let result = {
-        let storage = state.storage.lock().await;
-        storage.load_date_range_paginated(&today, &today, offset, limit, include_total)
-    };
+    let date = today.clone();
+    let result = storage_read(state.storage.clone(), move |storage| {
+        storage.load_date_range_paginated(&date, &date, cursor, limit, include_total)
+    })
+    .await;
 
     let (trades, total_available, total_complete) = match result {
         Ok(result) => (result.trades, result.total_available, result.total_complete),
@@ -155,11 +184,11 @@ async fn get_today_trades(
         }
     };
 
-    if total_complete && total_available > 0 && offset > total_available {
+    if total_complete && total_available > 0 && cursor > total_available {
         let response = (
             StatusCode::RANGE_NOT_SATISFIABLE,
             Json(ApiError {
-                error: "offset exceeds available trades".to_string(),
+                error: "cursor exceeds available trades".to_string(),
             }),
         );
         state.record_metric(
@@ -172,17 +201,24 @@ async fn get_today_trades(
     }
 
     let count = trades.len();
-    let next_offset = if total_complete {
-        if offset + count < total_available {
-            Some(offset + count)
+    let next_cursor = if total_complete {
+        let next = cursor + count;
+        if next < total_available && next < max_window {
+            Some(next)
         } else {
             None
         }
     } else if count == limit {
-        Some(offset + count)
+        let next = cursor + count;
+        if next < max_window {
+            Some(next)
+        } else {
+            None
+        }
     } else {
         None
     };
+    let next_offset = next_cursor;
 
     state.record_metric(
         "/api/trades/today",
@@ -196,10 +232,13 @@ async fn get_today_trades(
         count,
         date_range: chrono::Utc::now().format("%Y-%m-%d").to_string(),
         limit,
-        offset,
+        offset: cursor,
+        cursor,
+        max_window,
         total_available,
         total_complete,
         next_offset,
+        next_cursor,
     }))
 }
 
@@ -218,7 +257,12 @@ async fn get_trades_by_date(
         );
         return Err(response);
     }
-    let (limit, offset) = match parse_pagination(params.limit, params.offset) {
+    let (limit, cursor, max_window) = match parse_pagination(
+        params.limit,
+        params.offset,
+        params.cursor,
+        params.max_window,
+    ) {
         Ok(values) => values,
         Err(response) => {
             state.record_metric(
@@ -232,10 +276,11 @@ async fn get_trades_by_date(
     };
     let include_total = parse_include_total(params.include_total);
 
-    let result = {
-        let storage = state.storage.lock().await;
-        storage.load_date_range_paginated(&date, &date, offset, limit, include_total)
-    };
+    let date_key = date.clone();
+    let result = storage_read(state.storage.clone(), move |storage| {
+        storage.load_date_range_paginated(&date_key, &date_key, cursor, limit, include_total)
+    })
+    .await;
     let (trades, total_available, total_complete) = match result {
         Ok(result) => (result.trades, result.total_available, result.total_complete),
         Err(err) => {
@@ -250,11 +295,11 @@ async fn get_trades_by_date(
         }
     };
 
-    if total_complete && total_available > 0 && offset > total_available {
+    if total_complete && total_available > 0 && cursor > total_available {
         let response = (
             StatusCode::RANGE_NOT_SATISFIABLE,
             Json(ApiError {
-                error: "offset exceeds available trades".to_string(),
+                error: "cursor exceeds available trades".to_string(),
             }),
         );
         state.record_metric(
@@ -267,17 +312,24 @@ async fn get_trades_by_date(
     }
 
     let count = trades.len();
-    let next_offset = if total_complete {
-        if offset + count < total_available {
-            Some(offset + count)
+    let next_cursor = if total_complete {
+        let next = cursor + count;
+        if next < total_available && next < max_window {
+            Some(next)
         } else {
             None
         }
     } else if count == limit {
-        Some(offset + count)
+        let next = cursor + count;
+        if next < max_window {
+            Some(next)
+        } else {
+            None
+        }
     } else {
         None
     };
+    let next_offset = next_cursor;
 
     state.record_metric(
         "/api/trades/date",
@@ -291,10 +343,13 @@ async fn get_trades_by_date(
         count,
         date_range: date,
         limit,
-        offset,
+        offset: cursor,
+        cursor,
+        max_window,
         total_available,
         total_complete,
         next_offset,
+        next_cursor,
     }))
 }
 
@@ -316,7 +371,12 @@ async fn get_trades_range(
         return Err(response);
     }
 
-    let (limit, offset) = match parse_pagination(params.limit, params.offset) {
+    let (limit, cursor, max_window) = match parse_pagination(
+        params.limit,
+        params.offset,
+        params.cursor,
+        params.max_window,
+    ) {
         Ok(values) => values,
         Err(response) => {
             state.record_metric(
@@ -330,10 +390,12 @@ async fn get_trades_range(
     };
     let include_total = parse_include_total(params.include_total);
 
-    let result = {
-        let storage = state.storage.lock().await;
-        storage.load_date_range_paginated(start, end, offset, limit, include_total)
-    };
+    let start_key = start.to_string();
+    let end_key = end.to_string();
+    let result = storage_read(state.storage.clone(), move |storage| {
+        storage.load_date_range_paginated(&start_key, &end_key, cursor, limit, include_total)
+    })
+    .await;
     let (trades, total_available, total_complete) = match result {
         Ok(result) => (result.trades, result.total_available, result.total_complete),
         Err(err) => {
@@ -348,11 +410,11 @@ async fn get_trades_range(
         }
     };
 
-    if total_complete && total_available > 0 && offset > total_available {
+    if total_complete && total_available > 0 && cursor > total_available {
         let response = (
             StatusCode::RANGE_NOT_SATISFIABLE,
             Json(ApiError {
-                error: "offset exceeds available trades".to_string(),
+                error: "cursor exceeds available trades".to_string(),
             }),
         );
         state.record_metric(
@@ -365,17 +427,24 @@ async fn get_trades_range(
     }
 
     let count = trades.len();
-    let next_offset = if total_complete {
-        if offset + count < total_available {
-            Some(offset + count)
+    let next_cursor = if total_complete {
+        let next = cursor + count;
+        if next < total_available && next < max_window {
+            Some(next)
         } else {
             None
         }
     } else if count == limit {
-        Some(offset + count)
+        let next = cursor + count;
+        if next < max_window {
+            Some(next)
+        } else {
+            None
+        }
     } else {
         None
     };
+    let next_offset = next_cursor;
 
     state.record_metric(
         "/api/trades/range",
@@ -389,10 +458,13 @@ async fn get_trades_range(
         count,
         date_range: format!("{} to {}", start, end),
         limit,
-        offset,
+        offset: cursor,
+        cursor,
+        max_window,
         total_available,
         total_complete,
         next_offset,
+        next_cursor,
     }))
 }
 
@@ -414,7 +486,12 @@ async fn export_trades(
         return Err(response);
     }
 
-    let (limit, offset) = match parse_pagination(params.limit, params.offset) {
+    let (limit, cursor, _max_window) = match parse_pagination(
+        params.limit,
+        params.offset,
+        params.cursor,
+        params.max_window,
+    ) {
         Ok(values) => values,
         Err(response) => {
             state.record_metric(
@@ -427,10 +504,12 @@ async fn export_trades(
         }
     };
     let include_total = parse_include_total(params.include_total);
-    let result = {
-        let storage = state.storage.lock().await;
-        storage.load_date_range_paginated(start, end, offset, limit, include_total)
-    };
+    let start_key = start.to_string();
+    let end_key = end.to_string();
+    let result = storage_read(state.storage.clone(), move |storage| {
+        storage.load_date_range_paginated(&start_key, &end_key, cursor, limit, include_total)
+    })
+    .await;
     let (trades, total_available, total_complete) = match result {
         Ok(result) => (result.trades, result.total_available, result.total_complete),
         Err(err) => {
@@ -445,11 +524,11 @@ async fn export_trades(
         }
     };
 
-    if total_complete && total_available > 0 && offset > total_available {
+    if total_complete && total_available > 0 && cursor > total_available {
         let response = (
             StatusCode::RANGE_NOT_SATISFIABLE,
             Json(ApiError {
-                error: "offset exceeds available trades".to_string(),
+                error: "cursor exceeds available trades".to_string(),
             }),
         );
         state.record_metric(
@@ -481,7 +560,9 @@ async fn export_trades(
 fn parse_pagination(
     limit: Option<usize>,
     offset: Option<usize>,
-) -> Result<(usize, usize), (StatusCode, Json<ApiError>)> {
+    cursor: Option<String>,
+    max_window: Option<usize>,
+) -> Result<(usize, usize, usize), (StatusCode, Json<ApiError>)> {
     let limit = limit.unwrap_or(DEFAULT_LIMIT);
     if limit == 0 {
         return Err((
@@ -499,8 +580,81 @@ fn parse_pagination(
             }),
         ));
     }
-    let offset = offset.unwrap_or(0);
-    Ok((limit, offset))
+
+    let max_window = max_window.unwrap_or(MAX_WINDOW);
+    if max_window == 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "max_window must be greater than 0".to_string(),
+            }),
+        ));
+    }
+    if max_window > MAX_WINDOW {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: format!("max_window must be <= {}", MAX_WINDOW),
+            }),
+        ));
+    }
+
+    let cursor = match (cursor, offset) {
+        (Some(_), Some(_)) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    error: "cursor and offset cannot be used together".to_string(),
+                }),
+            ));
+        }
+        (Some(value), None) => value.parse::<usize>().map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    error: "cursor must be a non-negative integer".to_string(),
+                }),
+            )
+        })?,
+        (None, Some(value)) => value,
+        (None, None) => 0,
+    };
+
+    if limit > max_window {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "limit must be <= max_window".to_string(),
+            }),
+        ));
+    }
+
+    if cursor >= max_window {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "cursor must be less than max_window".to_string(),
+            }),
+        ));
+    }
+
+    let end = cursor.checked_add(limit).ok_or((
+        StatusCode::BAD_REQUEST,
+        Json(ApiError {
+            error: "cursor + limit overflow".to_string(),
+        }),
+    ))?;
+
+    if end > max_window {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "cursor + limit must be <= max_window".to_string(),
+            }),
+        ));
+    }
+
+    Ok((limit, cursor, max_window))
 }
 
 fn parse_include_total(include_total: Option<bool>) -> bool {

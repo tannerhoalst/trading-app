@@ -1,6 +1,5 @@
-#![allow(dead_code)]
-
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
+use futures_util::stream::SplitSink;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -11,6 +10,7 @@ use tokio_tungstenite::{
 };
 use tracing::{debug, error, info, warn};
 
+use crate::error::TradingError;
 use crate::historical::HistoricalDataFetcher;
 use crate::storage::StoredTrade;
 
@@ -36,6 +36,8 @@ pub struct ConnectionState {
     pub trades_processed: u64,
     /// Whether we're currently filling a gap
     pub filling_gap: bool,
+    /// Upper bound of the last successful gap fill window (timestamp ms)
+    pub last_gap_fill_end: u64,
 }
 
 impl ConnectionState {
@@ -46,6 +48,7 @@ impl ConnectionState {
             reconnect_attempts: 0,
             trades_processed: 0,
             filling_gap: false,
+            last_gap_fill_end: 0,
         }
     }
 
@@ -83,7 +86,6 @@ mod tests {
     use tokio_tungstenite::accept_async;
 
     #[tokio::test]
-    #[ignore = "requires local socket binding"]
     async fn test_handle_reconnection_after_disconnect() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -114,6 +116,7 @@ mod tests {
             connection_timeout_seconds: 2,
             ping_interval_seconds: 1,
             pong_timeout_seconds: 1,
+            max_backfill_window_ms: 10000,
         };
 
         let manager = ConnectionManager::with_config(
@@ -135,7 +138,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires local socket binding"]
     async fn test_fill_gap_rate_limit_resets_state() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -157,20 +159,17 @@ mod tests {
             format!("http://{}", addr),
         ));
 
-        let manager = ConnectionManager::new(
+        let manager = ConnectionManager::with_config(
             format!("ws://{}", addr),
             "TEST",
             "BTCUSDT",
             fetcher,
+            ReconnectionConfig::default(),
         );
 
         let result = manager.fill_gap(1000, 2000).await;
         let err = result.err().expect("expected rate limit error");
-        let rate_limited = err
-            .downcast_ref::<TradingError>()
-            .map(|e| matches!(e, TradingError::RateLimitExceeded(_)))
-            .unwrap_or(false);
-        assert!(rate_limited);
+        assert!(matches!(err, TradingError::RateLimitExceeded(_)));
 
         let state = manager.get_state().await;
         assert!(!state.filling_gap);
@@ -196,6 +195,8 @@ pub struct ReconnectionConfig {
     pub ping_interval_seconds: u64,
     /// Timeout for receiving pong response (seconds)
     pub pong_timeout_seconds: u64,
+    /// Maximum gap fill window (ms) before refusing backfill
+    pub max_backfill_window_ms: u64,
 }
 
 impl Default for ReconnectionConfig {
@@ -208,6 +209,7 @@ impl Default for ReconnectionConfig {
             connection_timeout_seconds: 30,
             ping_interval_seconds: 30,
             pong_timeout_seconds: 10,
+            max_backfill_window_ms: 3600000, // 1 hour
         }
     }
 }
@@ -237,23 +239,6 @@ pub struct ReconnectionOutcome {
 }
 
 impl ConnectionManager {
-    /// Creates a new connection manager
-    pub fn new(
-        url: impl Into<String>,
-        name: impl Into<String>,
-        symbol: impl Into<String>,
-        historical_fetcher: Arc<HistoricalDataFetcher>,
-    ) -> Self {
-        Self {
-            url: url.into(),
-            state: Arc::new(RwLock::new(ConnectionState::new())),
-            config: ReconnectionConfig::default(),
-            historical_fetcher,
-            symbol: symbol.into(),
-            name: name.into(),
-        }
-    }
-
     /// Creates a new connection manager with custom configuration
     pub fn with_config(
         url: impl Into<String>,
@@ -275,8 +260,7 @@ impl ConnectionManager {
     /// Establishes a WebSocket connection with timeout
     pub async fn connect(
         &self,
-    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Box<dyn std::error::Error + Send + Sync>>
-    {
+    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, TradingError> {
         info!("[{}] Attempting to connect to {}", self.name, self.url);
 
         let connect_future = connect_async(&self.url);
@@ -286,12 +270,12 @@ impl ConnectionManager {
         )
         .await
         .map_err(|_| {
-            format!(
+            TradingError::WebSocketError(format!(
                 "Connection timeout after {} seconds",
                 self.config.connection_timeout_seconds
-            )
+            ))
         })?
-        .map_err(|e| format!("Connection failed: {}", e))?;
+        .map_err(|e| TradingError::WebSocketError(format!("Connection failed: {}", e)))?;
 
         info!("[{}] Successfully connected", self.name);
         Ok(ws_stream)
@@ -309,12 +293,37 @@ impl ConnectionManager {
         &self,
         from_timestamp: u64,
         to_timestamp: u64,
-    ) -> Result<Vec<StoredTrade>, Box<dyn std::error::Error + Send + Sync>> {
-        let gap_duration = to_timestamp - from_timestamp;
-
-        if gap_duration == 0 {
+    ) -> Result<Vec<StoredTrade>, TradingError> {
+        if from_timestamp >= to_timestamp {
             return Ok(Vec::new());
         }
+
+        let (effective_from, gap_duration) = {
+            let mut state = self.state.write().await;
+            if state.filling_gap {
+                debug!("[{}] Skipping gap fill: already in progress", self.name);
+                return Ok(Vec::new());
+            }
+
+            let mut effective_from = from_timestamp;
+            if state.last_gap_fill_end > 0 && effective_from <= state.last_gap_fill_end {
+                effective_from = state.last_gap_fill_end.saturating_add(1);
+            }
+
+            if effective_from >= to_timestamp {
+                debug!("[{}] Skipping gap fill: already covered", self.name);
+                return Ok(Vec::new());
+            }
+
+            let gap_duration = to_timestamp.saturating_sub(effective_from);
+            if gap_duration > self.config.max_backfill_window_ms {
+                state.last_gap_fill_end = state.last_gap_fill_end.max(to_timestamp);
+                return Err(TradingError::DataGap(effective_from, to_timestamp));
+            }
+
+            state.filling_gap = true;
+            (effective_from, gap_duration)
+        };
 
         info!(
             "[{}] Filling data gap: {} ms ({:.1} seconds)",
@@ -323,37 +332,38 @@ impl ConnectionManager {
             gap_duration as f64 / 1000.0
         );
 
-        // Mark that we're filling a gap
-        {
-            let mut state = self.state.write().await;
-            state.filling_gap = true;
-        }
-
         let result = if gap_duration < 300000 {
             // Less than 5 minutes
             // For small gaps, use recent trades endpoint
-            let trades = self
-                .historical_fetcher
+            self.historical_fetcher
                 .fetch_recent_trades(&self.symbol, 500)
-                .await?;
-            // Filter to only trades in our gap window
-            Ok(trades
-                .into_iter()
-                .filter(|t| t.timestamp > from_timestamp && t.timestamp <= to_timestamp)
-                .collect())
+                .await
+                .map(|trades| {
+                    trades
+                        .into_iter()
+                        .filter(|t| t.timestamp > effective_from && t.timestamp <= to_timestamp)
+                        .collect::<Vec<_>>()
+                })
         } else {
             // For larger gaps, use historical range endpoint
-            let trades = self
-                .historical_fetcher
-                .fetch_trades_range(&self.symbol, from_timestamp, to_timestamp)
-                .await?;
-            Ok(trades)
+            self.historical_fetcher
+                .fetch_trades_range(&self.symbol, effective_from, to_timestamp)
+                .await
+                .map(|trades| {
+                    trades
+                        .into_iter()
+                        .filter(|t| t.timestamp > effective_from && t.timestamp <= to_timestamp)
+                        .collect::<Vec<_>>()
+                })
         };
 
         // Clear gap filling flag
         {
             let mut state = self.state.write().await;
             state.filling_gap = false;
+            if result.is_ok() {
+                state.last_gap_fill_end = state.last_gap_fill_end.max(to_timestamp);
+            }
         }
 
         match &result {
@@ -367,7 +377,7 @@ impl ConnectionManager {
     /// Handles reconnection after disconnect
     pub async fn handle_reconnection(
         &self,
-    ) -> Result<ReconnectionOutcome, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<ReconnectionOutcome, TradingError> {
         // Increment attempt counter and capture state needed for logging/gap detection
         let (delay, last_timestamp, attempts) = {
             let mut state = self.state.write().await;
@@ -441,6 +451,16 @@ impl ConnectionManager {
         })
     }
 
+    /// Interval (seconds) between ping health checks.
+    pub fn ping_interval_secs(&self) -> u64 {
+        self.config.ping_interval_seconds
+    }
+
+    /// Maximum allowed delay (seconds) without a pong response.
+    pub fn pong_timeout_secs(&self) -> u64 {
+        self.config.pong_timeout_seconds
+    }
+
     /// Gets the current connection state
     pub async fn get_state(&self) -> ConnectionState {
         self.state.read().await.clone()
@@ -452,45 +472,17 @@ impl ConnectionManager {
         state.update_last_trade(timestamp);
     }
 
-    /// Monitors connection health and initiates reconnection if needed
+    /// Sends a ping to verify the connection is still writable.
     pub async fn monitor_health(
         &self,
-        ws_stream: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
+        write: &mut SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>,
     ) -> bool {
-        // Send ping to check connection
         let ping_data = vec![0u8; 8]; // Simple ping payload
-        if let Err(e) = ws_stream.send(Message::Ping(ping_data.into())).await {
+        if let Err(e) = write.send(Message::Ping(ping_data.into())).await {
             error!("[{}] Failed to send ping: {}", self.name, e);
             return false;
         }
-
-        // Wait for pong with timeout
-        let pong_future = async {
-            while let Some(msg) = ws_stream.next().await {
-                match msg {
-                    Ok(Message::Pong(_)) => return true,
-                    Ok(Message::Close(_)) => return false,
-                    Err(_) => return false,
-                    _ => continue,
-                }
-            }
-            false
-        };
-
-        match timeout(
-            Duration::from_secs(self.config.pong_timeout_seconds),
-            pong_future,
-        )
-        .await
-        {
-            Ok(true) => {
-                debug!("[{}] Connection healthy (received pong)", self.name);
-                true
-            }
-            _ => {
-                warn!("[{}] Connection unhealthy (no pong received)", self.name);
-                false
-            }
-        }
+        debug!("[{}] Sent ping for health check", self.name);
+        true
     }
 }

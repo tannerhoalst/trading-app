@@ -143,13 +143,11 @@ impl EnhancedCandlestickBuilder {
     }
 
     /// Update book balance from order book depth
-    #[allow(dead_code)]
     pub fn update_book_balance(&mut self, balance: BookBalance) {
         self.current_book_balance = balance;
     }
 
     /// Process a liquidation event
-    #[allow(dead_code)]
     pub fn process_liquidation(&mut self, amount: f64, is_buy_liquidation: bool) {
         let signed_amount = if is_buy_liquidation { amount } else { -amount };
 
@@ -334,6 +332,7 @@ impl EnhancedCandlestickBuilder {
                 if should_reset_vwap(now, self.last_vwap_reset) {
                     self.vwap_candles.clear();
                     self.last_vwap_reset = now;
+                    self.spot_pressure_calc.reset();
                     tracing::info!("VWAP reset at Monday 13:30 UTC (New York session opening)");
                 }
 

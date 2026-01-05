@@ -3,7 +3,6 @@
 use thiserror::Error;
 
 #[derive(Error, Debug)]
-#[allow(dead_code)]
 pub enum TradingError {
     #[error("WebSocket error: {0}")]
     WebSocketError(String),

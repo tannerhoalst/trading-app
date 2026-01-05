@@ -17,7 +17,10 @@
   "date_range": "2024-01-15 to 2024-01-15",
   "limit": 2,
   "offset": 0,
+  "cursor": 0,
+  "max_window": 100000,
   "total_available": 3,
   "total_complete": true,
-  "next_offset": 2
+  "next_offset": 2,
+  "next_cursor": 2
 }

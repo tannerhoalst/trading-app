@@ -48,6 +48,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, watch, Mutex};
+use tokio::task::JoinHandle;
 
 // Always use the enhanced implementation with automatic reconnection
 use websocket::binance::{start_binance_stream, BinanceContext, DailyReconciliationSettings};
@@ -108,7 +109,7 @@ fn init_metrics(config: &Config) -> Result<Option<PrometheusHandle>> {
     let handle = PrometheusBuilder::new()
         .install_recorder()
         .map_err(|e| {
-            error::TradingError::SystemError(format!("Failed to install Prometheus recorder: {}", e))
+            error::TradingError::MetricsError(format!("Failed to install Prometheus recorder: {}", e))
         })?;
 
     Ok(Some(handle))
@@ -133,6 +134,133 @@ async fn wait_for_shutdown(mut shutdown_rx: watch::Receiver<bool>) {
 struct MetricsState {
     handle: PrometheusHandle,
     metrics_token: Option<String>,
+}
+
+struct AppLifecycle {
+    shutdown_tx: watch::Sender<bool>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl AppLifecycle {
+    fn new() -> Self {
+        let (shutdown_tx, _) = watch::channel(false);
+        Self {
+            shutdown_tx,
+            tasks: Vec::new(),
+        }
+    }
+
+    fn subscribe(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    fn trigger(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    fn spawn(&mut self, handle: JoinHandle<()>) {
+        self.tasks.push(handle);
+    }
+
+    async fn join(self) {
+        for handle in self.tasks {
+            let _ = handle.await;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AppContext {
+    config: Config,
+    metrics: Arc<MetricsCollector>,
+    storage: Arc<Mutex<DataStorage>>,
+    book_ticker_storage: Arc<BookTickerStorage>,
+    health_manager: Arc<HealthManager>,
+    rate_limiter: Arc<RateLimiterManager>,
+    binance_api_breaker: Arc<CircuitBreaker>,
+    spot_fetcher: Arc<HistoricalDataFetcher>,
+    futures_fetcher: Arc<HistoricalDataFetcher>,
+    builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
+    buffer: Arc<Mutex<RollingWeeklyData>>,
+    latest_spot_price: Arc<Mutex<f64>>,
+    latest_mark_price: Arc<Mutex<f64>>,
+    live_tx: broadcast::Sender<String>,
+    relative_tx: broadcast::Sender<String>,
+}
+
+impl AppContext {
+    fn new(config: Config, metrics: Arc<MetricsCollector>) -> Result<Self> {
+        let storage_settings = StorageSettings {
+            buffer_size: config.storage.buffer_size,
+            flush_interval_secs: config.storage.flush_interval_secs,
+            fsync_on_flush: config.storage.fsync_on_flush,
+        };
+
+        let mut data_storage = DataStorage::new(&config.storage.data_dir, storage_settings.clone())?;
+        data_storage.set_metrics(metrics.clone());
+        let storage = Arc::new(Mutex::new(data_storage));
+
+        let book_ticker_storage = Arc::new(BookTickerStorage::new(
+            &config.storage.data_dir,
+            storage_settings,
+        )?);
+
+        let health_manager = Arc::new(HealthManager::new(metrics.clone()));
+        let rate_limiter = Arc::new(RateLimiterManager::new_binance());
+
+        let binance_api_breaker = Arc::new(CircuitBreaker::with_config(
+            "binance_api",
+            CircuitBreakerConfig {
+                failure_threshold: 5,
+                success_threshold: 3,
+                window_duration: Duration::from_secs(60),
+                timeout_duration: Duration::from_secs(30),
+                half_open_max_requests: 3,
+            },
+        ));
+        health_manager.register_circuit_breaker(binance_api_breaker.clone());
+
+        let spot_fetcher = Arc::new(HistoricalDataFetcher::new(
+            MarketKind::Spot,
+            binance_api_breaker.clone(),
+            metrics.clone(),
+            config.binance.spot_api_base_url.clone(),
+        ));
+        let futures_fetcher = Arc::new(HistoricalDataFetcher::new(
+            MarketKind::Futures,
+            binance_api_breaker.clone(),
+            metrics.clone(),
+            config.binance.api_base_url.clone(),
+        ));
+
+        let builder = Arc::new(Mutex::new(EnhancedCandlestickBuilder::new(
+            config.trading.candle_interval_secs,
+        )));
+        let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
+        let latest_spot_price = Arc::new(Mutex::new(0.0));
+        let latest_mark_price = Arc::new(Mutex::new(0.0));
+
+        let (live_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
+        let (relative_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
+
+        Ok(Self {
+            config,
+            metrics,
+            storage,
+            book_ticker_storage,
+            health_manager,
+            rate_limiter,
+            binance_api_breaker,
+            spot_fetcher,
+            futures_fetcher,
+            builder,
+            buffer,
+            latest_spot_price,
+            latest_mark_price,
+            live_tx,
+            relative_tx,
+        })
+    }
 }
 
 async fn metrics_handler(State(state): State<MetricsState>) -> String {
@@ -283,9 +411,7 @@ async fn main() -> Result<()> {
                 println!("Starting backfill for {} hours of {}...", hours, symbol);
 
                 // Load config and setup logging
-                let config = Config::from_env()
-                    .or_else(|_| Config::from_file("config.toml"))
-                    .unwrap_or_default();
+                let config = Config::load("config.toml")?;
                 init_logging(&config);
                 let _ = init_metrics(&config)?;
 
@@ -320,9 +446,7 @@ async fn main() -> Result<()> {
             }
             "check-health" => {
                 // Health check command
-                let config = Config::from_env()
-                    .or_else(|_| Config::from_file("config.toml"))
-                    .unwrap_or_default();
+                let config = Config::load("config.toml")?;
                 init_logging(&config);
 
                 println!("Running comprehensive health check...");
@@ -370,9 +494,7 @@ async fn main() -> Result<()> {
             }
             "show-metrics" => {
                 // Show metrics command
-                let config = Config::from_env()
-                    .or_else(|_| Config::from_file("config.toml"))
-                    .unwrap_or_default();
+                let config = Config::load("config.toml")?;
                 init_logging(&config);
 
                 println!("📈 System Metrics:");
@@ -432,16 +554,7 @@ async fn main() -> Result<()> {
     }
 
     // Load configuration
-    let config = Config::from_env()
-        .or_else(|_| Config::from_file("config.toml"))
-        .unwrap_or_else(|_| {
-            println!("No configuration found, using defaults");
-            println!(
-                "Tip: Run '{} config generate' to create a config file",
-                args.get(0).unwrap_or(&"backend".to_string())
-            );
-            Config::default()
-        });
+    let config = Config::load("config.toml")?;
 
     // Initialize logging
     init_logging(&config);
@@ -470,35 +583,13 @@ async fn main() -> Result<()> {
 
     // Initialize metrics
     let metrics_handle = init_metrics(&config)?;
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let metrics_collector = Arc::new(MetricsCollector::new());
-    let storage_settings = StorageSettings {
-        buffer_size: config.storage.buffer_size,
-        flush_interval_secs: config.storage.flush_interval_secs,
-        fsync_on_flush: config.storage.fsync_on_flush,
-    };
-    let data_storage = Arc::new(Mutex::new(DataStorage::new(
-        &config.storage.data_dir,
-        storage_settings.clone(),
-    )?));
-    {
-        let mut storage = data_storage.lock().await;
-        storage.set_metrics(metrics_collector.clone());
-    }
-    let book_ticker_storage = Arc::new(BookTickerStorage::new(
-        &config.storage.data_dir,
-        storage_settings,
-    )?);
-
-    // Initialize health manager
-    let health_manager = Arc::new(HealthManager::new(metrics_collector.clone()));
-
-    // Initialize rate limiter manager
-    let rate_limiter_manager = Arc::new(RateLimiterManager::new_binance());
+    let mut lifecycle = AppLifecycle::new();
+    let app = AppContext::new(config, metrics_collector.clone())?;
 
     // Check initial rate limiter state
     tracing::info!("Rate Limiter initialized with Binance API limits");
-    let rate_metrics = rate_limiter_manager.get_metrics();
+    let rate_metrics = app.rate_limiter.get_metrics();
     for (endpoint, current, remaining) in rate_metrics {
         tracing::debug!(
             "  Rate limit [{}]: {} used, {} remaining",
@@ -508,90 +599,52 @@ async fn main() -> Result<()> {
         );
     }
 
-    // Create circuit breakers for external services
-    let binance_api_breaker = Arc::new(CircuitBreaker::with_config(
-        "binance_api",
-        CircuitBreakerConfig {
-            failure_threshold: 5,
-            success_threshold: 3,
-            window_duration: Duration::from_secs(60),
-            timeout_duration: Duration::from_secs(30),
-            half_open_max_requests: 3,
-        },
-    ));
-
-    health_manager.register_circuit_breaker(binance_api_breaker.clone());
-
-    let spot_fetcher = Arc::new(HistoricalDataFetcher::new(
-        MarketKind::Spot,
-        binance_api_breaker.clone(),
-        metrics_collector.clone(),
-        config.binance.spot_api_base_url.clone(),
-    ));
-    let futures_fetcher = Arc::new(HistoricalDataFetcher::new(
-        MarketKind::Futures,
-        binance_api_breaker.clone(),
-        metrics_collector.clone(),
-        config.binance.api_base_url.clone(),
-    ));
-    let daily_settings = DailyReconciliationSettings::from_config(&config.data_management);
-
-    let builder = Arc::new(Mutex::new(EnhancedCandlestickBuilder::new(
-        config.trading.candle_interval_secs,
-    )));
-    let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
-    let latest_spot_price = Arc::new(Mutex::new(0.0));
-    let latest_mark_price = Arc::new(Mutex::new(0.0));
-
-    // Initialize shared broadcast channels with configured buffer size
-    let (tx, _) = broadcast::channel(config.performance.channel_buffer_size);
-    let (relative_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
+    let daily_settings = DailyReconciliationSettings::from_config(&app.config.data_management);
 
     let binance_ctx = Arc::new(BinanceContext::new(
-        builder,
-        buffer.clone(),
-        latest_spot_price,
-        latest_mark_price,
-        data_storage.clone(),
-        book_ticker_storage.clone(),
-        tx.clone(),
-        relative_tx.clone(),
-        metrics_collector.clone(),
-        binance_api_breaker.clone(),
-        rate_limiter_manager.clone(),
-        spot_fetcher,
-        futures_fetcher,
+        app.builder.clone(),
+        app.buffer.clone(),
+        app.latest_spot_price.clone(),
+        app.latest_mark_price.clone(),
+        app.storage.clone(),
+        app.book_ticker_storage.clone(),
+        app.live_tx.clone(),
+        app.relative_tx.clone(),
+        app.metrics.clone(),
+        app.binance_api_breaker.clone(),
+        app.rate_limiter.clone(),
+        app.spot_fetcher.clone(),
+        app.futures_fetcher.clone(),
         daily_settings,
-        config.performance.channel_buffer_size,
-        shutdown_rx.clone(),
+        app.config.performance.channel_buffer_size,
+        lifecycle.subscribe(),
     ));
 
     // Create application state
     let app_state = AppState {
-        buffer: buffer.clone(),
-        tx: tx.clone(),
-        relative_tx: relative_tx.clone(),
-        shutdown_rx: shutdown_rx.clone(),
-        max_lag_events: config.server.ws_lag_disconnect_threshold,
+        buffer: app.buffer.clone(),
+        tx: app.live_tx.clone(),
+        relative_tx: app.relative_tx.clone(),
+        shutdown_rx: lifecycle.subscribe(),
+        max_lag_events: app.config.server.ws_lag_disconnect_threshold,
     };
-
-    let mut background_tasks = Vec::new();
     let storage_dir = {
-        let storage = data_storage.lock().await;
+        let storage = app.storage.lock().await;
         storage.data_dir()
     };
     let initial_storage_bytes = DataStorage::dir_size_bytes(&storage_dir);
-    metrics_collector.set_storage_size_bytes(initial_storage_bytes);
+    app.metrics.set_storage_size_bytes(initial_storage_bytes);
 
     // Start health check background task
     {
-        let health_manager = health_manager.clone();
-        let check_interval = config.monitoring.health_check_interval_secs;
-        let storage = data_storage.clone();
-        let metrics_collector = metrics_collector.clone();
-        let buffer = buffer.clone();
-        let flush_interval_secs = config.storage.flush_interval_secs;
-        let mut shutdown_rx = shutdown_rx.clone();
+        let health_manager = app.health_manager.clone();
+        let check_interval = app.config.monitoring.health_check_interval_secs;
+        let storage = app.storage.clone();
+        let book_ticker_storage = app.book_ticker_storage.clone();
+        let metrics_collector = app.metrics.clone();
+        let buffer = app.buffer.clone();
+        let flush_interval_secs = app.config.storage.flush_interval_secs;
+        let mut shutdown_rx = lifecycle.subscribe();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(check_interval));
             loop {
@@ -686,6 +739,43 @@ async fn main() -> Result<()> {
                     );
                 }
 
+                let (book_ticker_error, book_queue_depth, book_dropped, book_write_errors) = {
+                    let stats = book_ticker_storage.stats();
+                    (
+                        book_ticker_storage.last_error(),
+                        stats
+                            .current_queue_depth
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        stats
+                            .total_dropped
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        stats
+                            .total_write_errors
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                    )
+                };
+                let book_ticker_metrics = serde_json::json!({
+                    "queue_depth": book_queue_depth,
+                    "total_dropped": book_dropped,
+                    "total_write_errors": book_write_errors,
+                });
+
+                if let Some(error) = book_ticker_error {
+                    health_manager.update_component_with_metrics(
+                        "book_ticker_writer",
+                        HealthStatus::Unhealthy,
+                        Some(error),
+                        Some(book_ticker_metrics),
+                    );
+                } else {
+                    health_manager.update_component_with_metrics(
+                        "book_ticker_writer",
+                        HealthStatus::Healthy,
+                        None,
+                        Some(book_ticker_metrics),
+                    );
+                }
+
                 // Log comprehensive health information
                 tracing::debug!(
                     "Health check: {:?}, Uptime: {}s, Memory: {:.1}MB, Components: {}",
@@ -696,15 +786,15 @@ async fn main() -> Result<()> {
                 );
             }
         });
-        background_tasks.push(handle);
+        lifecycle.spawn(handle);
     }
 
     // Start metrics update background task
     {
-        let metrics = metrics_collector.clone();
+        let metrics = app.metrics.clone();
         let metrics_handle = metrics_handle.clone();
         let storage_dir = storage_dir.clone();
-        let mut shutdown_rx = shutdown_rx.clone();
+        let mut shutdown_rx = lifecycle.subscribe();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(10));
             loop {
@@ -729,16 +819,16 @@ async fn main() -> Result<()> {
                 }
             }
         });
-        background_tasks.push(handle);
+        lifecycle.spawn(handle);
     }
 
     // Start metrics server if enabled
     if let Some(handle) = metrics_handle.clone() {
-        let host = config.server.host.clone();
-        let port = config.monitoring.metrics_port;
-        let token = config.security.metrics_token.clone();
-        let shutdown_rx = shutdown_rx.clone();
-        let tls = config.security.tls_paths();
+        let host = app.config.server.host.clone();
+        let port = app.config.monitoring.metrics_port;
+        let token = app.config.security.metrics_token.clone();
+        let shutdown_rx = lifecycle.subscribe();
+        let tls = app.config.security.tls_paths();
         let handle = tokio::spawn(run_metrics_server(
             handle,
             host,
@@ -747,18 +837,18 @@ async fn main() -> Result<()> {
             shutdown_rx,
             tls,
         ));
-        background_tasks.push(handle);
+        lifecycle.spawn(handle);
     }
 
     // Start HTTP API server with health and admin endpoints
     {
-        let health_manager = health_manager.clone();
-        let server_config = config.server.clone();
-        let admin_token = config.security.admin_token.clone();
-        let tls = config.security.tls_paths();
-        let metrics_collector = metrics_collector.clone();
-        let storage = data_storage.clone();
-        let shutdown_rx = shutdown_rx.clone();
+        let health_manager = app.health_manager.clone();
+        let server_config = app.config.server.clone();
+        let admin_token = app.config.security.admin_token.clone();
+        let tls = app.config.security.tls_paths();
+        let metrics_collector = app.metrics.clone();
+        let storage = app.storage.clone();
+        let shutdown_rx = lifecycle.subscribe();
 
         let handle = tokio::spawn(async move {
             use axum::Router;
@@ -782,20 +872,20 @@ async fn main() -> Result<()> {
             )
             .await;
         });
-        background_tasks.push(handle);
+        lifecycle.spawn(handle);
     }
 
     // Start WebSocket server for frontend
-    let ws_host = config.server.host.clone();
-    let ws_port = config.server.ws_port;
-    let ws_tls = config.security.tls_paths();
+    let ws_host = app.config.server.host.clone();
+    let ws_port = app.config.server.ws_port;
+    let ws_tls = app.config.security.tls_paths();
     let handle = tokio::spawn(run_ws_server(app_state.clone(), ws_host, ws_port, ws_tls));
-    background_tasks.push(handle);
+    lifecycle.spawn(handle);
 
     // Monitor memory usage and trigger cleanup if needed
     {
-        let memory_limit_mb = config.performance.memory_limit_mb;
-        let mut shutdown_rx = shutdown_rx.clone();
+        let memory_limit_mb = app.config.performance.memory_limit_mb;
+        let mut shutdown_rx = lifecycle.subscribe();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             loop {
@@ -831,13 +921,13 @@ async fn main() -> Result<()> {
                 }
             }
         });
-        background_tasks.push(handle);
+        lifecycle.spawn(handle);
     }
 
     // Start Binance data streams
-    let binance_config = config.binance.clone();
+    let binance_config = app.config.binance.clone();
     let binance_ctx = binance_ctx.clone();
-    let mut shutdown_rx = shutdown_rx.clone();
+    let mut shutdown_rx = lifecycle.subscribe();
     let handle = tokio::spawn(async move {
         // Initial delay to ensure all systems are ready
         let initial_delay = tokio::time::sleep(Duration::from_secs(2));
@@ -883,16 +973,23 @@ async fn main() -> Result<()> {
             }
         }
     });
-    background_tasks.push(handle);
+    lifecycle.spawn(handle);
 
     // Keep the main task running
     tokio::signal::ctrl_c().await?;
     tracing::info!("Shutting down gracefully...");
-    let _ = shutdown_tx.send(true);
-
-    for handle in background_tasks {
-        let _ = handle.await;
+    lifecycle.trigger();
+    {
+        let storage = app.storage.lock().await;
+        if let Err(err) = storage.flush() {
+            tracing::warn!("Failed to flush trade storage: {}", err);
+        }
     }
+    if let Err(err) = app.book_ticker_storage.flush() {
+        tracing::warn!("Failed to flush book ticker storage: {}", err);
+    }
+
+    lifecycle.join().await;
 
     Ok(())
 }

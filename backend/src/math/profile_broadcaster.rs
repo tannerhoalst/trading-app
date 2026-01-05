@@ -125,10 +125,11 @@ impl ProfileBroadcaster {
                 let _ = self.tx.send(json);
             }
         }
+
+        self.broadcast_on_significant_change().await;
     }
 
     /// Called when significant changes occur (e.g., new POC, VA break)
-    #[allow(dead_code)]
     pub async fn broadcast_on_significant_change(&self) {
         // This can be called from the trade processing logic when:
         // 1. POC changes significantly

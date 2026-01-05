@@ -133,7 +133,6 @@ impl SpotPressureCalculator {
     }
 
     /// Reset cumulative pressure (e.g., at session start)
-    #[allow(dead_code)]
     pub fn reset(&self) {
         *self.cumulative_pressure.write() = 0.0;
         self.price_history.write().clear();

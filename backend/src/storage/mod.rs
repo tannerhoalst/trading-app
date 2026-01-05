@@ -311,7 +311,6 @@ impl DataStorage {
     }
 
     /// Force flush to disk
-    #[allow(dead_code)]
     pub fn flush(&self) -> Result<()> {
         if let Some(ref tx) = self.writer_tx {
             tx.send(WriterMessage::Flush).map_err(|_| {
@@ -394,10 +393,7 @@ impl DataStorage {
                 }
                 Err(err) => {
                     remaining.push(trade);
-                    failure = Some(TradingError::SystemError(format!(
-                        "Failed to serialize trade record: {}",
-                        err
-                    )));
+                    failure = Some(TradingError::SerializationError(err));
                 }
             }
         }
@@ -435,7 +431,7 @@ impl DataStorage {
     /// Load today's data using memory mapping for efficiency
     pub fn load_today_data(&self) -> Result<Vec<StoredTrade>> {
         let date = Utc::now().format("%Y-%m-%d").to_string();
-        self.load_date_data(&date)
+        self.load_date_range(&date, &date)
     }
 
     /// Load data for specific date using memory mapping
@@ -574,7 +570,6 @@ impl DataStorage {
     }
 
     /// Load data for date range
-    #[allow(dead_code)]
     pub fn load_date_range(&self, start_date: &str, end_date: &str) -> Result<Vec<StoredTrade>> {
         let start = chrono::NaiveDate::parse_from_str(start_date, "%Y-%m-%d")
             .map_err(|_| TradingError::InvalidTradeData("Invalid start_date format".to_string()))?;
@@ -597,7 +592,6 @@ impl DataStorage {
     /// Get storage statistics
     #[inline]
     #[must_use]
-    #[allow(dead_code)]
     pub fn stats(&self) -> &StorageStats {
         &self.stats
     }
@@ -666,7 +660,7 @@ impl Drop for DataStorage {
 mod tests {
     use super::*;
     use tempfile::tempdir;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn test_storage_basic() {
@@ -819,36 +813,4 @@ mod tests {
         assert!(DataStorage::new(dir.path(), bad_settings).is_err());
     }
 
-    #[test]
-    #[ignore]
-    fn perf_paginated_range() {
-        let dir = tempdir().unwrap();
-        let storage = DataStorage::new(
-            dir.path(),
-            StorageSettings {
-                buffer_size: 1024,
-                flush_interval_secs: 1,
-                fsync_on_flush: false,
-            },
-        )
-        .unwrap();
-
-        for i in 0..50_000 {
-            let trade = StoredTrade::new(10000 + i, 100000000, i % 2 == 0, 1700000000000 + i);
-            storage.add_trade(trade).unwrap();
-        }
-
-        storage.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-        let start = Instant::now();
-        let result = storage
-            .load_date_range_paginated(&today, &today, 0, 10_000, false)
-            .unwrap();
-        let elapsed = start.elapsed();
-
-        assert_eq!(result.trades.len(), 10_000);
-        println!("Paginated load of 10k trades took {:?}", elapsed);
-    }
 }

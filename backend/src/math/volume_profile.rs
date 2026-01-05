@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 /// Aggregation period for volume profile
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[allow(dead_code)]
 pub enum AggregationPeriod {
     Session,     // Trading session (e.g., 24 hours)
     Day,         // Calendar day

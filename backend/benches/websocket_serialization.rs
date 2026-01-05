@@ -1,8 +1,7 @@
+use backend::websocket::outbound::WebSocketMessage;
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 
-use backend::websocket::outbound::WebSocketMessage;
-
-fn bench_ws_serialization(c: &mut Criterion) {
+fn bench_websocket_serialization(c: &mut Criterion) {
     let msg = WebSocketMessage::CandleUpdate {
         time: 1700000000000,
         open: 100.0,
@@ -13,10 +12,13 @@ fn bench_ws_serialization(c: &mut Criterion) {
         tape_speed: 42,
     };
 
-    c.bench_function("ws_serialize_candle", |b| {
-        b.iter(|| serde_json::to_string(black_box(&msg)).unwrap())
+    c.bench_function("websocket_serialization_candle", |b| {
+        b.iter(|| {
+            let serialized = serde_json::to_string(&msg).unwrap();
+            black_box(serialized);
+        })
     });
 }
 
-criterion_group!(benches, bench_ws_serialization);
+criterion_group!(benches, bench_websocket_serialization);
 criterion_main!(benches);
