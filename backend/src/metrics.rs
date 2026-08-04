@@ -345,11 +345,7 @@ mod metrics_audit_tests {
         })
     }
 
-    fn find_metric_value(
-        rendered: &str,
-        name: &str,
-        labels: &[(&str, &str)],
-    ) -> Option<f64> {
+    fn find_metric_value(rendered: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
         for line in rendered.lines() {
             if line.starts_with('#') || !line.starts_with(name) {
                 continue;
@@ -385,13 +381,21 @@ mod metrics_audit_tests {
         let before_api = find_metric_value(
             &before,
             "api_requests_total",
-            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+            &[
+                ("endpoint", "metrics_audit"),
+                ("method", "TEST"),
+                ("status", "500"),
+            ],
         )
         .unwrap_or(0.0);
         let before_api_err = find_metric_value(
             &before,
             "api_errors_total",
-            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+            &[
+                ("endpoint", "metrics_audit"),
+                ("method", "TEST"),
+                ("status", "500"),
+            ],
         )
         .unwrap_or(0.0);
 
@@ -408,13 +412,21 @@ mod metrics_audit_tests {
         let after_api = find_metric_value(
             &after,
             "api_requests_total",
-            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+            &[
+                ("endpoint", "metrics_audit"),
+                ("method", "TEST"),
+                ("status", "500"),
+            ],
         )
         .unwrap_or(0.0);
         let after_api_err = find_metric_value(
             &after,
             "api_errors_total",
-            &[("endpoint", "metrics_audit"), ("method", "TEST"), ("status", "500")],
+            &[
+                ("endpoint", "metrics_audit"),
+                ("method", "TEST"),
+                ("status", "500"),
+            ],
         )
         .unwrap_or(0.0);
 
@@ -467,12 +479,8 @@ mod metrics_audit_tests {
                 >= 1.0
         );
         assert!(
-            find_metric_value(
-                &after,
-                "trades_processed_total",
-                &[("type", "audit_trade")]
-            )
-            .unwrap_or(0.0)
+            find_metric_value(&after, "trades_processed_total", &[("type", "audit_trade")])
+                .unwrap_or(0.0)
                 >= 1.0
         );
     }

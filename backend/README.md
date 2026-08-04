@@ -71,7 +71,8 @@ Formal schema and invariants live in `backend/docs/contracts.md`.
 - JSONL files are append-only; pagination returns a stable, append-order view.
 
 #### TotalData (WebSocket payloads)
-- `candle_open_time` is UNIX epoch milliseconds aligned to the candle interval.
+- `candle_open_time` is UNIX epoch seconds aligned to the candle interval in historical payloads.
+  Live timestamp units are documented in `docs/contracts.md` and normalized by the frontend.
 - Relative metrics are normalized (`relative_*` in [0, 100], except imbalance in [-1, 1]).
 - Open interest updates use the explicit buffer API and trigger relative recomputation.
 
@@ -211,7 +212,7 @@ Each trade record:
 ## Configuration
 
 ### Configuration File (config.toml)
-Create an optional `config.toml` file in the backend directory:
+Copy `config.example.toml` to `config.toml` in the backend directory and adjust it:
 ```toml
 [server]
 host = "127.0.0.1"

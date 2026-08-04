@@ -1,8 +1,8 @@
 use crate::error::{Result, TradingError};
 use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::path::Path;
+use std::path::PathBuf;
 
 /// Main configuration for the trading backend
 #[derive(Debug, Clone, Serialize, Deserialize)]

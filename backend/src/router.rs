@@ -79,10 +79,7 @@ impl ApiState {
     }
 }
 
-async fn storage_read<R, F>(
-    storage: Arc<Mutex<DataStorage>>,
-    f: F,
-) -> Result<R, TradingError>
+async fn storage_read<R, F>(storage: Arc<Mutex<DataStorage>>, f: F) -> Result<R, TradingError>
 where
     F: FnOnce(&DataStorage) -> Result<R, TradingError> + Send + 'static,
     R: Send + 'static,
@@ -116,13 +113,30 @@ pub fn create_api_router_with_metrics(
         })
 }
 
-async fn get_status(State(state): State<ApiState>) -> Json<StatusResponse> {
+async fn get_status(
+    State(state): State<ApiState>,
+) -> Result<Json<StatusResponse>, (StatusCode, Json<ApiError>)> {
     let start = Instant::now();
-    let trades = storage_read(state.storage.clone(), |storage| storage.load_today_data())
-        .await
-        .unwrap_or_default();
+    let trades =
+        match storage_read(state.storage.clone(), |storage| storage.load_today_data()).await {
+            Ok(trades) => trades,
+            Err(err) => {
+                let response = storage_error_response(err);
+                state.record_metric(
+                    "/api/status",
+                    "GET",
+                    start.elapsed().as_millis() as f64,
+                    response.0.as_u16(),
+                );
+                return Err(response);
+            }
+        };
 
     let latest_trade_time = trades.last().map(|t| t.datetime());
+    let uptime_seconds = state
+        .metrics
+        .as_ref()
+        .map_or(0, |metrics| metrics.uptime_seconds());
 
     state.record_metric(
         "/api/status",
@@ -131,12 +145,12 @@ async fn get_status(State(state): State<ApiState>) -> Json<StatusResponse> {
         200,
     );
 
-    Json(StatusResponse {
+    Ok(Json(StatusResponse {
         status: "running".to_string(),
-        uptime_seconds: 0,
+        uptime_seconds,
         total_trades_today: trades.len(),
         latest_trade_time,
-    })
+    }))
 }
 
 async fn get_today_trades(
@@ -664,7 +678,7 @@ fn parse_include_total(include_total: Option<bool>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, body::to_bytes, http::Request, Router};
+    use axum::{body::to_bytes, body::Body, http::Request, Router};
     use chrono::Utc;
     use std::io::Write;
     use std::sync::Arc;
@@ -711,7 +725,12 @@ mod tests {
 
         let app = build_app(dir.path()).await;
         let response = app
-            .oneshot(Request::builder().uri("/api/status").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
 
@@ -813,10 +832,9 @@ fn validate_date_range(start: &str, end: &str) -> Result<(), (StatusCode, Json<A
 
 fn storage_error_response(err: TradingError) -> (StatusCode, Json<ApiError>) {
     match err {
-        TradingError::InvalidTradeData(message) => (
-            StatusCode::BAD_REQUEST,
-            Json(ApiError { error: message }),
-        ),
+        TradingError::InvalidTradeData(message) => {
+            (StatusCode::BAD_REQUEST, Json(ApiError { error: message }))
+        }
         other => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiError {

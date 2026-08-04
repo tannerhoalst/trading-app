@@ -5,6 +5,7 @@
 	import ChartHeader from './ChartHeader.svelte';
 	import { getWebSocketUrl } from '$lib/config.js';
 	import { aggregateCandles, getDefaultVisibleBars } from '$lib/utils/timeframeAggregator.js';
+	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
 
 	let chartCanvas;
 	let overlayCanvas;
@@ -88,23 +89,27 @@
 	// Function to fill gaps in historical data
 	function fillHistoricalGaps(data) {
 		if (!data || data.length < 2) return data;
+		const normalized = data.map((item) => ({
+			...item,
+			candle_open_time: toEpochMilliseconds(item.candle_open_time)
+		}));
 
 		debugLog('[fillHistoricalGaps] Input data length:', data.length);
 		debugLog(
 			'[fillHistoricalGaps] First candle time:',
-			data[0].candle_open_time,
+			normalized[0].candle_open_time,
 			'date:',
-			new Date(data[0].candle_open_time * 1000).toISOString()
+			new Date(normalized[0].candle_open_time).toISOString()
 		);
 		debugLog(
 			'[fillHistoricalGaps] Last candle time:',
-			data[data.length - 1].candle_open_time,
+			normalized[normalized.length - 1].candle_open_time,
 			'date:',
-			new Date(data[data.length - 1].candle_open_time * 1000).toISOString()
+			new Date(normalized[normalized.length - 1].candle_open_time).toISOString()
 		);
 
 		const filled = [];
-		const sorted = [...data].sort((a, b) => a.candle_open_time - b.candle_open_time);
+		const sorted = normalized.sort((a, b) => a.candle_open_time - b.candle_open_time);
 
 		let lastCandle = sorted[0];
 		filled.push(lastCandle);
@@ -118,27 +123,27 @@
 
 			// If gap is more than 90 seconds (1.5 minutes), fill with placeholder candles
 			// We use 90 seconds to account for small delays but still fill actual gaps
-			if (timeDiff > 90) {
-				const gapsToFill = Math.floor(timeDiff / 60) - 1;
+			if (timeDiff > 90_000) {
+				const gapsToFill = Math.floor(timeDiff / 60_000) - 1;
 				totalGapsFilled += gapsToFill;
 
 				if (i < 10) {
 					// Log first few gaps for debugging
 					gapDetails.push({
-						from: new Date(lastCandle.candle_open_time * 1000).toISOString(),
-						to: new Date(currentCandle.candle_open_time * 1000).toISOString(),
-						gapMinutes: timeDiff / 60,
+						from: new Date(lastCandle.candle_open_time).toISOString(),
+						to: new Date(currentCandle.candle_open_time).toISOString(),
+						gapMinutes: timeDiff / 60_000,
 						filledCount: gapsToFill
 					});
 				}
 
 				for (let j = 1; j <= gapsToFill; j++) {
-					const gapTime = lastCandle.candle_open_time + j * 60;
+					const gapTime = lastCandle.candle_open_time + j * 60_000;
 					// Create placeholder with previous close as OHLC
 					const placeholder = {
 						...lastCandle,
 						candle_open_time: gapTime,
-						current_time: gapTime * 1000,
+						current_time: gapTime,
 						candle: {
 							open: lastCandle.candle.close,
 							high: lastCandle.candle.close,
@@ -399,7 +404,7 @@
 						// Convert historical data to bars
 						debugLog('[Chart] Converting', filledData.length, 'data items to bars');
 						const bars = filledData.map((historicalData, idx) => {
-							const openMs = historicalData.candle_open_time * 1000;
+							const openMs = toEpochMilliseconds(historicalData.candle_open_time);
 
 							if (idx < 5) {
 								// Log first few conversions
@@ -486,7 +491,7 @@
 							if (chartInstance) {
 								// Convert chunk to bars
 								const chunkBars = chunk.map((historicalData) => {
-									const openMs = historicalData.candle_open_time * 1000;
+									const openMs = toEpochMilliseconds(historicalData.candle_open_time);
 
 									// Store raw values for relative calculations
 									rawIndicatorData.tapeSpeed.set(openMs, historicalData.tape.number_of_trades);
@@ -586,7 +591,7 @@
 					relativeRanges = payload.ranges;
 				} else if (payload.type === 'candle') {
 					// Handle real-time candle updates
-					const openMs = payload.time * 1000;
+					const openMs = toEpochMilliseconds(payload.time);
 
 					// Store raw tape speed value for relative calculations
 					const rawTapeSpeed = payload.tape_speed;
@@ -661,8 +666,8 @@
 				} else if (payload.type === 'oi') {
 					// Handle open interest updates
 
-					// Backend sends time in milliseconds
-					const openMs = payload.time;
+					// Normalize the mixed legacy timestamp units at the protocol boundary.
+					const openMs = toEpochMilliseconds(payload.time);
 					const rawOI = payload.value;
 
 					// Store raw value for relative calculations
@@ -703,8 +708,8 @@
 					}
 				} else if (payload.type === 'premium') {
 					// Handle premium updates
-					// Backend sends time in seconds, convert to milliseconds
-					const openMs = payload.time * 1000;
+					// Normalize the mixed legacy timestamp units at the protocol boundary.
+					const openMs = toEpochMilliseconds(payload.time);
 					const rawPremium = payload.value;
 
 					// Store raw value for relative calculations
@@ -745,8 +750,8 @@
 					}
 				} else if (payload.type === 'imbalance') {
 					// Handle perp imbalance updates
-					// Backend sends time in seconds, convert to milliseconds
-					const openMs = payload.time * 1000;
+					// Normalize the mixed legacy timestamp units at the protocol boundary.
+					const openMs = toEpochMilliseconds(payload.time);
 					const rawImbalance = payload.value;
 
 					// Store raw value for relative calculations
@@ -805,8 +810,8 @@
 				} else if (payload.type === 'tape_speed') {
 					// Handle tape speed updates (sent with every perp trade)
 
-					// Backend sends time in seconds, convert to milliseconds
-					const openMs = payload.time * 1000;
+					// Normalize the mixed legacy timestamp units at the protocol boundary.
+					const openMs = toEpochMilliseconds(payload.time);
 					const rawTapeSpeed = payload.value;
 
 					// Store raw value for relative calculations
@@ -828,8 +833,8 @@
 					}
 				} else if (payload.type === 'bands') {
 					// Handle deviation bands updates
-					// Backend sends time in seconds, convert to milliseconds
-					const openMs = payload.time * 1000;
+					// Normalize the mixed legacy timestamp units at the protocol boundary.
+					const openMs = toEpochMilliseconds(payload.time);
 
 					if (chartInstance) {
 						// Validate time against current candle

@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use crossbeam_channel::{bounded, Sender};
-use metrics::{counter, gauge};
 use memmap2::{Mmap, MmapOptions};
+use metrics::{counter, gauge};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
@@ -152,9 +152,8 @@ impl DataStorage {
             let mut last_flush = Instant::now();
             let mut file_cache = None;
             let mut pending = Vec::with_capacity(writer_settings.buffer_size);
-            let ticker = crossbeam_channel::tick(Duration::from_secs(
-                writer_settings.flush_interval_secs,
-            ));
+            let ticker =
+                crossbeam_channel::tick(Duration::from_secs(writer_settings.flush_interval_secs));
 
             loop {
                 crossbeam_channel::select! {
@@ -300,7 +299,10 @@ impl DataStorage {
                 Ok(())
             }
             Err(crossbeam_channel::TrySendError::Full(_)) => {
-                let _ = self.stats.total_dropped_trades.fetch_add(1, Ordering::Relaxed);
+                let _ = self
+                    .stats
+                    .total_dropped_trades
+                    .fetch_add(1, Ordering::Relaxed);
                 counter!("storage_queue_drops_total").increment(1);
                 Err(TradingError::BufferOverflow)
             }
@@ -380,17 +382,15 @@ impl DataStorage {
             }
 
             match serde_json::to_string(&trade) {
-                Ok(json) => {
-                    match writeln!(file, "{}", json) {
-                        Ok(()) => {
-                            bytes_written += json.len() + 1;
-                        }
-                        Err(err) => {
-                            remaining.push(trade);
-                            failure = Some(TradingError::StorageError(err));
-                        }
+                Ok(json) => match writeln!(file, "{}", json) {
+                    Ok(()) => {
+                        bytes_written += json.len() + 1;
                     }
-                }
+                    Err(err) => {
+                        remaining.push(trade);
+                        failure = Some(TradingError::StorageError(err));
+                    }
+                },
                 Err(err) => {
                     remaining.push(trade);
                     failure = Some(TradingError::SerializationError(err));
@@ -659,8 +659,8 @@ impl Drop for DataStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use std::time::Duration;
+    use tempfile::tempdir;
 
     #[test]
     fn test_storage_basic() {
@@ -812,5 +812,4 @@ mod tests {
         };
         assert!(DataStorage::new(dir.path(), bad_settings).is_err());
     }
-
 }

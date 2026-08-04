@@ -19,57 +19,40 @@
     clippy::missing_panics_doc
 )]
 
-//! High-performance cryptocurrency trading backend optimized for ultra-low latency.
+//! Real-time Bitcoin market-data collector and analytics service.
 //!
-//! This backend provides real-time market data collection, processing, and distribution
-//! with Jane Street-tier performance and reliability standards.
-
-mod math;
-mod admin;
-mod auth;
-mod router;
-mod storage;
-mod websocket;
-
-// Professional features - always enabled
-mod circuit_breaker;
-mod config;
-mod error;
-mod health;
-mod historical;
-mod metrics;
-mod rate_limiter;
+//! The reusable implementation lives in the `backend` library crate. Keeping the binary as
+//! a composition root avoids compiling and testing every module twice.
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::Router;
-use axum_server::Handle;
 use axum_server::tls_rustls::RustlsConfig;
+use axum_server::Handle;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, watch, Mutex};
 use tokio::task::JoinHandle;
 
-// Always use the enhanced implementation with automatic reconnection
-use websocket::binance::{start_binance_stream, BinanceContext, DailyReconciliationSettings};
-
-use websocket::outbound::{run_ws_server, AppState};
-
-use {
+use backend::{
+    admin, auth,
     circuit_breaker::{CircuitBreaker, CircuitBreakerConfig},
-    config::{Config, TlsPaths},
-    error::Result,
-    health::{HealthManager, HealthStatus},
+    config::{self, Config, TlsPaths},
+    error::{self, Result},
+    health::{self, HealthManager, HealthStatus},
     historical::{HistoricalDataFetcher, MarketKind},
+    math::{rolling_week::RollingWeeklyData, trades::EnhancedCandlestickBuilder},
     metrics::MetricsCollector,
-    metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle},
     rate_limiter::RateLimiterManager,
+    router,
     storage::{BookTickerStorage, DataStorage, StorageSettings},
-    tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer},
+    websocket::{
+        binance::{start_binance_stream, BinanceContext, DailyReconciliationSettings},
+        outbound::{run_ws_server, AppState},
+    },
 };
-
-use crate::math::rolling_week::RollingWeeklyData;
-use crate::math::trades::EnhancedCandlestickBuilder;
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
 /// Initialize logging
 fn init_logging(config: &Config) {
@@ -100,17 +83,27 @@ fn init_logging(config: &Config) {
         .init();
 }
 
+fn config_path() -> String {
+    if let Ok(path) = std::env::var("CONFIG_PATH") {
+        return path;
+    }
+
+    if std::path::Path::new("config.toml").is_file() {
+        return "config.toml".to_string();
+    }
+
+    format!("{}/config.toml", env!("CARGO_MANIFEST_DIR"))
+}
+
 /// Initialize Prometheus metrics recorder.
 fn init_metrics(config: &Config) -> Result<Option<PrometheusHandle>> {
     if !config.monitoring.metrics_enabled {
         return Ok(None);
     }
 
-    let handle = PrometheusBuilder::new()
-        .install_recorder()
-        .map_err(|e| {
-            error::TradingError::MetricsError(format!("Failed to install Prometheus recorder: {}", e))
-        })?;
+    let handle = PrometheusBuilder::new().install_recorder().map_err(|e| {
+        error::TradingError::MetricsError(format!("Failed to install Prometheus recorder: {}", e))
+    })?;
 
     Ok(Some(handle))
 }
@@ -196,7 +189,8 @@ impl AppContext {
             fsync_on_flush: config.storage.fsync_on_flush,
         };
 
-        let mut data_storage = DataStorage::new(&config.storage.data_dir, storage_settings.clone())?;
+        let mut data_storage =
+            DataStorage::new(&config.storage.data_dir, storage_settings.clone())?;
         data_storage.set_metrics(metrics.clone());
         let storage = Arc::new(Mutex::new(data_storage));
 
@@ -376,11 +370,11 @@ async fn main() -> Result<()> {
                             return Ok(());
                         }
                         "validate" => {
-                            let path = args.get(3).map(|s| s.as_str()).unwrap_or("config.toml");
+                            let default_path = config_path();
+                            let path = args.get(3).map(String::as_str).unwrap_or(&default_path);
                             match Config::from_file(path) {
-                                Ok(config) => {
-                                    println!("✅ Configuration is valid");
-                                    println!("{:#?}", config);
+                                Ok(_) => {
+                                    println!("✅ Configuration is valid: {}", path);
                                 }
                                 Err(e) => {
                                     eprintln!("❌ Configuration validation failed: {}", e);
@@ -411,7 +405,7 @@ async fn main() -> Result<()> {
                 println!("Starting backfill for {} hours of {}...", hours, symbol);
 
                 // Load config and setup logging
-                let config = Config::load("config.toml")?;
+                let config = Config::load(&config_path())?;
                 init_logging(&config);
                 let _ = init_metrics(&config)?;
 
@@ -446,7 +440,7 @@ async fn main() -> Result<()> {
             }
             "check-health" => {
                 // Health check command
-                let config = Config::load("config.toml")?;
+                let config = Config::load(&config_path())?;
                 init_logging(&config);
 
                 println!("Running comprehensive health check...");
@@ -494,7 +488,7 @@ async fn main() -> Result<()> {
             }
             "show-metrics" => {
                 // Show metrics command
-                let config = Config::load("config.toml")?;
+                let config = Config::load(&config_path())?;
                 init_logging(&config);
 
                 println!("📈 System Metrics:");
@@ -541,6 +535,7 @@ async fn main() -> Result<()> {
                 println!("  TRADING_WS_PORT         WebSocket port (default: 3001)");
                 println!("  TRADING_DATA_DIR        Data directory (default: trade_data)");
                 println!("  TRADING_LOG_LEVEL       Log level (default: info)");
+                println!("  CONFIG_PATH            Configuration file path");
                 println!("  BINANCE_API_KEY         Binance API key (optional)");
                 println!("  BINANCE_API_SECRET      Binance API secret (optional)");
                 return Ok(());
@@ -554,16 +549,19 @@ async fn main() -> Result<()> {
     }
 
     // Load configuration
-    let config = Config::load("config.toml")?;
+    let config = Config::load(&config_path())?;
 
     // Initialize logging
     init_logging(&config);
 
+    tracing::info!("Starting trading backend v{}", env!("CARGO_PKG_VERSION"));
     tracing::info!(
-        "🚀 Professional Trading Backend v{}",
-        env!("CARGO_PKG_VERSION")
+        host = %config.server.host,
+        api_port = config.server.port,
+        websocket_port = config.server.ws_port,
+        data_dir = %config.storage.data_dir.display(),
+        "Configuration loaded"
     );
-    tracing::info!("Configuration loaded: {:?}", config);
 
     // Show startup diagnostics
     tracing::info!("System Diagnostics:");
@@ -664,13 +662,7 @@ async fn main() -> Result<()> {
                 let status = health_manager.check_health().await;
                 let system_health = health_manager.get_system_health();
 
-                let (
-                    storage_error,
-                    queue_depth,
-                    dropped_trades,
-                    write_errors,
-                    last_flush_time,
-                ) = {
+                let (storage_error, queue_depth, dropped_trades, write_errors, last_flush_time) = {
                     let storage = storage.lock().await;
                     let stats = storage.stats();
                     (
@@ -959,9 +951,8 @@ async fn main() -> Result<()> {
                 binance_config.reconnect_delay_ms
             );
 
-            let backoff = tokio::time::sleep(Duration::from_millis(
-                binance_config.reconnect_delay_ms,
-            ));
+            let backoff =
+                tokio::time::sleep(Duration::from_millis(binance_config.reconnect_delay_ms));
             tokio::pin!(backoff);
             tokio::select! {
                 result = shutdown_rx.changed() => {

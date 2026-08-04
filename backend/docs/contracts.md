@@ -45,8 +45,13 @@ Invariants:
 ## WebSocket contracts
 
 ### Live channel (/ws)
-Messages are JSON with a `type` discriminator. Timestamp fields are UNIX epoch
-milliseconds unless stated otherwise.
+Messages are JSON with a `type` discriminator.
+
+Timestamp compatibility note: the current unversioned protocol is inconsistent. Historical
+`candle_open_time` values and most live event `time` values are UNIX seconds, while `oi.time` is
+UNIX milliseconds. Clients must normalize at the protocol boundary (the bundled frontend uses
+`toEpochMilliseconds`). A future versioned schema should migrate every wire timestamp to
+milliseconds in one atomic contract change.
 
 Supported message types:
 - `candle`: `{ time, open, high, low, close, volume, tape_speed }`
@@ -58,7 +63,7 @@ Supported message types:
 - `system`: `{ event, status, details?, data? }`
 
 Invariants:
-- `time` aligns to the candle interval for candle/bands/imbalance messages.
+- Normalized `time` aligns to the candle interval for candle/bands/imbalance messages.
 - `open <= high`, `low <= high`, and `low <= close <= high` for candles.
 - `volume` and `tape_speed` are non-negative.
 - `value` fields are raw (not normalized).
@@ -80,4 +85,3 @@ Invariants:
 - Capacity is fixed; `len()` never exceeds `capacity()`.
 - Candles are deduplicated by timestamp on insert.
 - Mutations occur only through explicit APIs (no public field access).
-

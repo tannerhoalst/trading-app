@@ -1,4 +1,4 @@
-use backend::storage::{DataStorage, StoredTrade, StorageSettings};
+use backend::storage::{DataStorage, StorageSettings, StoredTrade};
 use chrono::Utc;
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::time::Duration;

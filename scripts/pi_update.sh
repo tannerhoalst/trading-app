@@ -233,5 +233,5 @@ echo "Current Status:"
 echo "─────────────────"
 
 echo ""
-echo "Backend API: http://$(hostname -I | awk '{print $1}'):3001"
+echo "Backend API: http://$(hostname -I | awk '{print $1}'):3000"
 echo "WebSocket: ws://$(hostname -I | awk '{print $1}'):3001/ws"

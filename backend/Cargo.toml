@@ -85,15 +85,3 @@ statrs = { version = "0.18.0", optional = true }
 proptest = "1.4"  # Property-based testing
 criterion = "0.5"  # Benchmarking
 tempfile = "3.8"  # Temporary directories for tests
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
-
-[profile.release-pi]
-inherits = "release"
-opt-level = "z"  # Optimize for size on Pi
-strip = true

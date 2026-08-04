@@ -13,11 +13,11 @@ use axum::{
 };
 use axum_server::tls_rustls::RustlsConfig;
 use axum_server::Handle;
+use metrics::counter;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
-use std::time::Duration;
 use std::sync::Arc;
-use metrics::counter;
+use std::time::Duration;
 use tokio::sync::{broadcast, watch, Mutex};
 use tracing::{error, info, warn};
 
@@ -195,7 +195,9 @@ const CLIENT_SEND_TIMEOUT_MS: u64 = 500;
 pub async fn run_ws_server(state: AppState, host: String, port: u16, tls: Option<TlsPaths>) {
     // No polling timer - we'll broadcast immediately when data arrives
 
-    let app = Router::new().route("/ws", get(handle_ws)).with_state(state.clone());
+    let app = Router::new()
+        .route("/ws", get(handle_ws))
+        .with_state(state.clone());
 
     let addr: std::net::SocketAddr = format!("{}:{}", host, port)
         .parse()
@@ -222,8 +224,7 @@ pub async fn run_ws_server(state: AppState, host: String, port: u16, tls: Option
 
     match tls {
         Some(tls_paths) => {
-            let config =
-                RustlsConfig::from_pem_file(tls_paths.cert_path, tls_paths.key_path).await;
+            let config = RustlsConfig::from_pem_file(tls_paths.cert_path, tls_paths.key_path).await;
             match config {
                 Ok(config) => {
                     info!("WebSocket server running at wss://{}/ws", addr);
@@ -401,7 +402,10 @@ async fn send_with_timeout(
     {
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) => {
-            info!("Client disconnected while sending {} message: {}", channel, err);
+            info!(
+                "Client disconnected while sending {} message: {}",
+                channel, err
+            );
             Err(())
         }
         Err(_) => {
@@ -486,13 +490,19 @@ mod tests {
         let relative = RelativeRangesPayload {
             r#type: "relative_ranges".to_string(),
             ranges: RelativeRanges {
-                tape_speed: RangeValues { min: 1.0, max: 100.0 },
+                tape_speed: RangeValues {
+                    min: 1.0,
+                    max: 100.0,
+                },
                 open_interest: RangeValues {
                     min: 900.0,
                     max: 1500.0,
                 },
                 perp_imbalance: AbsoluteRange { max: 2.5 },
-                premium: RangeValues { min: 0.95, max: 1.05 },
+                premium: RangeValues {
+                    min: 0.95,
+                    max: 1.05,
+                },
             },
         };
 
@@ -505,12 +515,11 @@ mod tests {
             "relative": serde_json::to_value(relative).unwrap()
         });
 
-        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/ws_messages_snapshot.json");
+        let fixture_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ws_messages_snapshot.json");
         let expected_raw = std::fs::read_to_string(fixture_path).unwrap();
         let expected: serde_json::Value = serde_json::from_str(&expected_raw).unwrap();
 
         assert_eq!(snapshot, expected);
     }
-
 }

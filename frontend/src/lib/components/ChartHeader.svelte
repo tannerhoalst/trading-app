@@ -23,35 +23,15 @@
 	export let selectedTimeframe = '1m';
 	export let onTimeframeChange = () => {};
 
-	const timeframes = ['15s', '1m', '5m', '15m', '30m', '1h'];
+	const timeframes = ['1m', '5m', '15m', '30m', '1h'];
 
 	let selectedPair = 'BTC';
 	let showPairMenu = false;
 	let showTimeframeMenu = false;
 	let showSettingsMenu = false;
 
-	const availablePairs = [
-		'BTC',
-		'ETH',
-		'XRP',
-		'SOL',
-		'FARTCOIN',
-		'ONDO',
-		'LINK',
-		'HYPE',
-		'APTOS',
-		'SUI',
-		'FIL',
-		'BERA',
-		'CRV',
-		'JUP',
-		'DOGE',
-		'SHIB',
-		'TAO',
-		'BITCOIN',
-		'PEPE',
-		'LTC'
-	];
+	// The collector is intentionally BTC-only. Do not present unsupported symbols as selectable.
+	const availablePairs = ['BTC'];
 
 	const pairLogos = {
 		BTC: '/bitcoin-btc-logo.png',
@@ -150,10 +130,8 @@
 	});
 
 	function handleTimeframeChange(tf) {
-		console.log('[ChartHeader] Timeframe change clicked:', tf, 'current:', selectedTimeframe);
 		if (selectedTimeframe !== tf) {
 			selectedTimeframe = tf;
-			console.log('[ChartHeader] Calling onTimeframeChange with:', tf);
 			onTimeframeChange(tf);
 		}
 		showTimeframeMenu = false;

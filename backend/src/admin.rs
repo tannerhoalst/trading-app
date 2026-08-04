@@ -44,16 +44,25 @@ pub fn admin_routes(storage: Arc<Mutex<DataStorage>>, admin_token: Option<String
             },
             require_admin_token,
         ))
-        .with_state(AdminState { storage, admin_token })
+        .with_state(AdminState {
+            storage,
+            admin_token,
+        })
 }
 
 async fn admin_status(State(state): State<AdminState>) -> Json<AdminStatus> {
     let storage = state.storage.lock().await;
     let stats = storage.stats();
     let storage_queue = StorageQueueStats {
-        depth: stats.current_buffer_size.load(std::sync::atomic::Ordering::Relaxed),
-        total_dropped: stats.total_dropped_trades.load(std::sync::atomic::Ordering::Relaxed),
-        total_write_errors: stats.total_write_errors.load(std::sync::atomic::Ordering::Relaxed),
+        depth: stats
+            .current_buffer_size
+            .load(std::sync::atomic::Ordering::Relaxed),
+        total_dropped: stats
+            .total_dropped_trades
+            .load(std::sync::atomic::Ordering::Relaxed),
+        total_write_errors: stats
+            .total_write_errors
+            .load(std::sync::atomic::Ordering::Relaxed),
         last_error: storage.last_error(),
     };
 
@@ -67,9 +76,15 @@ async fn storage_status(State(state): State<AdminState>) -> Json<StorageQueueSta
     let storage = state.storage.lock().await;
     let stats = storage.stats();
     Json(StorageQueueStats {
-        depth: stats.current_buffer_size.load(std::sync::atomic::Ordering::Relaxed),
-        total_dropped: stats.total_dropped_trades.load(std::sync::atomic::Ordering::Relaxed),
-        total_write_errors: stats.total_write_errors.load(std::sync::atomic::Ordering::Relaxed),
+        depth: stats
+            .current_buffer_size
+            .load(std::sync::atomic::Ordering::Relaxed),
+        total_dropped: stats
+            .total_dropped_trades
+            .load(std::sync::atomic::Ordering::Relaxed),
+        total_write_errors: stats
+            .total_write_errors
+            .load(std::sync::atomic::Ordering::Relaxed),
         last_error: storage.last_error(),
     })
 }

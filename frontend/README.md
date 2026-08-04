@@ -1,25 +1,19 @@
-# sv
+# Dashboard
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
-
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
+SvelteKit client for the Bitcoin Market Observatory. It renders backend WebSocket events with a
+custom canvas chart and aggregates the canonical one-minute series into larger timeframes.
 
 ```bash
+npm ci
+npm run lint
+npm test
 npm run dev
-
-# or start the server and open the app in a new browser tab
 ```
 
-## Building
+`npm run build` writes a static production site to `build/`, suitable for nginx on the Pi.
 
-To create a production version of your app:
+By default, the client connects to WebSocket port `3001` on the same hostname that served the
+page. Override that behavior with `VITE_WS_URL`; see `.env.example`.
 
-```bash
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+The UI is intentionally BTC-only because the collector is BTC-only. A symbol must not be added
+to the selector until the backend owns a corresponding ingestion pipeline and message identity.

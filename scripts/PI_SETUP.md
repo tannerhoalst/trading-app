@@ -160,12 +160,31 @@ git clone git@github.com:tannerhoalst/trading-app.git
 # Create data directory on SSD
 mkdir -p /mnt/ssd/trading-app/backend/trade_data
 
-# Build the backend (this will take 10-15 minutes)
-cd /mnt/ssd/trading-app/backend
-cargo build --release
+# Build the backend from the workspace root (this will take 10-15 minutes)
+cd /mnt/ssd/trading-app
+cargo build --profile release-pi -p backend
 ```
 
 The application will store all trade data in `/mnt/ssd/trading-app/backend/trade_data/` automatically.
+
+For LAN access behind nginx, update `backend/config.toml` deliberately:
+
+```toml
+[server]
+host = "0.0.0.0"
+
+[security]
+allow_insecure_http = true # nginx/Tailscale is the trusted ingress boundary
+```
+
+Build the static dashboard after installing Node.js 22 or newer:
+
+```bash
+cd /mnt/ssd/trading-app/frontend
+npm ci
+npm run build
+# Serve /mnt/ssd/trading-app/frontend/build with nginx.
+```
 
 ### 7. Setup NordVPN (Required for Binance Access)
 
@@ -257,8 +276,8 @@ echo ""
 nordvpn status
 
 # Test that the backend can connect to Binance
-cd /mnt/ssd/trading-app/backend
-./target/release/backend
+cd /mnt/ssd/trading-app
+./target/release-pi/backend
 # Press Ctrl+C to stop after confirming it connects to Binance
 ```
 

@@ -1,7 +1,7 @@
 use backend::math::rolling_week::RollingWeeklyData;
 use backend::math::types::{
-    BookBalance, Candle, DeviationBand, LiquidationDelta, PerpImbalance, PremiumIndex, SpotPressure,
-    TapeSpeed, TotalData,
+    BookBalance, Candle, DeviationBand, LiquidationDelta, PerpImbalance, PremiumIndex,
+    SpotPressure, TapeSpeed, TotalData,
 };
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::time::{Duration, Instant};

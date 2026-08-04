@@ -102,9 +102,8 @@ impl BookTickerStorage {
             let mut last_flush = Instant::now();
             let mut file_cache = None;
             let mut pending = Vec::with_capacity(writer_settings.buffer_size);
-            let ticker = crossbeam_channel::tick(Duration::from_secs(
-                writer_settings.flush_interval_secs,
-            ));
+            let ticker =
+                crossbeam_channel::tick(Duration::from_secs(writer_settings.flush_interval_secs));
 
             loop {
                 crossbeam_channel::select! {
@@ -266,10 +265,10 @@ impl BookTickerStorage {
             return Ok(Vec::new());
         }
 
-        let start_dt = DateTime::<Utc>::from_timestamp_millis(start_ms as i64)
-            .unwrap_or_else(|| Utc::now());
-        let end_dt = DateTime::<Utc>::from_timestamp_millis(end_ms as i64)
-            .unwrap_or_else(|| Utc::now());
+        let start_dt =
+            DateTime::<Utc>::from_timestamp_millis(start_ms as i64).unwrap_or_else(|| Utc::now());
+        let end_dt =
+            DateTime::<Utc>::from_timestamp_millis(end_ms as i64).unwrap_or_else(|| Utc::now());
         let mut date = start_dt.date_naive();
         let end_date = end_dt.date_naive();
 

@@ -1,16 +1,16 @@
 use chrono::{DateTime, Days, Duration as ChronoDuration, NaiveDate, NaiveTime, TimeZone, Utc};
 use futures_util::{SinkExt, StreamExt};
+use metrics::counter;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::convert::{TryFrom, TryInto};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, watch, Mutex};
 use tokio_tungstenite::{tungstenite::protocol::Message, MaybeTlsStream, WebSocketStream};
 use tracing::{debug, error, info, warn};
-use metrics::counter;
 
 // === Connection Management ===
 use super::connection_manager::{current_unix_time, ConnectionManager, ReconnectionConfig};
@@ -20,7 +20,9 @@ use super::outbound::WebSocketMessage;
 use crate::math::rolling_week::RollingWeeklyData;
 use crate::math::trades::{EnhancedCandlestickBuilder, TradeType};
 use crate::math::types::{BookBalance, TotalData};
-use crate::storage::{BookTickerMarket, BookTickerSnapshot, BookTickerStorage, DataStorage, StoredTrade};
+use crate::storage::{
+    BookTickerMarket, BookTickerSnapshot, BookTickerStorage, DataStorage, StoredTrade,
+};
 
 // === Professional Features ===
 use crate::circuit_breaker::CircuitBreaker;
@@ -667,7 +669,10 @@ fn parse_mark_price_update(value: &Value) -> Option<MarkPriceUpdate> {
         .and_then(|value| value.as_u64())
         .unwrap_or_else(current_unix_time);
 
-    Some(MarkPriceUpdate { price, timestamp_ms })
+    Some(MarkPriceUpdate {
+        price,
+        timestamp_ms,
+    })
 }
 
 fn spawn_spot_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<Value> {
@@ -1606,7 +1611,10 @@ async fn trigger_previous_day_reconciliation(
     });
 }
 
-fn start_daily_reconciliation_task_if_needed(ctx: Arc<BinanceContext>, trade_pipeline: TradePipeline) {
+fn start_daily_reconciliation_task_if_needed(
+    ctx: Arc<BinanceContext>,
+    trade_pipeline: TradePipeline,
+) {
     if !ctx.daily_reconciliation_settings.enabled {
         return;
     }
@@ -2163,12 +2171,12 @@ async fn fetch_mark_price_history(
                 let mut batch_updates = Vec::with_capacity(payload.len());
                 for row in payload {
                     let price = row.get(4).and_then(parse_value_f64);
-                    let timestamp = row
-                        .get(6)
-                        .or_else(|| row.get(0))
-                        .and_then(parse_value_u64);
+                    let timestamp = row.get(6).or_else(|| row.get(0)).and_then(parse_value_u64);
                     if let (Some(price), Some(timestamp_ms)) = (price, timestamp) {
-                        batch_updates.push(MarkPriceUpdate { price, timestamp_ms });
+                        batch_updates.push(MarkPriceUpdate {
+                            price,
+                            timestamp_ms,
+                        });
                     }
                 }
 
@@ -2411,13 +2419,17 @@ async fn fetch_mark_price(ctx: &BinanceContext) -> Result<MarkPriceUpdate> {
                 .await
                 .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
 
-            let price = payload.mark_price.parse::<f64>().map_err(|_| {
-                TradingError::InvalidTradeData("Invalid mark price".to_string())
-            })?;
+            let price = payload
+                .mark_price
+                .parse::<f64>()
+                .map_err(|_| TradingError::InvalidTradeData("Invalid mark price".to_string()))?;
             let timestamp_ms = payload.time.unwrap_or_else(current_unix_time);
 
             timer.record_histogram("api_request_duration");
-            Ok(MarkPriceUpdate { price, timestamp_ms })
+            Ok(MarkPriceUpdate {
+                price,
+                timestamp_ms,
+            })
         })
         .await
 }
@@ -2757,9 +2769,7 @@ fn spawn_spot_book_ticker_backfill_monitor(
 ) {
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     let _ = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            BACKFILL_CHECK_INTERVAL_SECS,
-        ));
+        let mut interval = tokio::time::interval(Duration::from_secs(BACKFILL_CHECK_INTERVAL_SECS));
         loop {
             tokio::select! {
                 result = shutdown_rx.changed() => {
@@ -2780,7 +2790,11 @@ fn spawn_spot_book_ticker_backfill_monitor(
                 continue;
             }
 
-            if !should_attempt_backfill(&ctx.last_spot_book_backfill_ts, now, BOOK_TICKER_BACKFILL_COOLDOWN_MS) {
+            if !should_attempt_backfill(
+                &ctx.last_spot_book_backfill_ts,
+                now,
+                BOOK_TICKER_BACKFILL_COOLDOWN_MS,
+            ) {
                 continue;
             }
 
@@ -2795,9 +2809,7 @@ fn spawn_futures_book_ticker_backfill_monitor(
 ) {
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     let _ = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            BACKFILL_CHECK_INTERVAL_SECS,
-        ));
+        let mut interval = tokio::time::interval(Duration::from_secs(BACKFILL_CHECK_INTERVAL_SECS));
         loop {
             tokio::select! {
                 result = shutdown_rx.changed() => {
@@ -2831,15 +2843,10 @@ fn spawn_futures_book_ticker_backfill_monitor(
     });
 }
 
-fn spawn_mark_price_backfill_monitor(
-    ctx: Arc<BinanceContext>,
-    mark_price_tx: mpsc::Sender<Value>,
-) {
+fn spawn_mark_price_backfill_monitor(ctx: Arc<BinanceContext>, mark_price_tx: mpsc::Sender<Value>) {
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     let _ = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            BACKFILL_CHECK_INTERVAL_SECS,
-        ));
+        let mut interval = tokio::time::interval(Duration::from_secs(BACKFILL_CHECK_INTERVAL_SECS));
         loop {
             tokio::select! {
                 result = shutdown_rx.changed() => {
@@ -2868,12 +2875,14 @@ fn spawn_mark_price_backfill_monitor(
                 continue;
             }
 
-            let (start_time, end_time) = clamp_backfill_window(last_update, now, MARK_PRICE_LOOKBACK_MS);
+            let (start_time, end_time) =
+                clamp_backfill_window(last_update, now, MARK_PRICE_LOOKBACK_MS);
             if start_time >= end_time {
                 continue;
             }
 
-            backfill_mark_price_range(ctx.clone(), mark_price_tx.clone(), start_time, end_time).await;
+            backfill_mark_price_range(ctx.clone(), mark_price_tx.clone(), start_time, end_time)
+                .await;
         }
     });
 }
@@ -2884,9 +2893,7 @@ fn spawn_open_interest_backfill_monitor(
 ) {
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     let _ = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(
-            BACKFILL_CHECK_INTERVAL_SECS,
-        ));
+        let mut interval = tokio::time::interval(Duration::from_secs(BACKFILL_CHECK_INTERVAL_SECS));
         loop {
             tokio::select! {
                 result = shutdown_rx.changed() => {
@@ -2921,8 +2928,13 @@ fn spawn_open_interest_backfill_monitor(
                 continue;
             }
 
-            backfill_open_interest_range(ctx.clone(), open_interest_tx.clone(), start_time, end_time)
-                .await;
+            backfill_open_interest_range(
+                ctx.clone(),
+                open_interest_tx.clone(),
+                start_time,
+                end_time,
+            )
+            .await;
         }
     });
 }
@@ -2948,7 +2960,8 @@ pub async fn start_binance_stream(ctx: Arc<BinanceContext>) {
         spot_fetcher,
         config,
     ));
-    let spot_trade_pipeline = spawn_spot_trade_pipeline(ctx.clone(), spot_connection_manager.clone());
+    let spot_trade_pipeline =
+        spawn_spot_trade_pipeline(ctx.clone(), spot_connection_manager.clone());
     start_daily_reconciliation_task_if_needed(ctx.clone(), spot_trade_pipeline.clone());
 
     // Step 1: Check stored data integrity and find gaps
@@ -3029,7 +3042,14 @@ pub async fn start_binance_stream(ctx: Arc<BinanceContext>) {
                 last_stored_timestamp, current_time
             );
 
-            match detect_and_fill_gap(&ctx, &spot_trade_pipeline, last_stored_timestamp, current_time).await {
+            match detect_and_fill_gap(
+                &ctx,
+                &spot_trade_pipeline,
+                last_stored_timestamp,
+                current_time,
+            )
+            .await
+            {
                 Ok(()) => info!("✅ Gap successfully filled"),
                 Err(e) => error!("❌ Failed to fill gap: {}", e),
             }
@@ -3076,14 +3096,13 @@ async fn start_enhanced_spot_stream(
                     match connection_manager.handle_reconnection().await {
                         Ok(outcome) => {
                             if !outcome.gap_trades.is_empty() {
-                                if let Some(last_ts) =
-                                    process_historical_trades(
-                                        &ctx,
-                                        &trade_pipeline,
-                                        outcome.gap_trades,
-                                        TradeIngestPolicy::backfill(),
-                                    )
-                                    .await
+                                if let Some(last_ts) = process_historical_trades(
+                                    &ctx,
+                                    &trade_pipeline,
+                                    outcome.gap_trades,
+                                    TradeIngestPolicy::backfill(),
+                                )
+                                .await
                                 {
                                     connection_manager.update_last_trade(last_ts).await;
                                 }
@@ -3152,8 +3171,12 @@ async fn start_enhanced_spot_stream(
                 }
             }
 
-            trigger_previous_day_reconciliation(ctx.clone(), trade_pipeline.clone(), PRIMARY_SYMBOL)
-                .await;
+            trigger_previous_day_reconciliation(
+                ctx.clone(),
+                trade_pipeline.clone(),
+                PRIMARY_SYMBOL,
+            )
+            .await;
         }
 
         // Set up health monitoring
@@ -3279,21 +3302,25 @@ async fn start_enhanced_spot_stream(
         match connection_manager.handle_reconnection().await {
             Ok(outcome) => {
                 if !outcome.gap_trades.is_empty() {
-                    if let Some(last_ts) =
-                        process_historical_trades(
-                            &ctx,
-                            &trade_pipeline,
-                            outcome.gap_trades,
-                            TradeIngestPolicy::backfill(),
-                        )
-                        .await
+                    if let Some(last_ts) = process_historical_trades(
+                        &ctx,
+                        &trade_pipeline,
+                        outcome.gap_trades,
+                        TradeIngestPolicy::backfill(),
+                    )
+                    .await
                     {
                         connection_manager.update_last_trade(last_ts).await;
                     }
                 }
                 pending_stream = Some(outcome.stream);
                 info!("[SPOT] Reconnection successful");
-                trigger_previous_day_reconciliation(ctx.clone(), trade_pipeline.clone(), PRIMARY_SYMBOL).await;
+                trigger_previous_day_reconciliation(
+                    ctx.clone(),
+                    trade_pipeline.clone(),
+                    PRIMARY_SYMBOL,
+                )
+                .await;
             }
             Err(e) => {
                 error!("[SPOT] Reconnection failed: {}", e);

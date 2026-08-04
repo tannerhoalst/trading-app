@@ -1,5 +1,5 @@
-use futures_util::SinkExt;
 use futures_util::stream::SplitSink;
+use futures_util::SinkExt;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -375,9 +375,7 @@ impl ConnectionManager {
     }
 
     /// Handles reconnection after disconnect
-    pub async fn handle_reconnection(
-        &self,
-    ) -> Result<ReconnectionOutcome, TradingError> {
+    pub async fn handle_reconnection(&self) -> Result<ReconnectionOutcome, TradingError> {
         // Increment attempt counter and capture state needed for logging/gap detection
         let (delay, last_timestamp, attempts) = {
             let mut state = self.state.write().await;

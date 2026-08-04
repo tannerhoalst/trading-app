@@ -65,7 +65,6 @@ impl HistoricalDataFetcher {
         &self.api_base_url
     }
 
-
     /// Fetch historical trades for a given time range
     pub async fn fetch_historical_trades(
         &self,
@@ -137,11 +136,7 @@ impl HistoricalDataFetcher {
     }
 
     /// Fetch recent trades up to a limit (useful for short gaps)
-    pub async fn fetch_recent_trades(
-        &self,
-        symbol: &str,
-        limit: u16,
-    ) -> Result<Vec<StoredTrade>> {
+    pub async fn fetch_recent_trades(&self, symbol: &str, limit: u16) -> Result<Vec<StoredTrade>> {
         let timer = PerfTimer::new("fetch_recent_trades");
 
         let url = format!(

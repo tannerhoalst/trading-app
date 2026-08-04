@@ -1,7 +1,7 @@
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::time::Instant;
 
-use backend::storage::{DataStorage, StoredTrade, StorageSettings};
+use backend::storage::{DataStorage, StorageSettings, StoredTrade};
 
 fn bench_storage_append(c: &mut Criterion) {
     let batch_size = 10_000u64;

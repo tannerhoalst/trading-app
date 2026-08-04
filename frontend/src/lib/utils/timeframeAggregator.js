@@ -4,7 +4,6 @@
  */
 
 export const TIMEFRAMES = {
-	'15s': 15, // 15 seconds (sub-minute, will need special handling)
 	'1m': 60, // 1 minute (base timeframe)
 	'5m': 300, // 5 minutes
 	'15m': 900, // 15 minutes
@@ -40,13 +39,6 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 
 	// For 1-minute timeframe, return as-is
 	if (targetTimeframe === '1m') {
-		return minuteCandles;
-	}
-
-	// For 15-second timeframe, we need to interpolate (backend only provides 1m)
-	if (targetTimeframe === '15s') {
-		// For now, return 1m data - proper 15s implementation would need backend support
-		console.warn('15-second timeframe requires backend support, showing 1m data');
 		return minuteCandles;
 	}
 
@@ -170,7 +162,6 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
  */
 export function getDefaultVisibleBars(timeframe) {
 	const defaults = {
-		'15s': 400,
 		'1m': 200,
 		'5m': 150,
 		'15m': 100,
@@ -189,7 +180,6 @@ export function getDefaultVisibleBars(timeframe) {
  */
 export function formatTimeframeLabel(timeframe) {
 	const labels = {
-		'15s': '15 Seconds',
 		'1m': '1 Minute',
 		'5m': '5 Minutes',
 		'15m': '15 Minutes',
