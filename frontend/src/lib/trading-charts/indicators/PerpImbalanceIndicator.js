@@ -4,6 +4,7 @@
  */
 
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
+import { formatGroupedInteger } from '../../utils/numberFormat.js';
 
 export class PerpImbalanceIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
@@ -17,6 +18,8 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 
 		this.name = 'Perp Imbalance / OI';
 		this.oiField = 'openInterest';
+		this.valueBoxColor = options.valueBoxColor || '#3730a3';
+		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
 	}
 
 	/**
@@ -321,26 +324,13 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 			ctx.lineTo(x + 3, yPos);
 			ctx.stroke();
 
-			// Format and draw label
-			let text;
-			if (oiValue >= 1000000000) {
-				text = (oiValue / 1000000000).toFixed(2) + 'B';
-			} else if (oiValue >= 1000000) {
-				text = (oiValue / 1000000).toFixed(1) + 'M';
-			} else if (oiValue >= 1000) {
-				text = (oiValue / 1000).toFixed(0) + 'K';
-			} else {
-				text = Math.round(oiValue).toString();
-			}
-
 			ctx.fillStyle = '#666';
-			ctx.fillText(text, x + width - 5, yPos);
+			ctx.fillText(formatGroupedInteger(oiValue), x + width - 5, yPos);
 		});
 
 		// Current OI value box - draw AFTER tick labels so it appears on top
 		// Find the most recent OI value (current bar or last bar with OI data)
 		let oiValueToShow = null;
-		let imbalanceForColor = null;
 
 		if (currentBar) {
 			if (
@@ -349,7 +339,6 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 				currentBar.openInterest > 0
 			) {
 				oiValueToShow = currentBar.openInterest;
-				imbalanceForColor = currentBar.perpImbalance;
 			} else {
 				// Fall back to the last bar with valid OI data from the data series
 				const allBars = this.dataSeries?.data || [];
@@ -357,7 +346,6 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 					const bar = allBars[i];
 					if (bar.openInterest !== null && bar.openInterest !== undefined && bar.openInterest > 0) {
 						oiValueToShow = bar.openInterest;
-						imbalanceForColor = currentBar.perpImbalance || bar.perpImbalance; // Use current imbalance if available
 						break;
 					}
 				}
@@ -372,20 +360,13 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 			const relativePos = oiRange === 0 ? 0.5 : (clampedOI - actualOiMin) / oiRange;
 			const boxY = y + height * (1 - relativePos);
 
-			// Determine box color based on current perp imbalance
-			let boxColor = '#4bffb5'; // Default green
-			if (imbalanceForColor !== null && imbalanceForColor !== undefined) {
-				// Use the same colors as the background but fully opaque for the box
-				boxColor = imbalanceForColor >= 0 ? '#ff0000' : '#00ffff'; // Pure red for overbought, pure cyan for oversold
-			}
-
 			// Draw the box with triangle pointer
 			const boxHeight = 20;
 			const boxYAdjusted = boxY - boxHeight / 2;
 			const triangleSize = 6;
 
 			// Draw the box
-			ctx.fillStyle = boxColor;
+			ctx.fillStyle = this.valueBoxColor;
 			ctx.fillRect(x + triangleSize, boxYAdjusted, width - triangleSize, boxHeight);
 
 			// Draw triangle pointer on the left side
@@ -397,22 +378,12 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 			ctx.fill();
 
 			// Draw the text
-			ctx.fillStyle = '#000';
+			ctx.fillStyle = this.valueBoxTextColor;
 			ctx.font = 'bold 11px monospace';
 			ctx.textAlign = 'center';
 			ctx.textBaseline = 'middle';
 
-			// Format current OI value
-			const currentText =
-				oiValueToShow >= 1000000000
-					? (oiValueToShow / 1000000000).toFixed(2) + 'B'
-					: oiValueToShow >= 1000000
-						? (oiValueToShow / 1000000).toFixed(2) + 'M'
-						: oiValueToShow >= 1000
-							? (oiValueToShow / 1000).toFixed(1) + 'K'
-							: Math.round(oiValueToShow).toString();
-
-			ctx.fillText(currentText, x + width / 2 + triangleSize / 2, boxY);
+			ctx.fillText(formatGroupedInteger(oiValueToShow), x + width / 2 + triangleSize / 2, boxY);
 		}
 	}
 

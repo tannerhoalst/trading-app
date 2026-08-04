@@ -61,6 +61,12 @@ export class ChartRendererV2 {
 		this.width = config.width || canvas.width / this.dpr;
 		this.height = config.height || canvas.height / this.dpr;
 		this.rightMargin = config.rightMargin || 80;
+		this.candleColors = {
+			up: config.candleUpColor || '#f4f4f5',
+			down: config.candleDownColor || '#737373',
+			wickUp: config.wickUpColor || '#d4d4d8',
+			wickDown: config.wickDownColor || '#737373'
+		};
 
 		// Data management
 		this.dataSeries = new DataSeries();
@@ -86,7 +92,10 @@ export class ChartRendererV2 {
 			rightMargin: this.rightMargin,
 			priceMargin: 0.1
 		});
-		this.yAxis = new YAxis();
+		this.yAxis = new YAxis({
+			currentPriceBoxColor: config.currentPriceColor || '#1e3a8a',
+			currentPriceTextColor: config.currentPriceTextColor || '#ffffff'
+		});
 
 		// Deviation bands renderer
 		this.bandsRenderer = new DeviationBands({
@@ -97,9 +106,18 @@ export class ChartRendererV2 {
 
 		// Indicators
 		this.indicators = {
-			tapeSpeed: new TapeSpeedIndicator({ rightMargin: this.rightMargin }),
-			perpImbalance: new PerpImbalanceIndicator({ rightMargin: this.rightMargin }),
-			premium: new PremiumIndicator({ rightMargin: this.rightMargin })
+			tapeSpeed: new TapeSpeedIndicator({
+				rightMargin: this.rightMargin,
+				valueBoxColor: config.tapeSpeedValueColor || '#334155'
+			}),
+			perpImbalance: new PerpImbalanceIndicator({
+				rightMargin: this.rightMargin,
+				valueBoxColor: config.perpImbalanceValueColor || '#3730a3'
+			}),
+			premium: new PremiumIndicator({
+				rightMargin: this.rightMargin,
+				valueBoxColor: config.premiumValueColor || '#115e59'
+			})
 		};
 
 		// Rendering state
@@ -450,8 +468,16 @@ export class ChartRendererV2 {
 			const isPlaceholder =
 				bar.isPlaceholder || (bar.volume === 0 && bar.open === bar.close && bar.high === bar.low);
 			const isBullish = bar.close >= bar.open;
-			const bodyColor = isPlaceholder ? '#1a1a1a' : isBullish ? '#26a69a' : '#ef5350';
-			const wickColor = isPlaceholder ? '#1a1a1a' : isBullish ? '#26a69a' : '#ef5350';
+			const bodyColor = isPlaceholder
+				? '#1a1a1a'
+				: isBullish
+					? this.candleColors.up
+					: this.candleColors.down;
+			const wickColor = isPlaceholder
+				? '#1a1a1a'
+				: isBullish
+					? this.candleColors.wickUp
+					: this.candleColors.wickDown;
 
 			// For placeholder candles, just draw a thin line at the close price
 			if (isPlaceholder) {

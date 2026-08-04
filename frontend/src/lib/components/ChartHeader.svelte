@@ -1,5 +1,6 @@
 <script>
 	import { onMount } from 'svelte';
+	import { DEFAULT_TIMEFRAME } from '$lib/utils/timeframeAggregator.js';
 	import HeaderButton from './HeaderButton.svelte';
 	import ConnectionStatus from './ConnectionStatus.svelte';
 
@@ -10,7 +11,7 @@
 	export let onCrosshairToggle = () => {};
 	export let deviationBandsEnabled = true;
 	export let onDeviationBandsToggle = () => {};
-	export let selectedTimeframe = '1m';
+	export let selectedTimeframe = DEFAULT_TIMEFRAME;
 	export let onTimeframeChange = () => {};
 
 	const timeframes = ['1m', '5m', '15m', '30m', '1h'];

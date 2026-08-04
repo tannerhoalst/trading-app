@@ -13,6 +13,8 @@ export const TIMEFRAMES = {
 	'1d': 86400 // 1 day
 };
 
+export const DEFAULT_TIMEFRAME = '5m';
+
 /**
  * Get the start of the interval for a given timestamp and timeframe
  * @param {number} timestamp - Unix timestamp in milliseconds

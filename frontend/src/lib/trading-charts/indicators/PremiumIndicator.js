@@ -18,6 +18,8 @@ export class PremiumIndicator extends IndicatorRenderer {
 		this.name = 'Premium Index';
 		this.upColor = options.upColor || '#651319';
 		this.downColor = options.downColor || '#196513';
+		this.valueBoxColor = options.valueBoxColor || '#115e59';
+		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
 	}
 
 	/**
@@ -216,8 +218,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 			const boxY = currentY - boxHeight / 2;
 			const triangleSize = 6;
 
-			// Draw the box - use brighter versions of premium bar colors for better contrast
-			ctx.fillStyle = deviation >= 0 ? '#ff5252' : '#4bffb5'; // Red for positive premium, green for negative
+			ctx.fillStyle = this.valueBoxColor;
 			ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
 
 			// Draw triangle pointer on the left side
@@ -229,7 +230,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 			ctx.fill();
 
 			// Draw value text inside the box
-			ctx.fillStyle = '#000';
+			ctx.fillStyle = this.valueBoxTextColor;
 			ctx.font = 'bold 10px monospace';
 			ctx.textAlign = 'center';
 			ctx.textBaseline = 'middle';

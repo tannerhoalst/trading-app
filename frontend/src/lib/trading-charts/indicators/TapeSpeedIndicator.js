@@ -4,6 +4,7 @@
  */
 
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
+import { formatGroupedInteger } from '../../utils/numberFormat.js';
 
 export class TapeSpeedIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
@@ -20,6 +21,8 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 		});
 
 		this.name = 'Tape Speed';
+		this.valueBoxColor = options.valueBoxColor || '#334155';
+		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
 	}
 
 	/**
@@ -164,7 +167,7 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 			yPos = Math.max(y + halfTextHeight, Math.min(y + height - halfTextHeight, yPos));
 
 			// Format the value - avoid showing NaN
-			const displayValue = isNaN(rawValue) ? '0' : Math.round(rawValue).toString();
+			const displayValue = formatGroupedInteger(rawValue);
 			ctx.fillText(displayValue, x + width - 5, yPos);
 		}
 
@@ -176,8 +179,7 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 			const boxY = currentY - boxHeight / 2;
 			const triangleSize = 6;
 
-			// Draw the box - white background
-			ctx.fillStyle = '#ffffff';
+			ctx.fillStyle = this.valueBoxColor;
 			ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
 
 			// Draw triangle pointer on the left side
@@ -189,12 +191,12 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 			ctx.fill();
 
 			// Draw value text inside the box
-			ctx.fillStyle = '#000';
+			ctx.fillStyle = this.valueBoxTextColor;
 			ctx.font = 'bold 11px monospace';
 			ctx.textAlign = 'center';
 			ctx.textBaseline = 'middle';
 			ctx.fillText(
-				Math.round(lastBar.rawValue).toString(),
+				formatGroupedInteger(lastBar.rawValue),
 				x + width / 2 + triangleSize / 2,
 				currentY
 			);

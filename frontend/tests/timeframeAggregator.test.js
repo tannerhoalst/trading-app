@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateCandles } from '../src/lib/utils/timeframeAggregator.js';
+import { aggregateCandles, DEFAULT_TIMEFRAME } from '../src/lib/utils/timeframeAggregator.js';
+
+test('dashboard defaults to five-minute candles', () => {
+	assert.equal(DEFAULT_TIMEFRAME, '5m');
+});
 
 test('aggregation preserves unavailable metrics and uses the latest cumulative imbalance', () => {
 	const priceOnly = aggregateCandles(

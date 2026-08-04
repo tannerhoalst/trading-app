@@ -4,7 +4,11 @@
 	import { OverlayCanvasV2 } from '$lib/trading-charts/OverlayCanvasV2.js';
 	import ChartHeader from './ChartHeader.svelte';
 	import { getWebSocketUrl } from '$lib/config.js';
-	import { aggregateCandles, getDefaultVisibleBars } from '$lib/utils/timeframeAggregator.js';
+	import {
+		aggregateCandles,
+		DEFAULT_TIMEFRAME,
+		getDefaultVisibleBars
+	} from '$lib/utils/timeframeAggregator.js';
 	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
 	import {
 		MarketDataClient,
@@ -26,7 +30,7 @@
 	let isInitialized = false;
 	let crosshairEnabled = false; // Start disabled for better performance
 	let deviationBandsEnabled = false; // Start disabled for better performance
-	let currentTimeframe = '1m'; // Current selected timeframe
+	let currentTimeframe = DEFAULT_TIMEFRAME;
 	let minuteData = []; // Store all 1-minute candle data
 	let maintenanceEvent = null; // Track backend maintenance windows
 	let maintenanceTimer;
@@ -916,15 +920,20 @@
 
 			try {
 				debugLog('[Chart] Creating ChartRendererV2 with dimensions:', width, 'x', height);
-				// Create chart with TradingView-like architecture
+				// Use a neutral candle palette to reduce directional color bias.
 				chartInstance = new ChartRendererV2(chartCanvas, {
 					width: width,
 					height: height,
 					candleStyle: 'candles', // Options: 'candles', 'hollow', 'bars', 'line'
-					candleUpColor: '#26a69a', // Professional TradingView green
-					candleDownColor: '#ef5350', // Professional TradingView red
-					wickUpColor: '#26a69a',
-					wickDownColor: '#ef5350',
+					candleUpColor: '#f4f4f5',
+					candleDownColor: '#737373',
+					wickUpColor: '#d4d4d8',
+					wickDownColor: '#737373',
+					currentPriceColor: '#1e3a8a',
+					currentPriceTextColor: '#ffffff',
+					tapeSpeedValueColor: '#334155',
+					perpImbalanceValueColor: '#3730a3',
+					premiumValueColor: '#115e59',
 					rightMargin: 80, // Increased for better label visibility
 					tapeSpeedColor: '#FFFFFF',
 					tapeSpeedWidth: 1,
