@@ -2,6 +2,7 @@
 
 # Runtime data and logs
 backend/trade_data/
+/trade_data/
 logs/
 
 # Rust workspace build artifacts

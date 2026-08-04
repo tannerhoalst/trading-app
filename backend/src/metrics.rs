@@ -9,6 +9,27 @@ use std::time::Instant;
 #[cfg(any(not(target_os = "linux"), test))]
 use sysinfo::System;
 
+#[cfg(target_os = "linux")]
+pub fn process_memory_bytes() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    parse_vm_rss_bytes(&status)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_vm_rss_bytes(status: &str) -> Option<u64> {
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+    let kibibytes = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(kibibytes.saturating_mul(1024))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn process_memory_bytes() -> Option<u64> {
+    let pid = sysinfo::get_current_pid().ok()?;
+    let mut system = System::new_all();
+    let _ = system.refresh_process(pid);
+    system.process(pid).map(sysinfo::Process::memory)
+}
+
 /// Initialize all metric descriptions
 pub fn init_metrics() {
     // WebSocket metrics
@@ -17,6 +38,14 @@ pub fn init_metrics() {
         "Total WebSocket messages received"
     );
     describe_counter!("websocket_errors_total", "Total WebSocket errors");
+    describe_counter!(
+        "market_events_ignored_total",
+        "Exchange events intentionally ignored after classification"
+    );
+    describe_counter!(
+        "data_gaps_detected_total",
+        "Recoverable market-data gaps detected"
+    );
     describe_counter!(
         "websocket_messages_dropped_total",
         "Total WebSocket messages dropped due to backpressure"
@@ -50,6 +79,19 @@ pub fn init_metrics() {
 
     // Storage metrics
     describe_gauge!("storage_queue_depth", "Current storage writer queue depth");
+    describe_gauge!(
+        "storage_pending_trades",
+        "Trades staged in the writer batch"
+    );
+    describe_gauge!(
+        "storage_outstanding_trades",
+        "Total trades queued or staged for persistence"
+    );
+    describe_gauge!("storage_queue_capacity", "Storage channel capacity");
+    describe_gauge!(
+        "storage_queue_utilization_ratio",
+        "Storage channel utilization from zero to one"
+    );
     describe_counter!(
         "storage_queue_drops_total",
         "Total trades dropped due to full storage queue"
@@ -94,6 +136,12 @@ pub struct MetricsCollector {
     buffer_size: Arc<AtomicUsize>,
     storage_size_bytes: Arc<AtomicU64>,
     cpu_tracker: Arc<RwLock<CpuUsageTracker>>,
+}
+
+impl Default for MetricsCollector {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MetricsCollector {
@@ -193,9 +241,7 @@ impl MetricsCollector {
 
     /// Update system metrics
     pub fn update_system_metrics(&self) {
-        // Memory usage
-        if let Ok(mem_info) = sys_info::mem_info() {
-            let used = (mem_info.total - mem_info.free) * 1024; // Convert to bytes
+        if let Some(used) = process_memory_bytes() {
             gauge!("memory_usage_bytes").set(used as f64);
         }
 
@@ -244,11 +290,25 @@ impl MetricsCollector {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod process_memory_tests {
+    use super::parse_vm_rss_bytes;
+
+    #[test]
+    fn parses_linux_resident_memory() {
+        let status = "Name:\tbackend\nVmRSS:\t   2048 kB\n";
+        assert_eq!(parse_vm_rss_bytes(status), Some(2 * 1024 * 1024));
+    }
+}
+
 enum CpuSampler {
     #[cfg(target_os = "linux")]
     Procfs { last: Option<CpuSnapshot> },
     #[cfg(any(not(target_os = "linux"), test))]
-    Sysinfo { system: System, warmed_up: bool },
+    Sysinfo {
+        system: Box<System>,
+        warmed_up: bool,
+    },
 }
 
 struct CpuUsageTracker {
@@ -276,7 +336,7 @@ impl CpuUsageTracker {
             system.refresh_cpu();
             Self {
                 sampler: CpuSampler::Sysinfo {
-                    system,
+                    system: Box::new(system),
                     warmed_up: false,
                 },
             }
@@ -289,7 +349,7 @@ impl CpuUsageTracker {
         system.refresh_cpu();
         Self {
             sampler: CpuSampler::Sysinfo {
-                system,
+                system: Box::new(system),
                 warmed_up: false,
             },
         }

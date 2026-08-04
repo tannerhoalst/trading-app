@@ -1,5 +1,5 @@
 use crate::circuit_breaker::{CircuitBreaker, CircuitState};
-use crate::metrics::MetricsCollector;
+use crate::metrics::{process_memory_bytes, MetricsCollector};
 use axum::{
     extract::State,
     http::StatusCode,
@@ -126,7 +126,7 @@ impl HealthManager {
 
             let metrics = cb.metrics();
             cb_components.push(ComponentHealth {
-                name: format!("circuit_breaker"),
+                name: "circuit_breaker".to_string(),
                 status,
                 message: Some(format!("State: {:?}", cb.current_state())),
                 last_check: current_unix_time(),
@@ -157,17 +157,7 @@ impl HealthManager {
             HealthStatus::Healthy
         };
 
-        // Get system metrics
-        let mem_info = sys_info::mem_info().unwrap_or(sys_info::MemInfo {
-            total: 0,
-            free: 0,
-            avail: 0,
-            buffers: 0,
-            cached: 0,
-            swap_total: 0,
-            swap_free: 0,
-        });
-        let memory_usage_mb = ((mem_info.total - mem_info.free) / 1024) as f64;
+        let memory_usage_mb = process_memory_bytes().unwrap_or_default() as f64 / 1_048_576.0;
 
         let cpu_usage = self.metrics.cpu_usage_percent();
 
@@ -204,29 +194,21 @@ impl HealthManager {
         // Check storage health
         // This would check if storage is writable
 
-        // Check memory usage
-        if let Ok(mem_info) = sys_info::mem_info() {
-            let used_pct =
-                ((mem_info.total - mem_info.free) as f64 / mem_info.total as f64) * 100.0;
-            if used_pct > 90.0 {
-                self.update_component(
-                    "memory",
-                    HealthStatus::Unhealthy,
-                    Some(format!("Memory usage critical: {:.1}%", used_pct)),
-                );
-            } else if used_pct > 75.0 {
-                self.update_component(
-                    "memory",
-                    HealthStatus::Degraded,
-                    Some(format!("Memory usage high: {:.1}%", used_pct)),
-                );
-            } else {
-                self.update_component(
-                    "memory",
-                    HealthStatus::Healthy,
-                    Some(format!("Memory usage normal: {:.1}%", used_pct)),
-                );
-            }
+        if let Some(bytes) = process_memory_bytes() {
+            self.update_component(
+                "memory",
+                HealthStatus::Healthy,
+                Some(format!(
+                    "Process RSS: {:.1} MiB",
+                    bytes as f64 / 1_048_576.0
+                )),
+            );
+        } else {
+            self.update_component(
+                "memory",
+                HealthStatus::Degraded,
+                Some("Process RSS unavailable".to_string()),
+            );
         }
 
         self.get_system_health().status

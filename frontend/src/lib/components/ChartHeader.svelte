@@ -10,16 +10,6 @@
 	export let onCrosshairToggle = () => {};
 	export let deviationBandsEnabled = true;
 	export let onDeviationBandsToggle = () => {};
-	export let tpoEnabled = false;
-	export let onTPOToggle = () => {};
-	export let volumeProfileEnabled = false;
-	export let onVolumeProfileToggle = () => {};
-	export let monteCarloEnabled = false;
-	export let onMonteCarloToggle = () => {};
-	export let probabilityConeEnabled = false;
-	export let onProbabilityConeToggle = () => {};
-	export let stochasticDashboardEnabled = false;
-	export let onStochasticDashboardToggle = () => {};
 	export let selectedTimeframe = '1m';
 	export let onTimeframeChange = () => {};
 
@@ -33,28 +23,7 @@
 	// The collector is intentionally BTC-only. Do not present unsupported symbols as selectable.
 	const availablePairs = ['BTC'];
 
-	const pairLogos = {
-		BTC: '/bitcoin-btc-logo.png',
-		ETH: '/ethereum-eth-logo.png',
-		XRP: '/xrp-xrp-logo.png',
-		SOL: '/solana-sol-logo.png',
-		FARTCOIN: '/fartcoin-fartcoin-logo.png',
-		ONDO: '/ondo-finance-ondo-logo.png',
-		LINK: '/chainlink-link-logo.png',
-		HYPE: '/hyperliquid-hype-logo.png',
-		APTOS: '/aptos-apt-logo.png',
-		SUI: '/sui-sui-logo.png',
-		FIL: '/filecoin-fil-logo.png',
-		BERA: '/berachain-bera-logo.png',
-		CRV: '/curve-crv-logo.png',
-		JUP: '/jupiter-ag-jup-logo.png',
-		DOGE: '/dogecoin-doge-logo.png',
-		SHIB: '/shiba-inu-shib-logo.png',
-		TAO: '/bittensor-tao-logo.png',
-		BITCOIN: '/hpos10i-bitcoin-logo.png',
-		PEPE: '/pepe-pepe-logo.png',
-		LTC: '/litecoin-ltc-logo.png'
-	};
+	const pairLogos = { BTC: '/bitcoin-btc-logo.png' };
 
 	const canvasWidth = 1140;
 	const canvasHeight = 17;
@@ -151,31 +120,6 @@
 		deviationBandsEnabled = !deviationBandsEnabled;
 		onDeviationBandsToggle(deviationBandsEnabled);
 	}
-
-	function handleTPOToggle() {
-		tpoEnabled = !tpoEnabled;
-		onTPOToggle(tpoEnabled);
-	}
-
-	function handleVolumeProfileToggle() {
-		volumeProfileEnabled = !volumeProfileEnabled;
-		onVolumeProfileToggle(volumeProfileEnabled);
-	}
-
-	function handleMonteCarloToggle() {
-		monteCarloEnabled = !monteCarloEnabled;
-		onMonteCarloToggle(monteCarloEnabled);
-	}
-
-	function handleProbabilityConeToggle() {
-		probabilityConeEnabled = !probabilityConeEnabled;
-		onProbabilityConeToggle(probabilityConeEnabled);
-	}
-
-	function handleStochasticDashboardToggle() {
-		stochasticDashboardEnabled = !stochasticDashboardEnabled;
-		onStochasticDashboardToggle(stochasticDashboardEnabled);
-	}
 </script>
 
 <!-- Unified horizontal header row -->
@@ -224,34 +168,12 @@
 		</div>
 		<div slot="menu" class="menu-content settings-menu">
 			<button class="menu-item" on:click={handleCrosshairToggle}>
-				<span class="checkbox">{crosshairEnabled ? '☑' : '☐'}</span>
+				<span class="checkbox">{crosshairEnabled ? '[x]' : '[ ]'}</span>
 				<span>Crosshair</span>
 			</button>
 			<button class="menu-item" on:click={handleDeviationBandsToggle}>
-				<span class="checkbox">{deviationBandsEnabled ? '☑' : '☐'}</span>
+				<span class="checkbox">{deviationBandsEnabled ? '[x]' : '[ ]'}</span>
 				<span>Deviation Bands</span>
-			</button>
-			<button class="menu-item" on:click={handleTPOToggle}>
-				<span class="checkbox">{tpoEnabled ? '☑' : '☐'}</span>
-				<span>TPO Profile</span>
-			</button>
-			<button class="menu-item" on:click={handleVolumeProfileToggle}>
-				<span class="checkbox">{volumeProfileEnabled ? '☑' : '☐'}</span>
-				<span>Volume Profile</span>
-			</button>
-			<div class="menu-separator"></div>
-			<div class="menu-label">Stochastic Models</div>
-			<button class="menu-item" on:click={handleMonteCarloToggle}>
-				<span class="checkbox">{monteCarloEnabled ? '☑' : '☐'}</span>
-				<span>Monte Carlo Paths</span>
-			</button>
-			<button class="menu-item" on:click={handleProbabilityConeToggle}>
-				<span class="checkbox">{probabilityConeEnabled ? '☑' : '☐'}</span>
-				<span>Probability Cone</span>
-			</button>
-			<button class="menu-item" on:click={handleStochasticDashboardToggle}>
-				<span class="checkbox">{stochasticDashboardEnabled ? '☑' : '☐'}</span>
-				<span>Parameters Dashboard</span>
 			</button>
 		</div>
 	</HeaderButton>
@@ -259,7 +181,6 @@
 	<!-- Timeframe selector -->
 	<HeaderButton bind:showMenu={showTimeframeMenu} alignMenu="left">
 		<div slot="content" class="button-content">
-			<i class="mdi mdi-finance timeframe-icon"></i>
 			<span>{selectedTimeframe}</span>
 		</div>
 		<div slot="menu" class="menu-content">
@@ -282,12 +203,12 @@
 
 <style>
 	.chart-header {
-		position: absolute;
-		top: 0;
-		left: 0;
-		right: 0;
+		position: relative;
 		z-index: 10;
 		display: flex;
+		box-sizing: border-box;
+		width: 100%;
+		flex: 0 0 30px;
 		flex-direction: row;
 		align-items: center;
 		gap: 10px;
@@ -321,11 +242,6 @@
 	.coin-logo {
 		width: 14px;
 		height: 14px;
-	}
-
-	.timeframe-icon {
-		font-size: 14px;
-		color: rgb(209, 213, 219);
 	}
 
 	.lab-icon {
@@ -368,21 +284,6 @@
 	.checkbox {
 		margin-right: 4px;
 		font-family: monospace;
-	}
-
-	.menu-separator {
-		height: 1px;
-		background: rgba(255, 255, 255, 0.1);
-		margin: 4px 0;
-	}
-
-	.menu-label {
-		color: #666;
-		font-size: 10px;
-		text-transform: uppercase;
-		padding: 4px 8px;
-		font-weight: 600;
-		letter-spacing: 0.5px;
 	}
 
 	.connection-button {

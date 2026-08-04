@@ -58,12 +58,11 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				volume: candle.volume || 0,
 
 				// Indicators - will be aggregated
-				tapeSpeed: candle.tapeSpeed || 0, // Sum of trades
-				openInterest: candle.openInterest || 0, // Take last value
-				perpImbalance: candle.perpImbalance || 0, // Sum for period
-				relativePerpImbalance: 0, // Will recalculate
+				tapeSpeed: candle.tapeSpeed ?? null,
+				openInterest: candle.openInterest ?? null,
+				perpImbalance: candle.perpImbalance ?? null,
+				relativePerpImbalance: candle.relativePerpImbalance ?? null,
 				premium: candle.premium || null, // Average
-				premiumCount: candle.premium ? 1 : 0, // Count for averaging
 
 				// Deviation bands - take last values
 				vwap: candle.vwap,
@@ -74,8 +73,8 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 
 				// Track constituent candles for proper aggregation
 				candleCount: 1,
-				perpImbalanceValues: [candle.perpImbalance || 0],
-				relativePerpImbalanceValues: [candle.relativePerpImbalance || 0]
+				tapeSpeedCount: candle.tapeSpeed == null ? 0 : 1,
+				premiumCount: candle.premium ? 1 : 0
 			});
 		} else {
 			// Update existing aggregated candle
@@ -88,22 +87,24 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			agg.volume += candle.volume || 0;
 
 			// Tape speed - sum all trades in the period
-			agg.tapeSpeed += candle.tapeSpeed || 0;
+			if (candle.tapeSpeed !== undefined && candle.tapeSpeed !== null) {
+				agg.tapeSpeed = (agg.tapeSpeed ?? 0) + candle.tapeSpeed;
+				agg.tapeSpeedCount++;
+			}
 
 			// Open Interest - take the last value in the period
 			if (candle.openInterest !== undefined && candle.openInterest !== null) {
 				agg.openInterest = candle.openInterest;
 			}
 
-			// Perp Imbalance - sum for the period
+			// Perp imbalance is cumulative, so the last available value is authoritative.
 			if (candle.perpImbalance !== undefined && candle.perpImbalance !== null) {
-				agg.perpImbalance += candle.perpImbalance;
-				agg.perpImbalanceValues.push(candle.perpImbalance);
+				agg.perpImbalance = candle.perpImbalance;
 			}
 
-			// Relative Perp Imbalance - average for the period (already normalized -1 to 1)
+			// Relative imbalance follows the same last-observation rule.
 			if (candle.relativePerpImbalance !== undefined && candle.relativePerpImbalance !== null) {
-				agg.relativePerpImbalanceValues.push(candle.relativePerpImbalance);
+				agg.relativePerpImbalance = candle.relativePerpImbalance;
 			}
 
 			// Premium - average over the period
@@ -135,18 +136,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			// Clean up temporary fields and finalize calculations
 			delete agg.premiumCount;
 			delete agg.candleCount;
-
-			// Calculate relative perp imbalance as average of normalized values
-			// This maintains the -1 to 1 scale properly
-			if (agg.relativePerpImbalanceValues && agg.relativePerpImbalanceValues.length > 0) {
-				// Average the already normalized values
-				const sum = agg.relativePerpImbalanceValues.reduce((a, b) => a + b, 0);
-				agg.relativePerpImbalance = sum / agg.relativePerpImbalanceValues.length;
-				// Clamp to -1 to 1 range just to be safe
-				agg.relativePerpImbalance = Math.max(-1, Math.min(1, agg.relativePerpImbalance));
-			}
-			delete agg.perpImbalanceValues;
-			delete agg.relativePerpImbalanceValues;
+			delete agg.tapeSpeedCount;
 
 			return agg;
 		})

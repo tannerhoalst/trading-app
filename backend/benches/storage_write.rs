@@ -19,7 +19,7 @@ fn bench_storage_append(c: &mut Criterion) {
                 let storage = DataStorage::new(dir.path(), settings).unwrap();
                 let base_ts = 1_700_000_000_000u64;
                 for i in 0..batch_size {
-                    let trade = StoredTrade::new(100_00, 1_000_000, false, base_ts + i);
+                    let trade = StoredTrade::new(10_000, 1_000_000, false, base_ts + i);
                     storage.add_trade(trade).unwrap();
                 }
                 drop(storage);

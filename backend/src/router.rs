@@ -675,6 +675,56 @@ fn parse_include_total(include_total: Option<bool>) -> bool {
     include_total.unwrap_or(true)
 }
 
+fn parse_date(date: &str) -> Result<NaiveDate, (StatusCode, Json<ApiError>)> {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "date must be YYYY-MM-DD".to_string(),
+            }),
+        )
+    })
+}
+
+fn validate_date_range(start: &str, end: &str) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let start_date = parse_date(start)?;
+    let end_date = parse_date(end)?;
+    if end_date < start_date {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "end date must be on or after start date".to_string(),
+            }),
+        ));
+    }
+
+    let range_days = end_date.signed_duration_since(start_date).num_days() + 1;
+    if range_days > MAX_RANGE_DAYS {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: format!("date range too large (max {} days)", MAX_RANGE_DAYS),
+            }),
+        ));
+    }
+
+    Ok(())
+}
+
+fn storage_error_response(err: TradingError) -> (StatusCode, Json<ApiError>) {
+    match err {
+        TradingError::InvalidTradeData(message) => {
+            (StatusCode::BAD_REQUEST, Json(ApiError { error: message }))
+        }
+        other => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                error: format!("Failed to load trades: {}", other),
+            }),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -791,55 +841,5 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
-}
-
-fn parse_date(date: &str) -> Result<NaiveDate, (StatusCode, Json<ApiError>)> {
-    NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(ApiError {
-                error: "date must be YYYY-MM-DD".to_string(),
-            }),
-        )
-    })
-}
-
-fn validate_date_range(start: &str, end: &str) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let start_date = parse_date(start)?;
-    let end_date = parse_date(end)?;
-    if end_date < start_date {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ApiError {
-                error: "end date must be on or after start date".to_string(),
-            }),
-        ));
-    }
-
-    let range_days = end_date.signed_duration_since(start_date).num_days() + 1;
-    if range_days > MAX_RANGE_DAYS {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(ApiError {
-                error: format!("date range too large (max {} days)", MAX_RANGE_DAYS),
-            }),
-        ));
-    }
-
-    Ok(())
-}
-
-fn storage_error_response(err: TradingError) -> (StatusCode, Json<ApiError>) {
-    match err {
-        TradingError::InvalidTradeData(message) => {
-            (StatusCode::BAD_REQUEST, Json(ApiError { error: message }))
-        }
-        other => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiError {
-                error: format!("Failed to load trades: {}", other),
-            }),
-        ),
     }
 }

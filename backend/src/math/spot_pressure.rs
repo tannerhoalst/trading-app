@@ -1,10 +1,20 @@
 use crate::math::types::SpotPressure;
 use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-const VOLATILITY_WINDOW: usize = 100; // Last 100 trades for volatility calculation
-const VOLATILITY_CONSTANT: f64 = 1.0; // 'c' constant from PDF
+const DEFAULT_VOLATILITY_WINDOW: usize = 100;
+const DEFAULT_VOLATILITY_CONSTANT: f64 = 1.0;
+
+/// Serializable state required to continue the cumulative Pecker spot-pressure metric.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SpotPressureSnapshot {
+    pub price_history: Vec<f64>,
+    pub cumulative_pressure: f64,
+    pub mid_price: f64,
+    pub volatility_k: f64,
+}
 
 /// Calculates Spot Pressure indicator from PDF specification
 /// Formula: Signed Volume × (1 + k × Deviation)
@@ -15,15 +25,29 @@ pub struct SpotPressureCalculator {
     cumulative_pressure: Arc<RwLock<f64>>,
     mid_price: Arc<RwLock<f64>>,
     volatility_k: Arc<RwLock<f64>>,
+    volatility_window: usize,
+    volatility_constant: f64,
+}
+
+impl Default for SpotPressureCalculator {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SpotPressureCalculator {
     pub fn new() -> Self {
+        Self::with_config(DEFAULT_VOLATILITY_WINDOW, DEFAULT_VOLATILITY_CONSTANT)
+    }
+
+    pub fn with_config(volatility_window: usize, volatility_constant: f64) -> Self {
         Self {
-            price_history: Arc::new(RwLock::new(VecDeque::with_capacity(VOLATILITY_WINDOW))),
+            price_history: Arc::new(RwLock::new(VecDeque::with_capacity(volatility_window))),
             cumulative_pressure: Arc::new(RwLock::new(0.0)),
             mid_price: Arc::new(RwLock::new(0.0)),
             volatility_k: Arc::new(RwLock::new(1.0)),
+            volatility_window,
+            volatility_constant,
         }
     }
 
@@ -50,7 +74,7 @@ impl SpotPressureCalculator {
         {
             let mut history = self.price_history.write();
             history.push_back(price);
-            if history.len() > VOLATILITY_WINDOW {
+            if history.len() > self.volatility_window {
                 let _ = history.pop_front();
             }
         }
@@ -60,7 +84,7 @@ impl SpotPressureCalculator {
 
         // Calculate k = c / σ (inversely proportional to volatility)
         let k = if volatility > 0.0 {
-            VOLATILITY_CONSTANT / volatility
+            self.volatility_constant / volatility
         } else {
             1.0
         };
@@ -136,6 +160,39 @@ impl SpotPressureCalculator {
     pub fn reset(&self) {
         *self.cumulative_pressure.write() = 0.0;
         self.price_history.write().clear();
+        *self.volatility_k.write() = 1.0;
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> SpotPressureSnapshot {
+        SpotPressureSnapshot {
+            price_history: self.price_history.read().iter().copied().collect(),
+            cumulative_pressure: *self.cumulative_pressure.read(),
+            mid_price: *self.mid_price.read(),
+            volatility_k: *self.volatility_k.read(),
+        }
+    }
+
+    /// Restore a checkpoint after the caller has validated its session and schema.
+    pub fn restore(&self, snapshot: &SpotPressureSnapshot) -> bool {
+        if !snapshot.cumulative_pressure.is_finite()
+            || !snapshot.mid_price.is_finite()
+            || !snapshot.volatility_k.is_finite()
+            || snapshot.volatility_k < 0.0
+            || snapshot.price_history.len() > self.volatility_window
+            || snapshot
+                .price_history
+                .iter()
+                .any(|price| !price.is_finite() || *price <= 0.0)
+        {
+            return false;
+        }
+
+        *self.price_history.write() = snapshot.price_history.iter().copied().collect();
+        *self.cumulative_pressure.write() = snapshot.cumulative_pressure;
+        *self.mid_price.write() = snapshot.mid_price;
+        *self.volatility_k.write() = snapshot.volatility_k;
+        true
     }
 }
 
@@ -182,5 +239,23 @@ mod tests {
         // With identical prices, volatility should be 0
         let pressure = calculator.current_pressure();
         assert_eq!(pressure.volatility_k, 1.0); // k = c/0 defaults to 1.0
+    }
+
+    #[test]
+    fn snapshot_round_trip_preserves_pressure() {
+        let original = SpotPressureCalculator::new();
+        let _ = original.process_trade(100.0, 2.0, true, 99.0, 101.0);
+        let snapshot = original.snapshot();
+
+        let restored = SpotPressureCalculator::new();
+        assert!(restored.restore(&snapshot));
+        let restored_pressure = restored.current_pressure();
+        let original_pressure = original.current_pressure();
+        assert_eq!(restored_pressure.value, original_pressure.value);
+        assert_eq!(
+            restored_pressure.volatility_k,
+            original_pressure.volatility_k
+        );
+        assert_eq!(restored_pressure.mid_price, original_pressure.mid_price);
     }
 }

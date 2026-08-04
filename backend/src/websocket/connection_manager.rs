@@ -40,6 +40,12 @@ pub struct ConnectionState {
     pub last_gap_fill_end: u64,
 }
 
+impl Default for ConnectionState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ConnectionState {
     pub fn new() -> Self {
         Self {
@@ -168,7 +174,7 @@ mod tests {
         );
 
         let result = manager.fill_gap(1000, 2000).await;
-        let err = result.err().expect("expected rate limit error");
+        let err = result.expect_err("expected rate limit error");
         assert!(matches!(err, TradingError::RateLimitExceeded(_)));
 
         let state = manager.get_state().await;

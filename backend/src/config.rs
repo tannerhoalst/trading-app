@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 /// Main configuration for the trading backend
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub server: ServerConfig,
     pub binance: BinanceConfig,
@@ -18,18 +19,18 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub ws_port: u16,
-    pub max_connections: usize,
-    pub connection_timeout_secs: u64,
-    pub request_timeout_secs: u64,
     pub ws_lag_disconnect_threshold: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BinanceConfig {
+    pub symbol: String,
     pub spot_ws_url: String,
     pub futures_ws_url: String,
     pub spot_api_base_url: String,
@@ -37,45 +38,55 @@ pub struct BinanceConfig {
     pub reconnect_delay_ms: u64,
     pub max_reconnect_delay_ms: u64,
     pub heartbeat_interval_secs: u64,
-    pub api_key: Option<String>,
-    pub api_secret: Option<String>,
+    pub reconnect_backoff_factor: f64,
+    pub reconnect_reset_after_secs: u64,
+    pub connection_timeout_secs: u64,
+    pub pong_timeout_secs: u64,
+    pub max_backfill_window_ms: u64,
+}
+
+impl BinanceConfig {
+    #[must_use]
+    pub fn spot_stream_url(&self) -> String {
+        self.spot_ws_url
+            .replace("{symbol}", &self.symbol.to_ascii_lowercase())
+    }
+
+    #[must_use]
+    pub fn futures_stream_url(&self) -> String {
+        self.futures_ws_url
+            .replace("{symbol}", &self.symbol.to_ascii_lowercase())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StorageConfig {
     pub data_dir: PathBuf,
-    pub compression_enabled: bool,
-    pub compression_level: u32,
     pub buffer_size: usize,
     pub flush_interval_secs: u64,
     pub fsync_on_flush: bool,
-    pub use_binary_format: bool,
-    pub archive_after_days: u32,
-    pub cleanup_after_days: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PerformanceConfig {
     pub channel_buffer_size: usize,
-    pub max_buffer_size: usize,
-    pub worker_threads: usize,
-    pub async_runtime_threads: usize,
-    pub enable_profiling: bool,
     pub memory_limit_mb: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MonitoringConfig {
     pub metrics_enabled: bool,
     pub metrics_port: u16,
     pub health_check_interval_secs: u64,
     pub log_level: String,
     pub log_format: LogFormat,
-    pub enable_jaeger: bool,
-    pub jaeger_endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct SecurityConfig {
     pub admin_token: Option<String>,
     pub metrics_token: Option<String>,
@@ -103,6 +114,7 @@ impl SecurityConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TradingConfig {
     pub candle_interval_secs: u64,
     pub volatility_window: usize,
@@ -113,6 +125,7 @@ pub struct TradingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataManagementConfig {
     pub enable_daily_reconciliation: bool,
     /// Expected publish time for Binance daily aggregated trades (HH:MM in UTC)
@@ -136,40 +149,31 @@ impl Default for Config {
                 host: "127.0.0.1".to_string(),
                 port: 3000,
                 ws_port: 3001,
-                max_connections: 100,
-                connection_timeout_secs: 30,
-                request_timeout_secs: 10,
                 ws_lag_disconnect_threshold: 5,
             },
             binance: BinanceConfig {
-                spot_ws_url: "wss://stream.binance.com:9443/ws/btcusdt@trade".to_string(),
-                futures_ws_url: "wss://fstream.binance.com/stream?streams=btcusdt@trade"
-                    .to_string(),
+                symbol: "BTCUSDT".to_string(),
+                spot_ws_url: "wss://stream.binance.com:9443/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@depth@100ms".to_string(),
+                futures_ws_url: "wss://fstream.binance.com/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@markPrice/{symbol}@forceOrder".to_string(),
                 spot_api_base_url: "https://api.binance.com".to_string(),
                 api_base_url: "https://fapi.binance.com".to_string(),
                 reconnect_delay_ms: 500,
                 max_reconnect_delay_ms: 30000,
                 heartbeat_interval_secs: 60,
-                api_key: None,
-                api_secret: None,
+                reconnect_backoff_factor: 2.0,
+                reconnect_reset_after_secs: 600,
+                connection_timeout_secs: 30,
+                pong_timeout_secs: 10,
+                max_backfill_window_ms: 3_600_000,
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("trade_data"),
-                compression_enabled: true,
-                compression_level: 6,
                 buffer_size: 1000,
                 flush_interval_secs: 30,
                 fsync_on_flush: false,
-                use_binary_format: true,
-                archive_after_days: 7,
-                cleanup_after_days: 30,
             },
             performance: PerformanceConfig {
                 channel_buffer_size: 1000,
-                max_buffer_size: 10080, // 7 days of 1-min candles
-                worker_threads: 2,
-                async_runtime_threads: 4,
-                enable_profiling: false,
                 memory_limit_mb: 200, // Raspberry Pi constraint
             },
             monitoring: MonitoringConfig {
@@ -178,8 +182,6 @@ impl Default for Config {
                 health_check_interval_secs: 60,
                 log_level: "info".to_string(),
                 log_format: LogFormat::Compact,
-                enable_jaeger: false,
-                jaeger_endpoint: None,
             },
             security: SecurityConfig {
                 admin_token: None,
@@ -208,7 +210,7 @@ impl Default for Config {
 impl Config {
     /// Load configuration from file
     pub fn from_file(path: &str) -> Result<Self> {
-        let contents = std::fs::read_to_string(path).map_err(|e| TradingError::StorageError(e))?;
+        let contents = std::fs::read_to_string(path).map_err(TradingError::StorageError)?;
 
         let config: Config = toml::from_str(&contents)
             .map_err(|e| TradingError::ConfigError(format!("Failed to parse config: {}", e)))?;
@@ -256,16 +258,20 @@ impl Config {
             self.monitoring.log_level = log_level;
         }
 
-        if let Ok(api_key) = std::env::var("BINANCE_API_KEY") {
-            self.binance.api_key = Some(api_key);
-        }
-
-        if let Ok(api_secret) = std::env::var("BINANCE_API_SECRET") {
-            self.binance.api_secret = Some(api_secret);
-        }
-
         if let Ok(spot_api_base_url) = std::env::var("BINANCE_SPOT_API_BASE_URL") {
             self.binance.spot_api_base_url = spot_api_base_url;
+        }
+        if let Ok(futures_api_base_url) = std::env::var("BINANCE_FUTURES_API_BASE_URL") {
+            self.binance.api_base_url = futures_api_base_url;
+        }
+        if let Ok(symbol) = std::env::var("BINANCE_SYMBOL") {
+            self.binance.symbol = symbol;
+        }
+        if let Ok(spot_ws_url) = std::env::var("BINANCE_SPOT_WS_URL") {
+            self.binance.spot_ws_url = spot_ws_url;
+        }
+        if let Ok(futures_ws_url) = std::env::var("BINANCE_FUTURES_WS_URL") {
+            self.binance.futures_ws_url = futures_ws_url;
         }
 
         if let Ok(admin_token) = std::env::var("TRADING_ADMIN_TOKEN") {
@@ -319,6 +325,16 @@ impl Config {
                     .to_string(),
             ));
         }
+        for (name, token) in [
+            ("security.admin_token", &self.security.admin_token),
+            ("security.metrics_token", &self.security.metrics_token),
+        ] {
+            if token.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                return Err(TradingError::ConfigError(format!(
+                    "{name} must be omitted or contain a non-empty token"
+                )));
+            }
+        }
 
         let tls_enabled =
             self.security.tls_cert_path.is_some() && self.security.tls_key_path.is_some();
@@ -351,12 +367,6 @@ impl Config {
         }
 
         // Validate storage
-        if self.storage.compression_level > 9 {
-            return Err(TradingError::ConfigError(
-                "Compression level must be between 0 and 9".to_string(),
-            ));
-        }
-
         if self.storage.buffer_size == 0 {
             return Err(TradingError::ConfigError(
                 "Buffer size must be greater than 0".to_string(),
@@ -369,13 +379,56 @@ impl Config {
             ));
         }
 
-        // Validate performance
-        if self.performance.worker_threads == 0 {
+        if self.binance.symbol.trim().is_empty()
+            || !self
+                .binance
+                .symbol
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric())
+        {
             return Err(TradingError::ConfigError(
-                "Worker threads must be greater than 0".to_string(),
+                "binance.symbol must contain only ASCII letters and digits".to_string(),
+            ));
+        }
+        for (name, url) in [
+            ("binance.spot_ws_url", &self.binance.spot_ws_url),
+            ("binance.futures_ws_url", &self.binance.futures_ws_url),
+        ] {
+            if !url.starts_with("wss://") && !url.starts_with("ws://") {
+                return Err(TradingError::ConfigError(format!(
+                    "{name} must use ws:// or wss://"
+                )));
+            }
+            if !url.contains("{symbol}") {
+                return Err(TradingError::ConfigError(format!(
+                    "{name} must contain the {{symbol}} placeholder"
+                )));
+            }
+        }
+        for (name, url) in [
+            ("binance.spot_api_base_url", &self.binance.spot_api_base_url),
+            ("binance.api_base_url", &self.binance.api_base_url),
+        ] {
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(TradingError::ConfigError(format!(
+                    "{name} must use http:// or https://"
+                )));
+            }
+        }
+        if self.binance.reconnect_delay_ms == 0
+            || self.binance.max_reconnect_delay_ms < self.binance.reconnect_delay_ms
+            || self.binance.reconnect_backoff_factor < 1.0
+            || self.binance.heartbeat_interval_secs == 0
+            || self.binance.connection_timeout_secs == 0
+            || self.binance.pong_timeout_secs == 0
+            || self.binance.max_backfill_window_ms == 0
+        {
+            return Err(TradingError::ConfigError(
+                "Binance reconnect, heartbeat, timeout, and backfill settings must be positive and internally consistent".to_string(),
             ));
         }
 
+        // Validate performance
         if self.performance.memory_limit_mb < 50 {
             return Err(TradingError::ConfigError(
                 "Memory limit must be at least 50MB".to_string(),
@@ -388,6 +441,27 @@ impl Config {
                 "Candle interval must be greater than 0".to_string(),
             ));
         }
+        if self.trading.volatility_window < 2 {
+            return Err(TradingError::ConfigError(
+                "trading.volatility_window must be at least 2".to_string(),
+            ));
+        }
+        if !self.trading.spot_pressure_constant.is_finite()
+            || self.trading.spot_pressure_constant <= 0.0
+            || !self.trading.deviation_band_multiplier.is_finite()
+            || self.trading.deviation_band_multiplier <= 0.0
+        {
+            return Err(TradingError::ConfigError(
+                "trading spot-pressure and deviation-band constants must be positive".to_string(),
+            ));
+        }
+        let _ = NaiveTime::parse_from_str(&self.trading.vwap_session_start_utc, "%H:%M").map_err(
+            |_| {
+                TradingError::ConfigError(
+                    "trading.vwap_session_start_utc must be HH:MM (24h)".to_string(),
+                )
+            },
+        )?;
 
         if self.trading.book_balance_range_pct <= 0.0 || self.trading.book_balance_range_pct > 100.0
         {
@@ -421,7 +495,7 @@ impl Config {
         let contents = toml::to_string_pretty(self)
             .map_err(|e| TradingError::ConfigError(format!("Failed to serialize config: {}", e)))?;
 
-        std::fs::write(path, contents).map_err(|e| TradingError::StorageError(e))?;
+        std::fs::write(path, contents).map_err(TradingError::StorageError)?;
 
         Ok(())
     }
@@ -437,4 +511,41 @@ pub fn generate_default_config(path: &str) -> Result<()> {
     config.save(path)?;
     tracing::info!("Generated default configuration at {}", path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn symbol_is_rendered_into_both_stream_templates() {
+        let mut config = Config::default();
+        config.binance.symbol = "ETHUSDT".to_string();
+        assert!(config.binance.spot_stream_url().contains("ethusdt@trade"));
+        assert!(config
+            .binance
+            .futures_stream_url()
+            .contains("ethusdt@forceOrder"));
+    }
+
+    #[test]
+    fn websocket_template_without_symbol_is_rejected() {
+        let mut config = Config::default();
+        config.binance.spot_ws_url = "wss://example.test/stream".to_string();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn unknown_configuration_fields_are_rejected() {
+        let mut serialized = toml::to_string(&Config::default()).expect("serialize default config");
+        serialized.push_str("unknown_setting = true\n");
+        assert!(toml::from_str::<Config>(&serialized).is_err());
+    }
+
+    #[test]
+    fn configured_tokens_must_not_be_blank() {
+        let mut config = Config::default();
+        config.security.admin_token = Some("   ".to_string());
+        assert!(config.validate().is_err());
+    }
 }

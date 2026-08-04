@@ -5,6 +5,11 @@
  * Single source of truth for all chart data (candles, indicators, etc.)
  */
 
+const chartDebugEnabled = import.meta.env?.DEV && import.meta.env?.VITE_CHART_DEBUG === 'true';
+const debug = (...args) => {
+	if (chartDebugEnabled) console.debug(...args);
+};
+
 export class DataSeries {
 	constructor(options = {}) {
 		this.maxLength = options.maxLength || 10080; // 1 week of minute data
@@ -42,11 +47,11 @@ export class DataSeries {
 	 * Load multiple bars at once (bulk load)
 	 */
 	loadBars(bars, autoFillGaps = false) {
-		console.log('[DataSeries.loadBars] Loading', bars.length, 'bars, autoFillGaps:', autoFillGaps);
+		debug('[DataSeries.loadBars] Loading', bars.length, 'bars, autoFillGaps:', autoFillGaps);
 
 		// Log first few bars to see their timestamps
 		if (bars.length > 0) {
-			console.log(
+			debug(
 				'[DataSeries.loadBars] First 5 bars:',
 				bars.slice(0, 5).map((b) => ({
 					time: b.time,
@@ -55,7 +60,7 @@ export class DataSeries {
 					close: b.close
 				}))
 			);
-			console.log(
+			debug(
 				'[DataSeries.loadBars] Last 5 bars:',
 				bars.slice(-5).map((b) => ({
 					time: b.time,
@@ -81,7 +86,7 @@ export class DataSeries {
 		bars.forEach((bar) => this.addBar(bar));
 
 		// Check for time gaps after adding
-		console.log('[DataSeries.loadBars] After adding bars, data length:', this.data.length);
+		debug('[DataSeries.loadBars] After adding bars, data length:', this.data.length);
 		if (this.data.length > 1) {
 			const gaps = [];
 			for (let i = 1; i < Math.min(10, this.data.length); i++) {
@@ -103,7 +108,7 @@ export class DataSeries {
 
 		// Auto-fill gaps if enabled and we have enough data
 		if (autoFillGaps && this.data.length > 1) {
-			console.log('[DataSeries.loadBars] Calling fillGaps...');
+			debug('[DataSeries.loadBars] Calling fillGaps...');
 			this.fillGaps(60000); // Fill 1-minute gaps
 		}
 	}

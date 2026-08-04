@@ -266,9 +266,8 @@ impl BookTickerStorage {
         }
 
         let start_dt =
-            DateTime::<Utc>::from_timestamp_millis(start_ms as i64).unwrap_or_else(|| Utc::now());
-        let end_dt =
-            DateTime::<Utc>::from_timestamp_millis(end_ms as i64).unwrap_or_else(|| Utc::now());
+            DateTime::<Utc>::from_timestamp_millis(start_ms as i64).unwrap_or_else(Utc::now);
+        let end_dt = DateTime::<Utc>::from_timestamp_millis(end_ms as i64).unwrap_or_else(Utc::now);
         let mut date = start_dt.date_naive();
         let end_date = end_dt.date_naive();
 
@@ -296,7 +295,7 @@ impl BookTickerStorage {
                 for path in files {
                     let file = File::open(&path).map_err(TradingError::StorageError)?;
                     let reader = BufReader::new(file);
-                    for line in reader.lines().flatten() {
+                    for line in reader.lines().map_while(std::result::Result::ok) {
                         let snapshot: BookTickerSnapshot =
                             serde_json::from_str(&line).map_err(|e| {
                                 TradingError::StorageError(std::io::Error::new(
@@ -400,8 +399,8 @@ impl BookTickerStorage {
     }
 
     fn file_path(data_dir: &Path, timestamp_ms: u64, market: BookTickerMarket) -> PathBuf {
-        let dt = DateTime::<Utc>::from_timestamp_millis(timestamp_ms as i64)
-            .unwrap_or_else(|| Utc::now());
+        let dt =
+            DateTime::<Utc>::from_timestamp_millis(timestamp_ms as i64).unwrap_or_else(Utc::now);
         let date = dt.format("%Y-%m-%d").to_string();
         let hour = dt.format("%H").to_string();
         let dir = data_dir.join(&date);

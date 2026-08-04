@@ -1,7 +1,91 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// Origin and fidelity of a metric carried by a historical or live row.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetricSource {
+    #[default]
+    Unavailable,
+    FuturesKline,
+    PairedKlines,
+    OpenInterestHistory,
+    LiveStream,
+    PersistedLive,
+}
+
+impl MetricSource {
+    #[must_use]
+    pub const fn is_available(self) -> bool {
+        !matches!(self, Self::Unavailable)
+    }
+}
+
+/// Per-field provenance prevents consumers from treating absent event history as a real zero.
+#[derive(Debug, Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DataProvenance {
+    pub candle: MetricSource,
+    pub bands: MetricSource,
+    pub tape_speed: MetricSource,
+    pub perp_imbalance: MetricSource,
+    pub premium: MetricSource,
+    pub open_interest: MetricSource,
+    pub spot_pressure: MetricSource,
+    pub book_balance: MetricSource,
+    pub liquidation_delta: MetricSource,
+}
+
+impl DataProvenance {
+    #[must_use]
+    pub const fn live() -> Self {
+        Self {
+            candle: MetricSource::LiveStream,
+            bands: MetricSource::LiveStream,
+            tape_speed: MetricSource::LiveStream,
+            perp_imbalance: MetricSource::LiveStream,
+            premium: MetricSource::LiveStream,
+            open_interest: MetricSource::LiveStream,
+            spot_pressure: MetricSource::LiveStream,
+            book_balance: MetricSource::LiveStream,
+            liquidation_delta: MetricSource::LiveStream,
+        }
+    }
+
+    pub fn mark_persisted(&mut self) {
+        for source in [
+            &mut self.candle,
+            &mut self.bands,
+            &mut self.tape_speed,
+            &mut self.perp_imbalance,
+            &mut self.premium,
+            &mut self.open_interest,
+            &mut self.spot_pressure,
+            &mut self.book_balance,
+            &mut self.liquidation_delta,
+        ] {
+            if *source == MetricSource::LiveStream {
+                *source = MetricSource::PersistedLive;
+            }
+        }
+    }
+}
+
+/// Complete one-minute exchange kline inputs used for deterministic flow reconstruction.
+#[derive(Debug, Clone)]
+pub struct HistoricalMinute {
+    pub open_time_ms: u64,
+    pub candle: Candle,
+    pub number_of_trades: u64,
+    pub taker_buy_quote_volume: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HistoricalOpenInterest {
+    pub timestamp_ms: u64,
+    pub value: f64,
+}
 
 /// Price candle with OHLCV data
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Candle {
     pub open: f64,
     pub high: f64,
@@ -11,7 +95,7 @@ pub struct Candle {
     pub spot_close: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DeviationBand {
     #[serde(serialize_with = "serialize_finite_f64")]
     pub vwap: f64,
@@ -39,13 +123,13 @@ where
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TapeSpeed {
     pub number_of_trades: u64,
     pub relative_tape_speed: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PerpImbalance {
     pub perp_imbalance: f64,
     pub relative_perp_imbalance: f64,
@@ -55,7 +139,7 @@ pub struct PerpImbalance {
     pub spot_volume_delta: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PremiumIndex {
     pub premium: f64,
     pub relative_premium: f64,
@@ -63,7 +147,7 @@ pub struct PremiumIndex {
 
 /// Spot Pressure indicator from PDF - measures cumulative impact of spot trades
 /// adjusted for price deviation from mid-price
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct SpotPressure {
     pub value: f64,          // Cumulative hybrid delta
     pub relative_value: f64, // Normalized 0-100
@@ -72,7 +156,7 @@ pub struct SpotPressure {
 }
 
 /// Book Balance indicator - imbalance between buy/sell orders within 5% range
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct BookBalance {
     pub balance_pct: f64,     // -100 to +100, positive = buying pressure
     pub total_bid_value: f64, // Sum of bid values within 5%
@@ -81,7 +165,7 @@ pub struct BookBalance {
 }
 
 /// Liquidation Delta - tracks forced position closures
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct LiquidationDelta {
     pub cumulative_delta: f64,  // Cumulative signed liquidation volume
     pub buy_liquidations: f64,  // Total buy-side liquidations
@@ -89,34 +173,8 @@ pub struct LiquidationDelta {
     pub relative_delta: f64,    // Normalized -1 to 1
 }
 
-#[cfg(feature = "quant-lab")]
-/// TPO Profile summary for WebSocket transmission
-#[derive(Debug, Clone, Serialize, Default)]
-pub struct TpoSummary {
-    pub poc: f64, // Point of Control price
-    pub value_area_high: f64,
-    pub value_area_low: f64,
-    pub initial_balance_high: f64,
-    pub initial_balance_low: f64,
-    pub current_period: char,
-    pub total_tpos: u32,
-}
-
-#[cfg(feature = "quant-lab")]
-/// Volume Profile summary for WebSocket transmission
-#[derive(Debug, Clone, Serialize, Default)]
-pub struct VolumeProfileSummary {
-    pub poc: f64, // Volume Point of Control
-    pub value_area_high: f64,
-    pub value_area_low: f64,
-    pub total_volume: f64,
-    pub delta: f64, // Total buy - sell volume
-    pub high_volume_nodes: Vec<f64>,
-    pub low_volume_nodes: Vec<f64>,
-}
-
 /// Complete trading data with all indicators
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
     pub candle_open_time: u64,
     pub current_time: u64,
@@ -130,4 +188,9 @@ pub struct TotalData {
     pub liquidations: LiquidationDelta,
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
+    #[serde(default)]
+    pub provenance: DataProvenance,
+    /// True when the row contains authoritative OHLCV data but no reconstructed trade-flow metrics.
+    #[serde(default)]
+    pub price_only: bool,
 }

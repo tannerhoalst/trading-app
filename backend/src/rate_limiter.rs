@@ -160,6 +160,10 @@ impl RateLimiterManager {
             RateLimiter::new("binance_oi", 100, 60), // Weight: 1
         );
         let _ = limiters.insert(
+            "/fapi/v1/klines".to_string(),
+            RateLimiter::new("binance_futures_klines", 100, 60),
+        );
+        let _ = limiters.insert(
             "/futures/data/openInterestHist".to_string(),
             RateLimiter::new("binance_oi_hist", 60, 60), // Weight: 1
         );
@@ -169,8 +173,16 @@ impl RateLimiterManager {
             RateLimiter::new("binance_spot_trades", 20, 60), // Weight: 10
         );
         let _ = limiters.insert(
+            "/api/v3/klines".to_string(),
+            RateLimiter::new("binance_spot_klines", 100, 60),
+        );
+        let _ = limiters.insert(
             "/api/v3/ticker/bookTicker".to_string(),
             RateLimiter::new("binance_spot_book", 120, 60), // Weight: 1
+        );
+        let _ = limiters.insert(
+            "/api/v3/depth".to_string(),
+            RateLimiter::new("binance_spot_depth", 4, 60), // Limit 5000 has high request weight
         );
         let _ = limiters.insert(
             "/fapi/v1/ticker/bookTicker".to_string(),
@@ -228,7 +240,6 @@ impl RateLimiterManager {
     }
 }
 
-#[cfg(test)]
 #[cfg(test)]
 mod tests {
     use super::*;

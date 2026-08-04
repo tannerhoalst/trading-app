@@ -25,6 +25,8 @@ where
 pub struct SegmentTree<T> {
     size: usize,
     tree: Vec<Node<T>>,
+    min_default: T,
+    max_default: T,
 }
 
 impl<T> SegmentTree<T>
@@ -42,12 +44,35 @@ where
             };
             2 * size
         ];
-        Self { size, tree }
+        Self {
+            size,
+            tree,
+            min_default,
+            max_default,
+        }
     }
 
     pub fn update(&mut self, pos: usize, value: T) {
         let mut idx = self.size + pos;
         self.tree[idx] = Node::new(value, pos);
+        idx /= 2;
+        while idx >= 1 {
+            self.tree[idx] = Self::combine(self.tree[2 * idx], self.tree[2 * idx + 1]);
+            if idx == 1 {
+                break;
+            }
+            idx /= 2;
+        }
+    }
+
+    pub fn clear(&mut self, pos: usize) {
+        let mut idx = self.size + pos;
+        self.tree[idx] = Node {
+            min_val: self.min_default,
+            min_idx: pos,
+            max_val: self.max_default,
+            max_idx: pos,
+        };
         idx /= 2;
         while idx >= 1 {
             self.tree[idx] = Self::combine(self.tree[2 * idx], self.tree[2 * idx + 1]);

@@ -10,25 +10,22 @@ cross-venue dashboard.
 | Metric | Backend | Frontend | Important caveat / next step |
 | --- | --- | --- | --- |
 | One-minute OHLCV | Implemented | Implemented | PDF calls for five-minute display; UI can aggregate to 5m |
-| Tape speed | Trade count per candle | Implemented | Define whether spot and perp trades should remain combined |
-| Perp/spot imbalance | Cumulative quote-volume delta difference | Implemented | Uses Binance for both legs, not Bybit minus Bitstamp |
-| Premium | Perp price divided by spot price | Implemented | Confirm ratio versus spread presentation |
-| Open interest | Current OI plus rolling normalization | Implemented | Poll/backfill cadence should be visible in UI health |
-| Spot pressure | Implemented in candle model | Not displayed | Validate reset policy and volatility weighting against reference |
-| Book balance | Best-bid/best-ask proxy only | Not displayed | PDF requires full depth within 5%; ingest a depth stream before labeling this complete |
-| Liquidation delta | Binance forced-order feed | Not displayed | Confirm buy/sell liquidation sign convention with fixtures |
+| Tape speed | Underlying perpetual trade count per candle | Implemented with weekly history | Live aggregate messages use first/last trade IDs; history uses futures kline trade count |
+| Perp/spot imbalance | Cumulative quote-volume delta difference | Implemented with weekly history | Uses Binance for both legs, not Bybit minus Bitstamp |
+| Premium | Perp price divided by spot price | Implemented with weekly history | Confirm ratio versus spread presentation |
+| Open interest | Live OI plus five-minute historical samples | Implemented with provenance | Historical values are five-minute observations held forward |
+| Spot pressure | Implemented and broadcast as USDT notional | Dedicated visualization pending | Weekly state and completed live minutes are persisted |
+| Book balance | Sequenced Binance spot depth plus REST snapshot | Dedicated visualization pending | Uses configured depth band (5% by default); resyncs on sequence gaps |
+| Liquidation delta | Forced-order filled quantity × price, signed by side | Dedicated visualization pending | BUY is positive and SELL is negative; cumulative within the weekly dashboard session |
 | VWAP and deviation bands | Implemented | Implemented | Current reset logic is Monday 13:30 UTC; clarify daylight-saving policy |
 | Order-book visualization | Not implemented | Not implemented | Requires a maintained depth book, throttled snapshots, and persistent-block rules |
-| TPO / volume profile | Experimental `quant-lab` feature | Experimental controls | Keep outside the core build until contracts and tests stabilize |
 | Screenshot notification | Not implemented | Dashboard is renderable | Add a separate capture/notifier service after the dashboard is deterministic |
 
 ## Recommended sequence
 
-1. Make the existing BTC pipeline deterministic: version the WebSocket schema, unify timestamp
-   units, and add recorded replay tests for every live event type.
-2. Finish the four decision metrics already present in backend state: spot pressure, book balance,
-   liquidation delta, and open-interest health.
-3. Add full order-book depth only after memory and bandwidth are measured on the target Pi.
+1. Add recorded replay fixtures for spot depth and liquidation events, including forced resync.
+2. Finish open-interest health and expose stale/source status for every decision metric.
+3. Measure depth memory, bandwidth, and CPU usage on the target Pi.
 4. Add a headless screenshot worker with a stable viewport and explicit readiness signal.
 5. Deliver images through a provider adapter (for example, a private bot or push service) with
    credentials supplied only through environment variables.
@@ -38,3 +35,35 @@ cross-venue dashboard.
 A metric is complete only when it has a documented venue and formula, explicit units and reset
 policy, invalid/stale-data behavior, a fixture-backed backend test, and a frontend rendering test
 or deterministic screenshot.
+
+## Cumulative metric lifecycle
+
+The PDF defines the spot-pressure formula, cumulative liquidation delta, and the Monday 13:30 UTC
+weekly VWAP reset. It does not explicitly define restart or stale-data behavior for spot pressure
+and liquidation delta. The following rules are therefore repository policy, chosen to make the
+dashboard deterministic; they are not additional claims about Pecker's original implementation.
+
+- The configured `trading.vwap_session_start_utc` is the Monday UTC boundary for VWAP, spot
+  pressure, and liquidation delta. The default is `13:30`. Crossing it resets both cumulative flow
+  values and the spot-pressure volatility window.
+- The backend atomically checkpoints cumulative flow state to `flow_metrics.v2.json` in
+  `storage.data_dir` every ten seconds and during graceful shutdown. A restart in the same session
+  restores the checkpoint. A checkpoint from another session, a future timestamp, an unsupported
+  schema, or invalid numeric state is rejected. An abrupt power loss can discard at most the events
+  since the most recent checkpoint.
+- Startup does not replay spot-only storage into synchronized futures/spot analytics. Instead it
+  pairs closed one-minute Binance futures and spot klines for the weekly session. Exchange trade
+  count initializes tape speed; taker-buy and total quote volume initialize both CVD legs and perp
+  imbalance; paired closes initialize premium; five-minute history initializes OI. Each field has
+  explicit provenance. Completed live minute rows are appended locally and enrich the corresponding
+  exchange row after restart, while unavailable event-only history stays blank. Checkpoint schema v2
+  intentionally rejects state created under the former asymmetric replay semantics.
+- Spot pressure updates only after a valid spot trade when a valid best bid and ask are available.
+  The UI marks it stale after 15 seconds without an update, and disconnected whenever the market
+  WebSocket is disconnected. The last value remains visible but dimmed; it is never silently
+  replaced with zero.
+- Book balance follows the same 15-second active-feed timeout. The backend stops deriving it while
+  a sequence gap is being repaired and resumes after a fresh REST snapshot plus buffered deltas.
+- Liquidation events are naturally sparse. No event age can prove that feed is stale, so the UI
+  reports `awaiting-event` until the first forced order and otherwise relies on futures/WebSocket
+  connection health. It retains the cumulative value during periods with no liquidations.

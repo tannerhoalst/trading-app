@@ -41,6 +41,7 @@ Prerequisites: Rust 1.85 or newer and Node.js 22 or newer.
 
 ```bash
 # Backend: build and run all tests from the repository root
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features
 cargo run -p backend
 
@@ -74,8 +75,15 @@ VITE_WS_URL=wss://market-data.example.com/ws npm run dev
 | `http://127.0.0.1:3000/health` | Health report |
 | `http://127.0.0.1:9090/metrics` | Prometheus metrics |
 
-Detailed backend contracts are in [backend/docs/contracts.md](backend/docs/contracts.md).
-Raspberry Pi notes are in [scripts/PI_SETUP.md](scripts/PI_SETUP.md).
+## Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [Pecker dashboard specification](backend/pecker_dashboard.pdf) | Authoritative strategy source |
+| [Strategy status](docs/strategy-status.md) | Implemented metrics, proxies, and remaining work |
+| [Backend contracts](backend/docs/contracts.md) | REST, WebSocket, storage, and buffer invariants |
+| [Metrics audit](backend/docs/metrics_audit.md) | Instrumentation sources and known gaps |
+| [Raspberry Pi runbook](scripts/PI_SETUP.md) | Deployment, VPN, service, and update procedure |
 
 ## Repository layout
 
@@ -83,8 +91,7 @@ Raspberry Pi notes are in [scripts/PI_SETUP.md](scripts/PI_SETUP.md).
 backend/                  Rust collector, analytics, persistence, and APIs
 frontend/                 SvelteKit dashboard and custom canvas chart engine
 docs/                     Strategy coverage and engineering decisions
-scripts/                  Raspberry Pi operations scripts
-notes/                    Auction-market reference material
+scripts/                  Raspberry Pi deployment runbook
 ```
 
 ## Engineering expectations

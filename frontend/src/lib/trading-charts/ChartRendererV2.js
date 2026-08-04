@@ -16,13 +16,8 @@ import { DeviationBands } from './DeviationBands.js';
 import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
 import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
-import { TPOChart } from './TPOChart.js';
-import { VolumeProfile } from './VolumeProfile.js';
-import { MonteCarloPaths } from './MonteCarloPaths.js';
-import { ProbabilityCone } from './ProbabilityCone.js';
-import { StochasticDashboard } from './StochasticDashboard.js';
 
-const isDev = typeof import.meta !== 'undefined' && import.meta.env.MODE === 'development';
+const isDev = import.meta.env?.DEV && import.meta.env?.VITE_CHART_DEBUG === 'true';
 const debug = (...args) => {
 	if (isDev) {
 		console.debug(...args);
@@ -35,6 +30,12 @@ const PANEL_CONFIG = {
 	tapeSpeed: { ratio: 0.1 },
 	perpImbalance: { ratio: 0.1 },
 	premium: { ratio: 0.1 }
+};
+
+const INDICATOR_LABELS = {
+	tapeSpeed: 'Tape Speed',
+	perpImbalance: 'Perpetual–Spot Flow Imbalance  ·  Open Interest',
+	premium: 'Perpetual–Spot Premium'
 };
 
 export class ChartRendererV2 {
@@ -101,112 +102,14 @@ export class ChartRendererV2 {
 			premium: new PremiumIndicator({ rightMargin: this.rightMargin })
 		};
 
-		// Market Profile components (initially disabled)
-		this.tpoChart = new TPOChart({
-			width: 200,
-			height: this.panels.price.height,
-			rightMargin: 10
-		});
-		this.tpoEnabled = config.tpoEnabled || false;
-
-		this.volumeProfile = new VolumeProfile({
-			width: 150,
-			height: this.panels.price.height,
-			mode: 'split'
-		});
-		this.volumeProfileEnabled = config.volumeProfileEnabled || false;
-
-		// Stochastic visualization components
-		this.monteCarloPaths = new MonteCarloPaths({
-			opacity: 0.15,
-			pathDecimationFactor: 2,
-			maxVisiblePaths: 100
-		});
-		this.monteCarloEnabled = config.monteCarloEnabled || false;
-
-		this.probabilityCone = new ProbabilityCone({
-			gradientSteps: 10,
-			animationDuration: 800
-		});
-		this.probabilityConeEnabled = config.probabilityConeEnabled || false;
-
-		// this.greeksPanel = new GreeksPanel({ width: 250, height: 400 }); // Removed - options not needed
-		// this.greeksPanelEnabled = config.greeksPanelEnabled || false; // Removed - options not needed
-
-		this.stochasticDashboard = new StochasticDashboard({
-			width: 300,
-			height: 200
-		});
-		this.stochasticDashboardEnabled = config.stochasticDashboardEnabled || false;
-
 		// Rendering state
 		this.renderPending = false;
+		this.animationFrame = null;
+		this.destroyed = false;
 		this.lastRenderTime = 0;
 
 		// Initialize canvas
 		this.setupCanvas();
-
-		// Initialize overlay components that need their own canvases
-		this.initializeOverlayComponents();
-	}
-
-	/**
-	 * Initialize overlay components with their own canvases
-	 */
-	initializeOverlayComponents() {
-		// Greeks panel removed - not needed for crypto
-
-		// Create canvas for Stochastic dashboard if enabled
-		if (this.stochasticDashboardEnabled) {
-			this.createStochasticDashboardCanvas();
-		}
-	}
-
-	/**
-	 * Create and attach Greeks panel canvas
-	 */
-	/* Removed - Greeks not needed for crypto
-  createGreeksPanelCanvas() {
-    if (!this.greeksPanel || this.greeksPanel.canvas) return;
-    
-    const canvas = document.createElement('canvas');
-    canvas.className = 'greeks-panel-canvas';
-    canvas.style.position = 'absolute';
-    canvas.style.top = '60px';
-    canvas.style.right = '10px';
-    canvas.style.width = `${this.greeksPanel.width}px`;
-    canvas.style.height = `${this.greeksPanel.height}px`;
-    canvas.style.zIndex = '4';
-    canvas.style.pointerEvents = 'auto';
-    
-    // Append to chart container (parent of main canvas)
-    if (this.canvas && this.canvas.parentElement) {
-      this.canvas.parentElement.appendChild(canvas);
-      this.greeksPanel.init(canvas);
-    }
-  } */
-
-	/**
-	 * Create and attach Stochastic dashboard canvas
-	 */
-	createStochasticDashboardCanvas() {
-		if (!this.stochasticDashboard || this.stochasticDashboard.canvas) return;
-
-		const canvas = document.createElement('canvas');
-		canvas.className = 'stochastic-dashboard-canvas';
-		canvas.style.position = 'absolute';
-		canvas.style.bottom = '10px';
-		canvas.style.left = '10px';
-		canvas.style.width = `${this.stochasticDashboard.width}px`;
-		canvas.style.height = `${this.stochasticDashboard.height}px`;
-		canvas.style.zIndex = '4';
-		canvas.style.pointerEvents = 'auto';
-
-		// Append to chart container (parent of main canvas)
-		if (this.canvas && this.canvas.parentElement) {
-			this.canvas.parentElement.appendChild(canvas);
-			this.stochasticDashboard.init(canvas);
-		}
 	}
 
 	/**
@@ -335,234 +238,6 @@ export class ChartRendererV2 {
 	}
 
 	/**
-	 * Toggle TPO chart visibility
-	 */
-	setTPOEnabled(enabled) {
-		this.tpoEnabled = enabled;
-		if (enabled) {
-			if (!this.tpoChart.isInitialized) {
-				// Create a canvas for TPO if needed
-				const tpoCanvas = document.createElement('canvas');
-				tpoCanvas.className = 'tpo-canvas';
-				tpoCanvas.style.position = 'absolute';
-				tpoCanvas.style.top = '0';
-				tpoCanvas.style.right = '0';
-				tpoCanvas.style.width = '200px';
-				tpoCanvas.style.height = `${this.panels.price.height}px`;
-				tpoCanvas.style.pointerEvents = 'none';
-				tpoCanvas.style.zIndex = '3';
-				this.canvas.parentElement.appendChild(tpoCanvas);
-				this.tpoChart.init(tpoCanvas, this.priceScale);
-			}
-			// Show the canvas
-			if (this.tpoChart.canvas) {
-				this.tpoChart.canvas.style.display = 'block';
-			}
-		} else {
-			// Hide the canvas
-			if (this.tpoChart.canvas) {
-				this.tpoChart.canvas.style.display = 'none';
-			}
-		}
-		this.render();
-	}
-
-	/**
-	 * Toggle Volume Profile visibility
-	 */
-	setVolumeProfileEnabled(enabled) {
-		this.volumeProfileEnabled = enabled;
-		if (enabled) {
-			if (!this.volumeProfile.isInitialized) {
-				// Create a canvas for Volume Profile if needed
-				const vpCanvas = document.createElement('canvas');
-				vpCanvas.className = 'volume-profile-canvas';
-				vpCanvas.style.position = 'absolute';
-				vpCanvas.style.top = '0';
-				vpCanvas.style.left = '0';
-				vpCanvas.style.width = '150px';
-				vpCanvas.style.height = `${this.panels.price.height}px`;
-				vpCanvas.style.pointerEvents = 'none';
-				vpCanvas.style.zIndex = '3';
-				this.canvas.parentElement.appendChild(vpCanvas);
-				this.volumeProfile.init(vpCanvas, this.priceScale);
-			}
-			// Show the canvas
-			if (this.volumeProfile.canvas) {
-				this.volumeProfile.canvas.style.display = 'block';
-			}
-		} else {
-			// Hide the canvas
-			if (this.volumeProfile.canvas) {
-				this.volumeProfile.canvas.style.display = 'none';
-			}
-		}
-		this.render();
-	}
-
-	/**
-	 * Update TPO data
-	 */
-	updateTPO(data) {
-		if (this.tpoChart && this.tpoEnabled) {
-			this.tpoChart.updateTPO(data);
-			// Update price scale reference in case it changed
-			this.tpoChart.priceScale = this.priceScale;
-		}
-	}
-
-	/**
-	 * Update full TPO profile
-	 */
-	updateTPOFullProfile(data) {
-		if (this.tpoChart && this.tpoEnabled) {
-			this.tpoChart.updateFullProfile(data);
-			// Update price scale reference in case it changed
-			this.tpoChart.priceScale = this.priceScale;
-		}
-	}
-
-	/**
-	 * Update Volume Profile data
-	 */
-	updateVolumeProfile(data) {
-		if (this.volumeProfile && this.volumeProfileEnabled) {
-			this.volumeProfile.updateProfile(data);
-			// Update price scale reference in case it changed
-			this.volumeProfile.priceScale = this.priceScale;
-		}
-	}
-
-	/**
-	 * Update full Volume Profile
-	 */
-	updateVolumeProfileFull(data) {
-		if (this.volumeProfile && this.volumeProfileEnabled) {
-			this.volumeProfile.updateFullProfile(data);
-			// Update price scale reference in case it changed
-			this.volumeProfile.priceScale = this.priceScale;
-		}
-	}
-
-	/**
-	 * Toggle Monte Carlo paths visibility
-	 */
-	setMonteCarloEnabled(enabled) {
-		this.monteCarloEnabled = enabled;
-		if (enabled && this.monteCarloPaths) {
-			this.monteCarloPaths.init(this.priceScale, this.timeScale);
-			if (typeof this.monteCarloPaths.resetAnimation === 'function') {
-				this.monteCarloPaths.resetAnimation();
-			}
-		}
-		this.render();
-	}
-
-	/**
-	 * Toggle Probability Cone visibility
-	 */
-	setProbabilityConeEnabled(enabled) {
-		this.probabilityConeEnabled = enabled;
-		if (enabled && this.probabilityCone) {
-			this.probabilityCone.init(this.priceScale, this.timeScale);
-			if (typeof this.probabilityCone.resetAnimation === 'function') {
-				this.probabilityCone.resetAnimation();
-			}
-		}
-		this.render();
-	}
-
-	/* Removed duplicate - Greeks not needed for crypto
-  setGreeksPanelEnabled(enabled) {
-    // Implementation removed
-  } */
-
-	/**
-	 * Toggle Stochastic Dashboard visibility
-	 */
-	setStochasticDashboardEnabled(enabled) {
-		this.stochasticDashboardEnabled = enabled;
-		if (enabled && !this.stochasticDashboard.isInitialized) {
-			// Create a canvas for stochastic dashboard
-			const dashboardCanvas = document.createElement('canvas');
-			dashboardCanvas.className = 'stochastic-dashboard-canvas';
-			dashboardCanvas.style.position = 'absolute';
-			dashboardCanvas.style.bottom = '10px';
-			dashboardCanvas.style.left = '10px';
-			dashboardCanvas.style.width = '300px';
-			dashboardCanvas.style.height = '200px';
-			dashboardCanvas.style.pointerEvents = 'auto';
-			dashboardCanvas.style.zIndex = '4';
-			dashboardCanvas.style.backdropFilter = 'blur(10px)';
-			this.canvas.parentElement.appendChild(dashboardCanvas);
-			this.stochasticDashboard.init(dashboardCanvas);
-
-			// Set up model change callback
-			this.stochasticDashboard.setModelChangeCallback((model) => {
-				// Send model change to backend
-				if (this.onModelChange) {
-					this.onModelChange(model);
-				}
-			});
-		}
-
-		if (this.stochasticDashboard.canvas) {
-			this.stochasticDashboard.canvas.style.display = enabled ? 'block' : 'none';
-			if (enabled) {
-				this.stochasticDashboard.render();
-			}
-		}
-	}
-
-	/**
-	 * Update Monte Carlo paths data
-	 */
-	updateMonteCarloPaths(data) {
-		if (this.monteCarloPaths) {
-			// Pass price scale and time scale for coordinate transformation
-			this.monteCarloPaths.setPriceScale(this.priceScale);
-			this.monteCarloPaths.setTimeScale(this.timeScale);
-			this.monteCarloPaths.updatePaths(data);
-			if (this.monteCarloEnabled) {
-				this.render();
-			}
-		}
-	}
-
-	/**
-	 * Update probability cone data
-	 */
-	updateProbabilityCone(data) {
-		if (this.probabilityCone) {
-			// Pass price scale and time scale for coordinate transformation
-			this.probabilityCone.setPriceScale(this.priceScale);
-			this.probabilityCone.setTimeScale(this.timeScale);
-			this.probabilityCone.updateProbabilities(data);
-			if (this.probabilityConeEnabled) {
-				this.render();
-			}
-		}
-	}
-
-	/* Removed - Greeks not needed for crypto
-  updateGreeks(data) {
-    if (this.greeksPanel) {
-      this.greeksPanel.updateGreeks(data);
-      // Greeks panel renders itself when data is updated
-    }
-  } */
-
-	/**
-	 * Update stochastic parameters
-	 */
-	updateStochasticParameters(data) {
-		if (this.stochasticDashboard) {
-			this.stochasticDashboard.updateParameters(data);
-			// Stochastic dashboard renders itself when data is updated
-		}
-	}
-
-	/**
 	 * Clear all chart data
 	 */
 	clearData() {
@@ -615,11 +290,13 @@ export class ChartRendererV2 {
 	 * Main render method with request animation frame batching
 	 */
 	render() {
-		if (this.renderPending) return;
+		if (this.destroyed || this.animationFrame !== null) return;
 
 		this.renderPending = true;
-		requestAnimationFrame(() => {
+		this.animationFrame = requestAnimationFrame(() => {
+			this.animationFrame = null;
 			this.renderPending = false;
+			if (this.destroyed) return;
 			this.renderImmediate();
 		});
 	}
@@ -628,6 +305,8 @@ export class ChartRendererV2 {
 	 * Immediate render (bypasses RAF batching)
 	 */
 	renderImmediate() {
+		if (this.destroyed) return;
+
 		// Safety checks
 		if (!this.offscreenCtx || !this.ctx) {
 			console.warn('[ChartRendererV2] Cannot render - context is null');
@@ -669,15 +348,6 @@ export class ChartRendererV2 {
 		ctx.clip();
 
 		if (visible.data.length > 0) {
-			// Render stochastic overlays first (behind candles)
-			if (this.probabilityConeEnabled) {
-				this.probabilityCone.render(ctx, 0, panel.y, this.width - this.rightMargin, panel.height);
-			}
-
-			if (this.monteCarloEnabled) {
-				this.monteCarloPaths.render(ctx, 0, panel.y, this.width - this.rightMargin, panel.height);
-			}
-
 			// Render candles
 			this.renderCandles(ctx, visible, panel);
 
@@ -859,9 +529,36 @@ export class ChartRendererV2 {
 
 		// Render indicator
 		indicator.render(ctx, 0, panel.y, this.width, panel.height);
+		this.renderIndicatorLabel(ctx, panel, INDICATOR_LABELS[indicatorName]);
 
 		// Panel separator
 		this.renderPanelSeparator(ctx, panel.y + panel.height);
+	}
+
+	/**
+	 * Render a quiet, persistent pane title above the indicator artwork.
+	 */
+	renderIndicatorLabel(ctx, panel, label) {
+		if (!label) return;
+
+		ctx.save();
+		ctx.font = '500 11px Inter, ui-sans-serif, system-ui, sans-serif';
+		const x = 8;
+		const y = panel.y + 5;
+		const horizontalPadding = 5;
+		const labelHeight = 19;
+		const labelWidth = Math.ceil(ctx.measureText(label).width) + horizontalPadding * 2;
+
+		ctx.fillStyle = 'rgba(8, 10, 13, 0.82)';
+		ctx.beginPath();
+		ctx.roundRect(x, y, labelWidth, labelHeight, 3);
+		ctx.fill();
+
+		ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
+		ctx.textAlign = 'left';
+		ctx.textBaseline = 'top';
+		ctx.fillText(label, x + horizontalPadding, y + 3);
+		ctx.restore();
 	}
 
 	/**
@@ -895,20 +592,6 @@ export class ChartRendererV2 {
 		// Update price scale
 		this.updatePriceScale();
 
-		// Update TPO and Volume Profile if enabled
-		if (this.tpoChart) {
-			this.tpoChart.resize(200, this.panels.price.height);
-			if (this.tpoChart.canvas) {
-				this.tpoChart.canvas.style.height = `${this.panels.price.height}px`;
-			}
-		}
-		if (this.volumeProfile) {
-			this.volumeProfile.resize(150, this.panels.price.height);
-			if (this.volumeProfile.canvas) {
-				this.volumeProfile.canvas.style.height = `${this.panels.price.height}px`;
-			}
-		}
-
 		// Force render
 		this.renderImmediate();
 	}
@@ -917,6 +600,14 @@ export class ChartRendererV2 {
 	 * Cleanup
 	 */
 	destroy() {
+		if (this.destroyed) return;
+		this.destroyed = true;
+		if (this.animationFrame !== null) {
+			cancelAnimationFrame(this.animationFrame);
+			this.animationFrame = null;
+		}
+		this.renderPending = false;
+
 		// Clear references
 		this.canvas = null;
 		this.ctx = null;
@@ -932,30 +623,5 @@ export class ChartRendererV2 {
 			if (indicator.destroy) indicator.destroy();
 		}
 		this.indicators = null;
-
-		// Destroy TPO and Volume Profile
-		if (this.tpoChart) {
-			this.tpoChart.dispose();
-			this.tpoChart = null;
-		}
-		if (this.volumeProfile) {
-			this.volumeProfile.dispose();
-			this.volumeProfile = null;
-		}
-
-		// Clean up stochastic components
-		// Greeks panel cleanup removed - not needed for crypto
-		if (this.stochasticDashboard) {
-			if (this.stochasticDashboard.canvas) {
-				this.stochasticDashboard.canvas.remove();
-			}
-			this.stochasticDashboard = null;
-		}
-		if (this.monteCarloPaths) {
-			this.monteCarloPaths = null;
-		}
-		if (this.probabilityCone) {
-			this.probabilityCone = null;
-		}
 	}
 }

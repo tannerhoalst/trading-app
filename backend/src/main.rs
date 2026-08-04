@@ -16,7 +16,11 @@
     clippy::module_name_repetitions,
     clippy::must_use_candidate,
     clippy::missing_errors_doc,
-    clippy::missing_panics_doc
+    clippy::missing_panics_doc,
+    // Cargo's dependency graph legitimately contains parallel major versions from the web,
+    // TLS, benchmarking, and cross-platform stacks. This lint cannot distinguish those from
+    // actionable direct-dependency duplication.
+    clippy::multiple_crate_versions
 )]
 
 //! Real-time Bitcoin market-data collector and analytics service.
@@ -29,6 +33,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use axum_server::tls_rustls::RustlsConfig;
 use axum_server::Handle;
+use chrono::NaiveTime;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, watch, Mutex};
@@ -41,13 +46,20 @@ use backend::{
     error::{self, Result},
     health::{self, HealthManager, HealthStatus},
     historical::{HistoricalDataFetcher, MarketKind},
-    math::{rolling_week::RollingWeeklyData, trades::EnhancedCandlestickBuilder},
-    metrics::MetricsCollector,
+    history_state,
+    math::{
+        rolling_week::RollingWeeklyData,
+        trades::{EnhancedCandlestickBuilder, IndicatorConfig},
+    },
+    metric_state,
+    metrics::{process_memory_bytes, MetricsCollector},
     rate_limiter::RateLimiterManager,
     router,
     storage::{BookTickerStorage, DataStorage, StorageSettings},
     websocket::{
-        binance::{start_binance_stream, BinanceContext, DailyReconciliationSettings},
+        binance::{
+            start_binance_stream, BinanceContext, BinanceContextArgs, DailyReconciliationSettings,
+        },
         outbound::{run_ws_server, AppState},
     },
 };
@@ -95,15 +107,74 @@ fn config_path() -> String {
     format!("{}/config.toml", env!("CARGO_MANIFEST_DIR"))
 }
 
+fn current_unix_time_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+fn create_indicator_builder(config: &Config) -> Result<EnhancedCandlestickBuilder> {
+    let weekly_session_start_utc =
+        NaiveTime::parse_from_str(&config.trading.vwap_session_start_utc, "%H:%M").map_err(
+            |_| {
+                error::TradingError::ConfigError(
+                    "trading.vwap_session_start_utc must be HH:MM (24h)".to_string(),
+                )
+            },
+        )?;
+    let indicator_config = IndicatorConfig {
+        volatility_window: config.trading.volatility_window,
+        spot_pressure_constant: config.trading.spot_pressure_constant,
+        weekly_session_start_utc,
+        deviation_band_multiplier: config.trading.deviation_band_multiplier,
+    };
+    let mut builder = EnhancedCandlestickBuilder::with_config(
+        config.trading.candle_interval_secs,
+        &indicator_config,
+    );
+    let checkpoint_path = metric_state::checkpoint_path(&config.storage.data_dir);
+    match metric_state::load(&checkpoint_path) {
+        Ok(Some(checkpoint)) => {
+            if builder.restore_flow_metrics(&checkpoint, current_unix_time_ms()) {
+                tracing::info!(
+                    path = %checkpoint_path.display(),
+                    session_start_ms = checkpoint.session_start_ms,
+                    "restored cumulative flow metrics"
+                );
+            } else {
+                tracing::warn!(
+                    path = %checkpoint_path.display(),
+                    "ignored expired or invalid flow-metric checkpoint"
+                );
+            }
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
+            path = %checkpoint_path.display(),
+            %error,
+            "could not load flow-metric checkpoint; starting a fresh session"
+        ),
+    }
+    Ok(builder)
+}
+
 /// Initialize Prometheus metrics recorder.
 fn init_metrics(config: &Config) -> Result<Option<PrometheusHandle>> {
     if !config.monitoring.metrics_enabled {
         return Ok(None);
     }
 
-    let handle = PrometheusBuilder::new().install_recorder().map_err(|e| {
-        error::TradingError::MetricsError(format!("Failed to install Prometheus recorder: {}", e))
-    })?;
+    let handle = PrometheusBuilder::new()
+        .install_recorder()
+        .map_err(|error| {
+            error::TradingError::MetricsError(format!(
+                "Failed to install Prometheus recorder: {error}"
+            ))
+        })?;
 
     Ok(Some(handle))
 }
@@ -227,9 +298,7 @@ impl AppContext {
             config.binance.api_base_url.clone(),
         ));
 
-        let builder = Arc::new(Mutex::new(EnhancedCandlestickBuilder::new(
-            config.trading.candle_interval_secs,
-        )));
+        let builder = Arc::new(Mutex::new(create_indicator_builder(&config)?));
         let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
         let latest_spot_price = Arc::new(Mutex::new(0.0));
         let latest_mark_price = Arc::new(Mutex::new(0.0));
@@ -318,41 +387,41 @@ async fn serve_with_optional_tls(
     label: &str,
     path: &str,
 ) {
-    let addr: std::net::SocketAddr = format!("{}:{}", host, port)
+    let addr: std::net::SocketAddr = format!("{host}:{port}")
         .parse()
         .expect("Invalid bind address");
 
     let handle = Handle::new();
     let shutdown_handle = handle.clone();
-    let _ = tokio::spawn(async move {
+    drop(tokio::spawn(async move {
         wait_for_shutdown(shutdown_rx).await;
         shutdown_handle.graceful_shutdown(Some(Duration::from_secs(30)));
-    });
+    }));
 
-    match tls {
-        Some(tls_paths) => {
-            let config = RustlsConfig::from_pem_file(tls_paths.cert_path, tls_paths.key_path)
-                .await
-                .expect("Failed to load TLS certificate/key");
-            tracing::info!("🔐 {label} listening on https://{}{path}", addr);
-            axum_server::bind_rustls(addr, config)
-                .handle(handle)
-                .serve(app.into_make_service())
-                .await
-                .expect("Failed to start TLS server");
-        }
-        None => {
-            tracing::info!("📡 {label} listening on http://{}{path}", addr);
-            axum_server::bind(addr)
-                .handle(handle)
-                .serve(app.into_make_service())
-                .await
-                .expect("Failed to start HTTP server");
-        }
+    if let Some(tls_paths) = tls {
+        let config = RustlsConfig::from_pem_file(tls_paths.cert_path, tls_paths.key_path)
+            .await
+            .expect("Failed to load TLS certificate/key");
+        tracing::info!("{label} listening on https://{addr}{path}");
+        axum_server::bind_rustls(addr, config)
+            .handle(handle)
+            .serve(app.into_make_service())
+            .await
+            .expect("Failed to start TLS server");
+    } else {
+        tracing::info!("{label} listening on http://{addr}{path}");
+        axum_server::bind(addr)
+            .handle(handle)
+            .serve(app.into_make_service())
+            .await
+            .expect("Failed to start HTTP server");
     }
 }
 
 #[tokio::main]
+// This is the process composition root; keeping startup order visible is more useful than
+// fragmenting it solely to satisfy a line-count heuristic.
+#[allow(clippy::too_many_lines)]
 async fn main() -> Result<()> {
     // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();
@@ -364,20 +433,20 @@ async fn main() -> Result<()> {
                 if args.len() > 2 {
                     match args[2].as_str() {
                         "generate" => {
-                            let path = args.get(3).map(|s| s.as_str()).unwrap_or("config.toml");
+                            let path = args.get(3).map_or("config.toml", String::as_str);
                             config::generate_default_config(path)?;
-                            println!("✅ Generated default configuration at {}", path);
+                            println!("Generated default configuration at {path}");
                             return Ok(());
                         }
                         "validate" => {
                             let default_path = config_path();
-                            let path = args.get(3).map(String::as_str).unwrap_or(&default_path);
+                            let path = args.get(3).map_or(default_path.as_str(), String::as_str);
                             match Config::from_file(path) {
                                 Ok(_) => {
-                                    println!("✅ Configuration is valid: {}", path);
+                                    println!("Configuration is valid: {path}");
                                 }
-                                Err(e) => {
-                                    eprintln!("❌ Configuration validation failed: {}", e);
+                                Err(error) => {
+                                    eprintln!("Configuration validation failed: {error}");
                                     std::process::exit(1);
                                 }
                             }
@@ -400,12 +469,14 @@ async fn main() -> Result<()> {
                     .get(2)
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(24);
-                let symbol = args.get(3).map(|s| s.as_str()).unwrap_or("BTCUSDT");
-
-                println!("Starting backfill for {} hours of {}...", hours, symbol);
 
                 // Load config and setup logging
                 let config = Config::load(&config_path())?;
+                let symbol = args
+                    .get(3)
+                    .map_or(config.binance.symbol.as_str(), String::as_str);
+
+                println!("Starting backfill for {hours} hours of {symbol}...");
                 init_logging(&config);
                 let _ = init_metrics(&config)?;
 
@@ -424,15 +495,31 @@ async fn main() -> Result<()> {
 
                 match result {
                     Ok(trades) => {
-                        println!("✅ Backfill completed: {} trades fetched", trades.len());
+                        println!("Backfill completed: {} trades fetched", trades.len());
 
-                        // Store trades
                         println!("  Storing {} trades...", trades.len());
-                        // Storage functionality would go here
-                        println!("  ✅ Trades processed");
+                        let storage = DataStorage::new(
+                            &config.storage.data_dir,
+                            StorageSettings {
+                                buffer_size: config.storage.buffer_size,
+                                flush_interval_secs: config.storage.flush_interval_secs,
+                                fsync_on_flush: config.storage.fsync_on_flush,
+                            },
+                        )?;
+                        let trade_count = trades.len();
+                        for trade in trades {
+                            storage.add_trade_blocking(trade)?;
+                        }
+                        // Drop sends a writer shutdown command and joins the writer, guaranteeing
+                        // the finite import is durable before success is reported.
+                        drop(storage);
+                        println!(
+                            "  Persisted {trade_count} trades under {}",
+                            config.storage.data_dir.display()
+                        );
                     }
-                    Err(e) => {
-                        eprintln!("❌ Backfill failed: {}", e);
+                    Err(error) => {
+                        eprintln!("Backfill failed: {error}");
                         std::process::exit(1);
                     }
                 }
@@ -451,8 +538,8 @@ async fn main() -> Result<()> {
                 let status = health_manager.check_health().await;
                 let system_health = health_manager.get_system_health();
 
-                println!("\n📊 Health Check Results:");
-                println!("Status: {:?}", status);
+                println!("\nHealth Check Results:");
+                println!("Status: {status:?}");
                 println!("Uptime: {} seconds", system_health.uptime_seconds);
                 println!("Memory Usage: {:.2} MB", system_health.memory_usage_mb);
                 println!("CPU Usage: {:.2}%", system_health.cpu_usage_percent);
@@ -467,7 +554,7 @@ async fn main() -> Result<()> {
                 for component in &system_health.components {
                     println!("  - {}: {:?}", component.name, component.status);
                     if let Some(msg) = &component.message {
-                        println!("    {}", msg);
+                        println!("    {msg}");
                     }
                 }
 
@@ -483,7 +570,7 @@ async fn main() -> Result<()> {
                 drop(rate_limiter);
                 println!("  Rate limiters reset");
 
-                println!("✅ All rate limits reset");
+                println!("All rate limits reset");
                 return Ok(());
             }
             "show-metrics" => {
@@ -491,7 +578,7 @@ async fn main() -> Result<()> {
                 let config = Config::load(&config_path())?;
                 init_logging(&config);
 
-                println!("📈 System Metrics:");
+                println!("System Metrics:");
 
                 let metrics = Arc::new(MetricsCollector::new());
                 let rate_limiter = Arc::new(RateLimiterManager::new_binance());
@@ -503,7 +590,7 @@ async fn main() -> Result<()> {
                 println!("\nRate Limiter Status:");
                 let limiter_metrics = rate_limiter.get_metrics();
                 for (endpoint, current, remaining) in limiter_metrics {
-                    println!("  {}: {} used, {} remaining", endpoint, current, remaining);
+                    println!("  {endpoint}: {current} used, {remaining} remaining");
                 }
 
                 // Show basic metrics
@@ -536,8 +623,7 @@ async fn main() -> Result<()> {
                 println!("  TRADING_DATA_DIR        Data directory (default: trade_data)");
                 println!("  TRADING_LOG_LEVEL       Log level (default: info)");
                 println!("  CONFIG_PATH            Configuration file path");
-                println!("  BINANCE_API_KEY         Binance API key (optional)");
-                println!("  BINANCE_API_SECRET      Binance API secret (optional)");
+                println!("  BINANCE_SYMBOL          Binance market symbol (default: BTCUSDT)");
                 return Ok(());
             }
             _ => {
@@ -599,27 +685,31 @@ async fn main() -> Result<()> {
 
     let daily_settings = DailyReconciliationSettings::from_config(&app.config.data_management);
 
-    let binance_ctx = Arc::new(BinanceContext::new(
-        app.builder.clone(),
-        app.buffer.clone(),
-        app.latest_spot_price.clone(),
-        app.latest_mark_price.clone(),
-        app.storage.clone(),
-        app.book_ticker_storage.clone(),
-        app.live_tx.clone(),
-        app.relative_tx.clone(),
-        app.metrics.clone(),
-        app.binance_api_breaker.clone(),
-        app.rate_limiter.clone(),
-        app.spot_fetcher.clone(),
-        app.futures_fetcher.clone(),
-        daily_settings,
-        app.config.performance.channel_buffer_size,
-        lifecycle.subscribe(),
-    ));
+    let binance_ctx = Arc::new(BinanceContext::new(BinanceContextArgs {
+        builder: app.builder.clone(),
+        buffer: app.buffer.clone(),
+        latest_spot_price: app.latest_spot_price.clone(),
+        latest_mark_price: app.latest_mark_price.clone(),
+        storage: app.storage.clone(),
+        book_ticker_storage: app.book_ticker_storage.clone(),
+        live_tx: app.live_tx.clone(),
+        relative_tx: app.relative_tx.clone(),
+        metrics: app.metrics.clone(),
+        api_breaker: app.binance_api_breaker.clone(),
+        rate_limiter: app.rate_limiter.clone(),
+        spot_fetcher: app.spot_fetcher.clone(),
+        futures_fetcher: app.futures_fetcher.clone(),
+        binance: app.config.binance.clone(),
+        book_balance_range_pct: app.config.trading.book_balance_range_pct,
+        daily_reconciliation_settings: daily_settings,
+        pipeline_buffer_size: app.config.performance.channel_buffer_size,
+        shutdown_rx: lifecycle.subscribe(),
+    }));
 
     // Create application state
     let app_state = AppState {
+        symbol: app.config.binance.symbol.clone(),
+        builder: app.builder.clone(),
         buffer: app.buffer.clone(),
         tx: app.live_tx.clone(),
         relative_tx: app.relative_tx.clone(),
@@ -662,36 +752,73 @@ async fn main() -> Result<()> {
                 let status = health_manager.check_health().await;
                 let system_health = health_manager.get_system_health();
 
-                let (storage_error, queue_depth, dropped_trades, write_errors, last_flush_time) = {
+                let (
+                    storage_error,
+                    outstanding_trades,
+                    channel_depth,
+                    pending_trades,
+                    queue_capacity,
+                    max_outstanding_trades,
+                    dropped_trades,
+                    write_errors,
+                    last_flush_time,
+                ) = {
                     let storage = storage.lock().await;
-                    let stats = storage.stats();
+                    let storage_stats = storage.stats();
                     (
                         storage.last_error(),
-                        stats
+                        storage_stats
                             .current_buffer_size
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        stats
+                        storage_stats
+                            .current_channel_depth
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        storage_stats
+                            .current_pending_size
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        storage_stats
+                            .queue_capacity
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        storage_stats
+                            .max_outstanding_trades
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        storage_stats
                             .total_dropped_trades
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        stats
+                        storage_stats
                             .total_write_errors
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        stats
+                        storage_stats
                             .last_flush_time
                             .load(std::sync::atomic::Ordering::Relaxed),
                     )
                 };
                 let storage_bytes = metrics_collector.storage_size_bytes();
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
+                let now_ms = u64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis(),
+                )
+                .unwrap_or(u64::MAX);
                 let lag_threshold_ms = flush_interval_secs.saturating_mul(2).saturating_mul(1000);
                 let last_flush_age_ms = now_ms.saturating_sub(last_flush_time);
-                let storage_lagging = queue_depth > 0
+                let storage_lagging = outstanding_trades > 0
                     && (last_flush_time == 0 || last_flush_age_ms > lag_threshold_ms);
+                let channel_utilization = if queue_capacity == 0 {
+                    0.0
+                } else {
+                    let depth = u32::try_from(channel_depth).unwrap_or(u32::MAX);
+                    let capacity = u32::try_from(queue_capacity).unwrap_or(u32::MAX);
+                    f64::from(depth) / f64::from(capacity)
+                };
                 let storage_metrics = serde_json::json!({
-                    "queue_depth": queue_depth,
+                    "outstanding_trades": outstanding_trades,
+                    "channel_depth": channel_depth,
+                    "pending_trades": pending_trades,
+                    "queue_capacity": queue_capacity,
+                    "channel_utilization": channel_utilization,
+                    "max_outstanding_trades": max_outstanding_trades,
                     "total_dropped_trades": dropped_trades,
                     "total_write_errors": write_errors,
                     "storage_bytes": storage_bytes,
@@ -717,8 +844,8 @@ async fn main() -> Result<()> {
                         "storage_writer",
                         HealthStatus::Unhealthy,
                         Some(format!(
-                            "writer lagging: queue_depth={}, last_flush_age_ms={}, threshold_ms={}",
-                            queue_depth, last_flush_age_ms, lag_threshold_ms
+                            "writer lagging: outstanding_trades={outstanding_trades}, \
+                             last_flush_age_ms={last_flush_age_ms}, threshold_ms={lag_threshold_ms}"
                         )),
                         Some(storage_metrics),
                     );
@@ -732,16 +859,16 @@ async fn main() -> Result<()> {
                 }
 
                 let (book_ticker_error, book_queue_depth, book_dropped, book_write_errors) = {
-                    let stats = book_ticker_storage.stats();
+                    let ticker_stats = book_ticker_storage.stats();
                     (
                         book_ticker_storage.last_error(),
-                        stats
+                        ticker_stats
                             .current_queue_depth
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        stats
+                        ticker_stats
                             .total_dropped
                             .load(std::sync::atomic::Ordering::Relaxed),
-                        stats
+                        ticker_stats
                             .total_write_errors
                             .load(std::sync::atomic::Ordering::Relaxed),
                     )
@@ -786,9 +913,13 @@ async fn main() -> Result<()> {
         let metrics = app.metrics.clone();
         let metrics_handle = metrics_handle.clone();
         let storage_dir = storage_dir.clone();
+        let metric_checkpoint_path = metric_state::checkpoint_path(&storage_dir);
+        let builder = app.builder.clone();
+        let buffer = app.buffer.clone();
         let mut shutdown_rx = lifecycle.subscribe();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(10));
+            let mut last_persisted_minute = None;
             loop {
                 tokio::select! {
                     result = shutdown_rx.changed() => {
@@ -806,6 +937,59 @@ async fn main() -> Result<()> {
                 metrics.update_system_metrics();
                 let storage_bytes = DataStorage::dir_size_bytes(&storage_dir);
                 metrics.set_storage_size_bytes(storage_bytes);
+                let checkpoint = {
+                    let builder = builder.lock().await;
+                    builder.flow_metric_checkpoint(current_unix_time_ms())
+                };
+                let session_start_ms = checkpoint.session_start_ms;
+                if checkpoint.session_start_ms != 0 {
+                    let checkpoint_path = metric_checkpoint_path.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        metric_state::save(&checkpoint_path, &checkpoint)
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "failed to persist flow-metric checkpoint");
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "flow-metric checkpoint task failed");
+                        }
+                    }
+                }
+                if session_start_ms != 0 {
+                    let latest_live_row = {
+                        let buffer = buffer.lock().await;
+                        buffer.get_all_data().into_iter().next_back().filter(|row| {
+                            row.provenance.candle == backend::math::types::MetricSource::LiveStream
+                        })
+                    };
+                    if let Some(row) = latest_live_row
+                        .filter(|row| last_persisted_minute != Some(row.candle_open_time))
+                    {
+                        let row_time = row.candle_open_time;
+                        let path = history_state::minute_rows_path(&storage_dir, session_start_ms);
+                        let result = tokio::task::spawn_blocking(move || {
+                            history_state::append(
+                                &path,
+                                session_start_ms,
+                                current_unix_time_ms(),
+                                &row,
+                            )
+                        })
+                        .await;
+                        match result {
+                            Ok(Ok(())) => last_persisted_minute = Some(row_time),
+                            Ok(Err(error)) => {
+                                tracing::warn!(%error, "failed to persist completed minute row");
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "minute-row persistence task failed");
+                            }
+                        }
+                    }
+                }
                 if let Some(handle) = &metrics_handle {
                     handle.run_upkeep();
                 }
@@ -877,6 +1061,7 @@ async fn main() -> Result<()> {
     // Monitor memory usage and trigger cleanup if needed
     {
         let memory_limit_mb = app.config.performance.memory_limit_mb;
+        let buffer = app.buffer.clone();
         let mut shutdown_rx = lifecycle.subscribe();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -894,21 +1079,23 @@ async fn main() -> Result<()> {
                     break;
                 }
 
-                if let Ok(mem_info) = sys_info::mem_info() {
-                    let used_mb = (mem_info.total - mem_info.free) / 1024;
-
-                    if used_mb > memory_limit_mb as u64 {
+                if let Some(used_bytes) = process_memory_bytes() {
+                    let memory_limit_bytes = u64::try_from(memory_limit_mb)
+                        .unwrap_or(u64::MAX)
+                        .saturating_mul(1_048_576);
+                    if used_bytes > memory_limit_bytes {
+                        let used_mib = used_bytes / 1_048_576;
                         tracing::warn!(
-                            "Memory usage ({} MB) exceeds limit ({} MB), triggering cleanup",
-                            used_mb,
-                            memory_limit_mb
+                            "Process RSS ({used_mib} MiB) exceeds limit ({memory_limit_mb} MiB)"
                         );
-
-                        // Force garbage collection and compaction
-                        // In production, implement proper memory management strategies
-
-                        // Clear old data from buffers if needed
-                        // This would be implemented based on business requirements
+                        let mut buffer = buffer.lock().await;
+                        let before = buffer.len();
+                        buffer.cleanup_old_data();
+                        tracing::info!(
+                            before,
+                            after = buffer.len(),
+                            "trimmed rolling buffer after memory limit breach"
+                        );
                     }
                 }
             }
@@ -930,7 +1117,7 @@ async fn main() -> Result<()> {
                     return;
                 }
             }
-            _ = &mut initial_delay => {}
+            () = &mut initial_delay => {}
         }
 
         'stream: loop {
@@ -938,8 +1125,8 @@ async fn main() -> Result<()> {
                 break;
             }
 
-            tracing::info!("Starting Binance streams...");
-            start_binance_stream(binance_ctx.clone()).await;
+            tracing::debug!("starting Binance ingestion task");
+            Box::pin(start_binance_stream(binance_ctx.clone())).await;
 
             if shutdown_triggered(&shutdown_rx) {
                 break;
@@ -960,7 +1147,7 @@ async fn main() -> Result<()> {
                         break 'stream;
                     }
                 }
-                _ = &mut backoff => {}
+                () = &mut backoff => {}
             }
         }
     });
@@ -970,6 +1157,36 @@ async fn main() -> Result<()> {
     tokio::signal::ctrl_c().await?;
     tracing::info!("Shutting down gracefully...");
     lifecycle.trigger();
+    let metric_checkpoint_path = metric_state::checkpoint_path(&app.config.storage.data_dir);
+    let metric_checkpoint = {
+        let builder = app.builder.lock().await;
+        builder.flow_metric_checkpoint(current_unix_time_ms())
+    };
+    if metric_checkpoint.session_start_ms != 0 {
+        if let Err(error) = metric_state::save(&metric_checkpoint_path, &metric_checkpoint) {
+            tracing::warn!(%error, "failed to persist final flow-metric checkpoint");
+        }
+        let final_live_row = {
+            let buffer = app.buffer.lock().await;
+            buffer.get_all_data().into_iter().next_back().filter(|row| {
+                row.provenance.candle == backend::math::types::MetricSource::LiveStream
+            })
+        };
+        if let Some(row) = final_live_row {
+            let path = history_state::minute_rows_path(
+                &app.config.storage.data_dir,
+                metric_checkpoint.session_start_ms,
+            );
+            if let Err(error) = history_state::append(
+                &path,
+                metric_checkpoint.session_start_ms,
+                current_unix_time_ms(),
+                &row,
+            ) {
+                tracing::warn!(%error, "failed to persist final completed minute row");
+            }
+        }
+    }
     {
         let storage = app.storage.lock().await;
         if let Err(err) = storage.flush() {

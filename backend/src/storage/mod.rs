@@ -4,7 +4,6 @@
 //! - Zero-copy deserialization using rkyv
 //! - Memory-mapped files for fast random access
 //! - Lock-free append-only writes
-//! - Compression with zstd for historical data
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -78,6 +77,10 @@ pub struct StorageStats {
     pub total_flushes: AtomicU64,
     pub last_flush_time: AtomicU64,
     pub current_buffer_size: AtomicUsize,
+    pub current_channel_depth: AtomicUsize,
+    pub current_pending_size: AtomicUsize,
+    pub max_outstanding_trades: AtomicUsize,
+    pub queue_capacity: AtomicUsize,
     pub total_write_errors: AtomicU64,
     pub total_dropped_trades: AtomicU64,
 }
@@ -135,6 +138,10 @@ impl DataStorage {
         fs::create_dir_all(&data_dir).map_err(TradingError::StorageError)?;
 
         let stats = Arc::new(StorageStats::default());
+        stats
+            .queue_capacity
+            .store(settings.buffer_size, Ordering::Relaxed);
+        gauge!("storage_queue_capacity").set(settings.buffer_size as f64);
         let existing_bytes = Self::dir_size_bytes(&data_dir);
         stats
             .total_bytes_written
@@ -161,9 +168,12 @@ impl DataStorage {
                         match msg {
                             Ok(WriterMessage::Trade(trade)) => {
                                 pending.push(trade);
-                                let pending_size = pending.len().saturating_add(rx.len());
-                                writer_stats.current_buffer_size.store(pending_size, Ordering::Relaxed);
-                                gauge!("storage_queue_depth").set(pending_size as f64);
+                                Self::update_queue_metrics(
+                                    &writer_stats,
+                                    pending.len(),
+                                    rx.len(),
+                                    writer_settings.buffer_size,
+                                );
 
                                 if pending.len() >= writer_settings.buffer_size {
                                     if let Err(err) = Self::flush_pending(
@@ -175,11 +185,12 @@ impl DataStorage {
                                     ) {
                                         Self::record_write_error(&writer_stats, &writer_last_error, &err);
                                     }
-                                    let pending_size = pending.len().saturating_add(rx.len());
-                                    writer_stats
-                                        .current_buffer_size
-                                        .store(pending_size, Ordering::Relaxed);
-                                    gauge!("storage_queue_depth").set(pending_size as f64);
+                                    Self::update_queue_metrics(
+                                        &writer_stats,
+                                        pending.len(),
+                                        rx.len(),
+                                        writer_settings.buffer_size,
+                                    );
                                     last_flush = Instant::now();
                                 }
                             }
@@ -193,11 +204,12 @@ impl DataStorage {
                                 ) {
                                     Self::record_write_error(&writer_stats, &writer_last_error, &err);
                                 }
-                                let pending_size = pending.len().saturating_add(rx.len());
-                                writer_stats
-                                    .current_buffer_size
-                                    .store(pending_size, Ordering::Relaxed);
-                                gauge!("storage_queue_depth").set(pending_size as f64);
+                                Self::update_queue_metrics(
+                                    &writer_stats,
+                                    pending.len(),
+                                    rx.len(),
+                                    writer_settings.buffer_size,
+                                );
                                 last_flush = Instant::now();
                             }
                             Ok(WriterMessage::Shutdown) => {
@@ -210,11 +222,12 @@ impl DataStorage {
                                 ) {
                                     Self::record_write_error(&writer_stats, &writer_last_error, &err);
                                 }
-                                let pending_size = pending.len().saturating_add(rx.len());
-                                writer_stats
-                                    .current_buffer_size
-                                    .store(pending_size, Ordering::Relaxed);
-                                gauge!("storage_queue_depth").set(pending_size as f64);
+                                Self::update_queue_metrics(
+                                    &writer_stats,
+                                    pending.len(),
+                                    rx.len(),
+                                    writer_settings.buffer_size,
+                                );
                                 break;
                             }
                             Err(_) => {
@@ -227,11 +240,12 @@ impl DataStorage {
                                 ) {
                                     Self::record_write_error(&writer_stats, &writer_last_error, &err);
                                 }
-                                let pending_size = pending.len().saturating_add(rx.len());
-                                writer_stats
-                                    .current_buffer_size
-                                    .store(pending_size, Ordering::Relaxed);
-                                gauge!("storage_queue_depth").set(pending_size as f64);
+                                Self::update_queue_metrics(
+                                    &writer_stats,
+                                    pending.len(),
+                                    rx.len(),
+                                    writer_settings.buffer_size,
+                                );
                                 break;
                             }
                         }
@@ -249,11 +263,12 @@ impl DataStorage {
                             ) {
                                 Self::record_write_error(&writer_stats, &writer_last_error, &err);
                             }
-                            let pending_size = pending.len().saturating_add(rx.len());
-                            writer_stats
-                                .current_buffer_size
-                                .store(pending_size, Ordering::Relaxed);
-                            gauge!("storage_queue_depth").set(pending_size as f64);
+                            Self::update_queue_metrics(
+                                &writer_stats,
+                                pending.len(),
+                                rx.len(),
+                                writer_settings.buffer_size,
+                            );
                             last_flush = Instant::now();
                         }
                     }
@@ -283,22 +298,12 @@ impl DataStorage {
             ));
         };
 
-        match tx.try_send(WriterMessage::Trade(trade)) {
+        match tx.send_timeout(WriterMessage::Trade(trade), Duration::from_millis(10)) {
             Ok(()) => {
-                let _ = self.stats.total_trades.fetch_add(1, Ordering::Relaxed);
-                let depth = tx.len();
-                self.stats
-                    .current_buffer_size
-                    .store(depth, Ordering::Relaxed);
-                gauge!("storage_queue_depth").set(depth as f64);
-
-                if let Some(ref metrics) = self.metrics {
-                    metrics.record_trade("stored", 0.0);
-                }
-
+                self.record_enqueued_trade(tx);
                 Ok(())
             }
-            Err(crossbeam_channel::TrySendError::Full(_)) => {
+            Err(crossbeam_channel::SendTimeoutError::Timeout(_)) => {
                 let _ = self
                     .stats
                     .total_dropped_trades
@@ -306,10 +311,68 @@ impl DataStorage {
                 counter!("storage_queue_drops_total").increment(1);
                 Err(TradingError::BufferOverflow)
             }
-            Err(crossbeam_channel::TrySendError::Disconnected(_)) => Err(
+            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => Err(
                 TradingError::SystemError("Storage writer disconnected".to_string()),
             ),
         }
+    }
+
+    /// Add a trade while applying backpressure. Intended for finite CLI imports, not live feeds.
+    pub fn add_trade_blocking(&self, trade: StoredTrade) -> Result<()> {
+        let Some(ref tx) = self.writer_tx else {
+            return Err(TradingError::SystemError(
+                "Storage writer not available".to_string(),
+            ));
+        };
+        tx.send(WriterMessage::Trade(trade))
+            .map_err(|_| TradingError::SystemError("Storage writer disconnected".to_string()))?;
+        self.record_enqueued_trade(tx);
+        Ok(())
+    }
+
+    fn record_enqueued_trade(&self, tx: &Sender<WriterMessage>) {
+        let _ = self.stats.total_trades.fetch_add(1, Ordering::Relaxed);
+        Self::update_queue_metrics(
+            &self.stats,
+            self.stats.current_pending_size.load(Ordering::Relaxed),
+            tx.len(),
+            tx.capacity().unwrap_or_default(),
+        );
+
+        if let Some(ref metrics) = self.metrics {
+            metrics.record_trade("stored", 0.0);
+        }
+    }
+
+    fn update_queue_metrics(
+        stats: &StorageStats,
+        pending_size: usize,
+        channel_depth: usize,
+        capacity: usize,
+    ) {
+        let outstanding = pending_size.saturating_add(channel_depth);
+        stats
+            .current_buffer_size
+            .store(outstanding, Ordering::Relaxed);
+        stats
+            .current_channel_depth
+            .store(channel_depth, Ordering::Relaxed);
+        stats
+            .current_pending_size
+            .store(pending_size, Ordering::Relaxed);
+        let _ = stats
+            .max_outstanding_trades
+            .fetch_max(outstanding, Ordering::Relaxed);
+        gauge!("storage_queue_depth").set(channel_depth as f64);
+        gauge!("storage_pending_trades").set(pending_size as f64);
+        gauge!("storage_outstanding_trades").set(outstanding as f64);
+        gauge!("storage_queue_capacity").set(capacity as f64);
+        let utilization = if capacity == 0 {
+            0.0
+        } else {
+            channel_depth as f64 / capacity as f64
+        };
+        gauge!("storage_queue_utilization_ratio").set(utilization);
     }
 
     /// Force flush to disk
@@ -443,8 +506,8 @@ impl DataStorage {
 
         let mut all_trades = Vec::new();
 
-        for entry in fs::read_dir(&dir).map_err(|e| TradingError::from(e))? {
-            let entry = entry.map_err(|e| TradingError::from(e))?;
+        for entry in fs::read_dir(&dir).map_err(TradingError::from)? {
+            let entry = entry.map_err(TradingError::from)?;
             let path = entry.path();
 
             if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
@@ -542,12 +605,8 @@ impl DataStorage {
         let mmap = if let Some(cached) = cache.get(path) {
             cached.clone()
         } else {
-            let file = File::open(path).map_err(|e| TradingError::from(e))?;
-            let mmap = unsafe {
-                MmapOptions::new()
-                    .map(&file)
-                    .map_err(|e| TradingError::from(e))?
-            };
+            let file = File::open(path).map_err(TradingError::from)?;
+            let mmap = unsafe { MmapOptions::new().map(&file).map_err(TradingError::from)? };
             let mmap = Arc::new(mmap);
             let _ = cache.put(path.to_path_buf(), mmap.clone());
             mmap
@@ -683,6 +742,61 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
 
         assert_eq!(storage.stats().total_trades.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn blocking_import_is_durable_when_storage_is_dropped() {
+        let dir = tempdir().unwrap();
+        let settings = StorageSettings {
+            buffer_size: 1,
+            flush_interval_secs: 60,
+            fsync_on_flush: false,
+        };
+        {
+            let storage = DataStorage::new(dir.path(), settings.clone()).unwrap();
+            for index in 0..4 {
+                storage
+                    .add_trade_blocking(StoredTrade::new(
+                        10_000 + index,
+                        100_000_000,
+                        false,
+                        1_700_000_000_000 + index,
+                    ))
+                    .unwrap();
+            }
+        }
+
+        let storage = DataStorage::new(dir.path(), settings).unwrap();
+        assert_eq!(storage.load_today_data().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn live_writer_absorbs_a_burst_without_drops() {
+        let dir = tempdir().unwrap();
+        let settings = StorageSettings {
+            buffer_size: 8,
+            flush_interval_secs: 60,
+            fsync_on_flush: false,
+        };
+        let storage = DataStorage::new(dir.path(), settings.clone()).unwrap();
+        for index in 0..2_000 {
+            storage
+                .add_trade(StoredTrade::new(
+                    10_000 + index,
+                    100_000_000,
+                    false,
+                    1_700_000_000_000 + index,
+                ))
+                .unwrap();
+        }
+        assert_eq!(
+            storage.stats().total_dropped_trades.load(Ordering::Relaxed),
+            0
+        );
+        drop(storage);
+
+        let storage = DataStorage::new(dir.path(), settings).unwrap();
+        assert_eq!(storage.load_today_data().unwrap().len(), 2_000);
     }
 
     #[test]

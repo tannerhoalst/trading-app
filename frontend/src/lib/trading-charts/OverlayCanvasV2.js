@@ -228,6 +228,7 @@ export class OverlayCanvasV2 {
 	 * Cleanup
 	 */
 	destroy() {
+		if (!this.canvas) return;
 		// Remove event listeners
 		this.canvas.removeEventListener('mousedown', this._onMouseDown);
 		this.canvas.removeEventListener('mousemove', this._onMouseMove);

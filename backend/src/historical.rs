@@ -250,7 +250,7 @@ impl HistoricalDataFetcher {
             .await
             .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
 
-        tracing::info!(
+        tracing::debug!(
             "Fetched {} historical trades from {} to {}",
             binance_trades.len(),
             DateTime::<Utc>::from_timestamp_millis(start_time as i64)

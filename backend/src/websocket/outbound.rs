@@ -1,9 +1,6 @@
 use crate::config::TlsPaths;
 use crate::math::rolling_week::RollingWeeklyData;
-#[cfg(feature = "quant-lab")]
-use crate::math::tpo::CompactTpoProfile;
-#[cfg(feature = "quant-lab")]
-use crate::math::volume_profile::CompactVolumeProfile;
+use crate::math::trades::EnhancedCandlestickBuilder;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     extract::State,
@@ -25,6 +22,7 @@ use tracing::{error, info, warn};
 /// Sent when min/max extremes change, containing only the new ranges for frontend to calculate relative values.
 #[derive(Debug, Serialize)]
 pub struct RelativeRangesPayload {
+    pub schema_version: u16,
     pub r#type: String,
     pub ranges: RelativeRanges,
 }
@@ -78,6 +76,35 @@ pub enum WebSocketMessage {
         value: f64, // Actual premium ratio
     },
 
+    /// Cumulative signed spot-trade pressure in quote currency.
+    #[serde(rename = "spot_pressure")]
+    SpotPressureUpdate {
+        time: u64,
+        value: f64,
+        volatility_k: f64,
+        mid_price: f64,
+    },
+
+    /// Notional-weighted depth balance inside the configured band around mid.
+    #[serde(rename = "book_balance")]
+    BookBalanceUpdate {
+        time: u64,
+        balance_pct: f64,
+        total_bid_value: f64,
+        total_ask_value: f64,
+        mid_price: f64,
+    },
+
+    /// Cumulative signed forced-order notional from the futures feed.
+    #[serde(rename = "liquidation_delta")]
+    LiquidationDeltaUpdate {
+        time: u64,
+        cumulative_delta: f64,
+        buy_liquidations: f64,
+        sell_liquidations: f64,
+        last_delta: f64,
+    },
+
     /// Sent when tape speed changes (on every perp trade)
     #[serde(rename = "tape_speed")]
     TapeSpeedUpdate {
@@ -114,68 +141,38 @@ pub enum WebSocketMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         data: Option<JsonValue>,
     },
+}
 
-    #[cfg(feature = "quant-lab")]
-    #[serde(rename = "tpo")]
-    TpoUpdate {
-        time: u64,
-        poc: f64,             // Point of Control
-        value_area_high: f64, // Value Area High
-        value_area_low: f64,  // Value Area Low
-        ib_high: f64,         // Initial Balance High
-        ib_low: f64,          // Initial Balance Low
-        period: char,         // Current period letter (A-Z)
-        total_tpos: u32,      // Total TPO count
-    },
+pub const WS_SCHEMA_VERSION: u16 = 2;
 
-    #[cfg(feature = "quant-lab")]
-    #[serde(rename = "volume_profile")]
-    VolumeProfileUpdate {
-        time: u64,
-        poc: f64, // Volume Point of Control
-        value_area_high: f64,
-        value_area_low: f64,
-        total_volume: f64,
-        delta: f64,    // Total buy - sell volume
-        hvn: Vec<f64>, // High Volume Nodes
-        lvn: Vec<f64>, // Low Volume Nodes
-    },
+#[derive(Serialize)]
+struct VersionedMessage<'a> {
+    schema_version: u16,
+    #[serde(flatten)]
+    message: &'a WebSocketMessage,
+}
 
-    #[cfg(feature = "quant-lab")]
-    #[serde(rename = "tpo_full")]
-    TpoFullProfile {
-        time: u64,
-        session_start: u64,
-        profile: CompactTpoProfile,
-    },
+impl WebSocketMessage {
+    pub fn to_json(&self) -> serde_json::Result<String> {
+        serde_json::to_string(&VersionedMessage {
+            schema_version: WS_SCHEMA_VERSION,
+            message: self,
+        })
+    }
 
-    #[cfg(feature = "quant-lab")]
-    #[serde(rename = "volume_profile_full")]
-    VolumeProfileFull {
-        time: u64,
-        period_start: u64,
-        profile: CompactVolumeProfile,
-    },
-
-    #[cfg(feature = "quant-lab")]
-    #[serde(rename = "stochastic")]
-    StochasticUpdate {
-        model: String,
-        current_price: f64,
-        drift: f64,
-        volatility: f64,
-        jump_intensity: f64,
-        jump_size: f64,
-        mean_level: f64,
-        reversion_speed: f64,
-        paths: Vec<crate::math::stochastic::PricePath>,
-        confidence_bands: crate::math::stochastic::ConfidenceBands,
-        probabilities: crate::math::stochastic::ProbabilityDistribution,
-    },
+    #[cfg(test)]
+    fn to_value(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(VersionedMessage {
+            schema_version: WS_SCHEMA_VERSION,
+            message: self,
+        })
+    }
 }
 
 #[derive(Clone)]
 pub struct AppState {
+    pub symbol: String,
+    pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     pub buffer: Arc<Mutex<RollingWeeklyData>>,
     pub tx: broadcast::Sender<String>,
     pub relative_tx: broadcast::Sender<String>,
@@ -217,10 +214,10 @@ pub async fn run_ws_server(state: AppState, host: String, port: u16, tls: Option
 
     let handle = Handle::new();
     let shutdown_handle = handle.clone();
-    let _ = tokio::spawn(async move {
+    drop(tokio::spawn(async move {
         shutdown_signal.await;
         shutdown_handle.graceful_shutdown(Some(Duration::from_secs(30)));
-    });
+    }));
 
     match tls {
         Some(tls_paths) => {
@@ -272,16 +269,44 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
     let max_lag_events = state.max_lag_events;
     let mut lag_events = 0u32;
 
+    let protocol = serde_json::json!({
+        "schema_version": WS_SCHEMA_VERSION,
+        "type": "protocol",
+        "symbol": state.symbol.as_str(),
+        "timestamp_unit": "milliseconds"
+    });
+    if socket
+        .send(Message::Text(protocol.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
     // Send deduplicated historical candles first
     {
         let buf = state.buffer.lock().await;
 
-        // Debug: Check buffer state
-        println!("Buffer stats: size={}, len={}", buf.capacity(), buf.len());
+        tracing::debug!(
+            capacity = buf.capacity(),
+            len = buf.len(),
+            "buffer state for new client"
+        );
         let all_data = buf.get_all_data();
-        println!("Total data points in buffer: {}", all_data.len());
+        tracing::debug!(
+            total_points = all_data.len(),
+            "buffer data available for new client"
+        );
 
-        let historical_data = buf.get_deduplicated_candles();
+        let mut historical_data = buf.get_deduplicated_candles();
+        for item in &mut historical_data {
+            if item.candle_open_time < 1_000_000_000_000 {
+                item.candle_open_time = item.candle_open_time.saturating_mul(1000);
+            }
+            if item.current_time < 1_000_000_000_000 {
+                item.current_time = item.current_time.saturating_mul(1000);
+            }
+        }
 
         info!(
             "Sending {} unique candles to new client (from {} total points)",
@@ -292,12 +317,14 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
         // Create a special message type to indicate historical data batch
         #[derive(Debug, Serialize)]
         struct HistoricalPayload {
+            schema_version: u16,
             r#type: String,
             data: Vec<crate::math::types::TotalData>,
             count: usize,
         }
 
         let historical_payload = HistoricalPayload {
+            schema_version: WS_SCHEMA_VERSION,
             r#type: "historical".to_string(),
             data: historical_data.clone(),
             count: historical_data.len(),
@@ -306,6 +333,37 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
         if let Ok(json) = serde_json::to_string(&historical_payload) {
             if let Err(e) = socket.send(Message::Text(json.into())).await {
                 error!("Failed to send historical data: {}", e);
+            }
+        }
+    }
+
+    let checkpoint = {
+        let builder = state.builder.lock().await;
+        builder.flow_metric_checkpoint(current_unix_time_ms())
+    };
+    let mut metric_snapshots = Vec::with_capacity(2);
+    if let Some(time) = checkpoint.last_spot_update_ms {
+        metric_snapshots.push(WebSocketMessage::SpotPressureUpdate {
+            time,
+            value: checkpoint.spot_pressure.cumulative_pressure,
+            volatility_k: checkpoint.spot_pressure.volatility_k,
+            mid_price: checkpoint.spot_pressure.mid_price,
+        });
+    }
+    if let Some(time) = checkpoint.last_liquidation_update_ms {
+        metric_snapshots.push(WebSocketMessage::LiquidationDeltaUpdate {
+            time,
+            cumulative_delta: checkpoint.cumulative_buy_liquidations
+                - checkpoint.cumulative_sell_liquidations,
+            buy_liquidations: checkpoint.cumulative_buy_liquidations,
+            sell_liquidations: checkpoint.cumulative_sell_liquidations,
+            last_delta: 0.0,
+        });
+    }
+    for snapshot in metric_snapshots {
+        if let Ok(json) = snapshot.to_json() {
+            if socket.send(Message::Text(json.into())).await.is_err() {
+                return;
             }
         }
     }
@@ -384,6 +442,16 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
     }
 }
 
+fn current_unix_time_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
 fn should_disconnect_after_lag(lag_events: &mut u32, max_lag_events: u32) -> bool {
     *lag_events = lag_events.saturating_add(1);
     max_lag_events > 0 && *lag_events >= max_lag_events
@@ -402,9 +470,10 @@ async fn send_with_timeout(
     {
         Ok(Ok(())) => Ok(()),
         Ok(Err(err)) => {
-            info!(
+            tracing::debug!(
                 "Client disconnected while sending {} message: {}",
-                channel, err
+                channel,
+                err
             );
             Err(())
         }
@@ -461,6 +530,26 @@ mod tests {
                 time: 1700000060000,
                 value: 0.99,
             },
+            WebSocketMessage::SpotPressureUpdate {
+                time: 1700000060000,
+                value: 250000.0,
+                volatility_k: 0.75,
+                mid_price: 100.5,
+            },
+            WebSocketMessage::BookBalanceUpdate {
+                time: 1700000060000,
+                balance_pct: 12.5,
+                total_bid_value: 2_250_000.0,
+                total_ask_value: 1_750_000.0,
+                mid_price: 100.5,
+            },
+            WebSocketMessage::LiquidationDeltaUpdate {
+                time: 1700000060000,
+                cumulative_delta: -500000.0,
+                buy_liquidations: 250000.0,
+                sell_liquidations: 750000.0,
+                last_delta: -100000.0,
+            },
             WebSocketMessage::TapeSpeedUpdate {
                 time: 1700000060000,
                 value: 87,
@@ -488,6 +577,7 @@ mod tests {
         ];
 
         let relative = RelativeRangesPayload {
+            schema_version: WS_SCHEMA_VERSION,
             r#type: "relative_ranges".to_string(),
             ranges: RelativeRanges {
                 tape_speed: RangeValues {
@@ -508,7 +598,7 @@ mod tests {
 
         let live_values: Vec<serde_json::Value> = live
             .into_iter()
-            .map(|msg| serde_json::to_value(msg).unwrap())
+            .map(|msg| msg.to_value().unwrap())
             .collect();
         let snapshot = serde_json::json!({
             "live": live_values,
