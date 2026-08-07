@@ -10,11 +10,11 @@ import {
 	volumeProfileMessageToState
 } from '../src/lib/protocol/marketDataClient.js';
 
-test('parses schema v3 and rejects malformed or older messages', () => {
-	assert.equal(parseMarketMessage('{"schema_version":3,"type":"protocol"}').type, 'protocol');
+test('parses schema v4 and rejects malformed or older messages', () => {
+	assert.equal(parseMarketMessage('{"schema_version":4,"type":"protocol"}').type, 'protocol');
 	assert.throws(() => parseMarketMessage('{'), /Invalid WebSocket JSON/);
 	assert.throws(() => parseMarketMessage('{"schema_version":1,"type":"candle"}'), /Unsupported/);
-	assert.throws(() => parseMarketMessage('{"schema_version":3}'), /type discriminator/);
+	assert.throws(() => parseMarketMessage('{"schema_version":4}'), /type discriminator/);
 });
 
 test('freshness treats active feeds and sparse liquidation events differently', () => {
@@ -84,7 +84,7 @@ test('historical rows honor per-metric provenance', () => {
 		provenance: {
 			tape_speed: 'futures_kline',
 			perp_imbalance: 'paired_klines',
-			premium: 'premium_index_history',
+			premium: 'usd_premium_history',
 			open_interest: 'unavailable'
 		},
 		candle_open_time: 1000,
@@ -123,7 +123,7 @@ test('client owns inbound message parsing', () => {
 	});
 	client.connect();
 	FakeWebSocket.instance.onopen();
-	FakeWebSocket.instance.onmessage({ data: '{"schema_version":3,"type":"protocol"}' });
+	FakeWebSocket.instance.onmessage({ data: '{"schema_version":4,"type":"protocol"}' });
 	assert.equal(messages[0].type, 'protocol');
 	client.disconnect();
 });

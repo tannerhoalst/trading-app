@@ -47,11 +47,10 @@ test('open-interest cursor inverts the visible line range', () => {
 	assert.equal(indicator.getCursorReadout(100, 100).text, '100,000');
 });
 
-test('premium cursor reports signed basis points on its zero-centered axis', () => {
+test('USD-premium cursor reports the causal percentile represented by the pane axis', () => {
 	const indicator = new PremiumIndicator();
-	indicator.setRange({ scale_bps: 8 });
 
-	assert.equal(indicator.getCursorReadout(5, 100).text, '+8.0 bp');
-	assert.equal(indicator.getCursorReadout(50, 100).text, '0.0 bp');
-	assert.equal(indicator.getCursorReadout(95, 100).text, '-8.0 bp');
+	assert.equal(indicator.getCursorReadout(5, 100).text, 'pct 100');
+	assert.equal(indicator.getCursorReadout(50, 100).text, 'pct 50');
+	assert.equal(indicator.getCursorReadout(95, 100).text, 'pct 0');
 });

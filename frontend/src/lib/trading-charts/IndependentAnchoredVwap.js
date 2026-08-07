@@ -1,31 +1,8 @@
 const SELL_COLOR = '#dc2626';
 const BUY_COLOR = '#0d9488';
 
-export const DEFAULT_INDEPENDENT_VWAP_OPTIONS = Object.freeze({
-	positiveDistancePct: 0.25,
-	negativeDistancePct: -0.25,
-	centerVwapEpsilon: 1e-8
-});
-
 function isFinitePositive(value) {
 	return Number.isFinite(value) && value > 0;
-}
-
-function normalizeOptions(options = {}) {
-	return {
-		positiveDistancePct:
-			Number.isFinite(options.positiveDistancePct) && options.positiveDistancePct > 0
-				? options.positiveDistancePct
-				: DEFAULT_INDEPENDENT_VWAP_OPTIONS.positiveDistancePct,
-		negativeDistancePct:
-			Number.isFinite(options.negativeDistancePct) && options.negativeDistancePct < 0
-				? options.negativeDistancePct
-				: DEFAULT_INDEPENDENT_VWAP_OPTIONS.negativeDistancePct,
-		centerVwapEpsilon:
-			Number.isFinite(options.centerVwapEpsilon) && options.centerVwapEpsilon > 0
-				? options.centerVwapEpsilon
-				: DEFAULT_INDEPENDENT_VWAP_OPTIONS.centerVwapEpsilon
-	};
 }
 
 /** Red uses the candle high as its volume-weighted sell-reference source. */
@@ -38,27 +15,6 @@ export function redPriceSource(bar) {
 export function tealPriceSource(bar) {
 	const low = Number(bar?.low);
 	return isFinitePositive(low) ? low : null;
-}
-
-/** Percentage displacement of the closed price from the unchanged center VWAP. */
-export function calculateCenterVwapDistancePct(
-	close,
-	centerVwap,
-	epsilon = DEFAULT_INDEPENDENT_VWAP_OPTIONS.centerVwapEpsilon
-) {
-	const closeValue = Number(close);
-	const centerValue = Number(centerVwap);
-	if (
-		!isFinitePositive(closeValue) ||
-		!Number.isFinite(centerValue) ||
-		!Number.isFinite(epsilon) ||
-		epsilon <= 0 ||
-		centerValue <= epsilon
-	) {
-		return null;
-	}
-	const distancePct = ((closeValue - centerValue) / centerValue) * 100;
-	return Number.isFinite(distancePct) ? distancePct : null;
 }
 
 /** Build both colored prefix sums once so retroactive anchors remain constant-time operations. */
@@ -110,79 +66,51 @@ export function calculateAnchoredVwap(cumulative, side, anchorIndex, endIndex) {
 	return Number.isFinite(vwap) ? vwap : null;
 }
 
-export function updateExtremeCandidate(candidate, side, index, distancePct) {
-	if (!candidate) return { side, index, distancePct };
-	const isMoreExtreme =
-		side === 'red' ? distancePct > candidate.distancePct : distancePct < candidate.distancePct;
-	return isMoreExtreme ? { side, index, distancePct } : candidate;
-}
-
-function confirmedAnchor(candidate, confirmationIndex) {
-	return {
-		side: candidate.side,
-		index: candidate.index,
-		confirmationIndex,
-		distancePct: candidate.distancePct
-	};
+function recordAnchor(side, index, close) {
+	return { side, index, recordClose: close };
 }
 
 /**
- * Detect independent red and teal anchors from percentage distance to the existing center VWAP.
+ * Detect independent red and teal anchors from session-record closes.
  *
- * Each side owns its candidate and latest confirmed anchor. Confirming one side never mutates the
- * other side, and a same-side confirmation replaces that side's previous anchor.
+ * Both colors begin at the first valid closed candle. A strictly higher close replaces only the red
+ * anchor, while a strictly lower close replaces only the teal anchor.
  */
-export function detectIndependentAnchors(bars, options = {}, barCount = bars.length) {
-	const config = normalizeOptions(options);
+export function detectIndependentAnchors(bars, barCount = bars.length) {
 	const limit = Math.max(0, Math.min(barCount, bars.length));
-	const distancePct = Array.from({ length: limit }, () => null);
-	const confirmations = [];
 	let redAnchor = null;
 	let tealAnchor = null;
-	let redCandidate = null;
-	let tealCandidate = null;
+	let highestClose = null;
+	let lowestClose = null;
 
 	for (let index = 0; index < limit; index++) {
 		const bar = bars[index];
-		if (!isFinitePositive(Number(bar?.volume)) || !Number.isFinite(Number(bar?.close))) {
-			redCandidate = null;
-			tealCandidate = null;
+		const close = Number(bar?.close);
+		if (!isFinitePositive(Number(bar?.volume)) || !isFinitePositive(close)) continue;
+
+		if (redAnchor === null) {
+			redAnchor = recordAnchor('red', index, close);
+			tealAnchor = recordAnchor('teal', index, close);
+			highestClose = close;
+			lowestClose = close;
 			continue;
 		}
 
-		const distance = calculateCenterVwapDistancePct(bar.close, bar.vwap, config.centerVwapEpsilon);
-		distancePct[index] = distance;
-		if (!Number.isFinite(distance)) {
-			redCandidate = null;
-			tealCandidate = null;
-			continue;
+		if (close > highestClose) {
+			highestClose = close;
+			redAnchor = recordAnchor('red', index, close);
 		}
-
-		if (distance >= config.positiveDistancePct) {
-			redCandidate = updateExtremeCandidate(redCandidate, 'red', index, distance);
-		} else if (redCandidate) {
-			redAnchor = confirmedAnchor(redCandidate, index);
-			confirmations.push(redAnchor);
-			redCandidate = null;
-		}
-
-		if (distance <= config.negativeDistancePct) {
-			tealCandidate = updateExtremeCandidate(tealCandidate, 'teal', index, distance);
-		} else if (tealCandidate) {
-			tealAnchor = confirmedAnchor(tealCandidate, index);
-			confirmations.push(tealAnchor);
-			tealCandidate = null;
+		if (close < lowestClose) {
+			lowestClose = close;
+			tealAnchor = recordAnchor('teal', index, close);
 		}
 	}
 
 	return {
 		redAnchor,
 		tealAnchor,
-		redCandidate,
-		tealCandidate,
-		confirmations,
-		distancePct,
-		config
+		highestClose,
+		lowestClose
 	};
 }
 
@@ -212,10 +140,10 @@ export function buildIndependentVwapSeries(
 	return { redVwap, tealVwap };
 }
 
-export function calculateIndependentVwapSignals(bars, options = {}, barCount = bars.length) {
-	const detection = detectIndependentAnchors(bars, options, barCount);
-	const cumulative = buildCumulativeColoredPrices(bars, barCount);
-	const series = buildIndependentVwapSeries(bars, detection, barCount, cumulative);
+export function calculateIndependentVwapSignals(bars, closedBarCount = bars.length) {
+	const detection = detectIndependentAnchors(bars, closedBarCount);
+	const cumulative = buildCumulativeColoredPrices(bars);
+	const series = buildIndependentVwapSeries(bars, detection, bars.length, cumulative);
 	return {
 		...detection,
 		...series,
@@ -226,28 +154,35 @@ export function calculateIndependentVwapSignals(bars, options = {}, barCount = b
 }
 
 export class IndependentAnchoredVwapRenderer {
-	constructor(options = {}) {
-		this.options = normalizeOptions(options);
+	constructor() {
 		this.cacheKey = null;
 		this.signals = null;
 	}
 
 	calculate(bars) {
-		// The final display candle may still be receiving trades. It can never confirm an anchor.
+		// The final display candle may still be receiving trades. It contributes to the active VWAPs,
+		// but cannot establish a new record anchor until it closes.
 		const closedCount = Math.max(0, bars.length - 1);
 		const first = bars[0];
 		const lastClosed = bars[closedCount - 1];
+		const lastDisplay = bars[bars.length - 1];
 		const cacheKey = [
 			closedCount,
 			first?.time ?? 0,
 			lastClosed?.time ?? 0,
+			lastClosed?.high ?? 0,
+			lastClosed?.low ?? 0,
 			lastClosed?.close ?? 0,
 			lastClosed?.volume ?? 0,
-			lastClosed?.vwap ?? 0
+			lastDisplay?.time ?? 0,
+			lastDisplay?.high ?? 0,
+			lastDisplay?.low ?? 0,
+			lastDisplay?.close ?? 0,
+			lastDisplay?.volume ?? 0
 		].join(':');
 		if (cacheKey !== this.cacheKey) {
 			this.cacheKey = cacheKey;
-			this.signals = calculateIndependentVwapSignals(bars, this.options, closedCount);
+			this.signals = calculateIndependentVwapSignals(bars, closedCount);
 		}
 		return this.signals;
 	}

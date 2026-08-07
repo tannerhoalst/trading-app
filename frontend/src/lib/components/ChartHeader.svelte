@@ -14,6 +14,8 @@
 	export let onDeviationBandsToggle = () => {};
 	export let volumeProfileEnabled = true;
 	export let onVolumeProfileToggle = () => {};
+	export let usSessionRangeEnabled = true;
+	export let onUsSessionRangeToggle = () => {};
 	export let selectedTimeframe = DEFAULT_TIMEFRAME;
 	export let onTimeframeChange = () => {};
 
@@ -113,6 +115,11 @@
 		volumeProfileEnabled = !volumeProfileEnabled;
 		onVolumeProfileToggle(volumeProfileEnabled);
 	}
+
+	function handleUsSessionRangeToggle() {
+		usSessionRangeEnabled = !usSessionRangeEnabled;
+		onUsSessionRangeToggle(usSessionRangeEnabled);
+	}
 </script>
 
 <!-- Unified horizontal header row -->
@@ -170,7 +177,11 @@
 			</button>
 			<button class="menu-item" on:click={handleVolumeProfileToggle}>
 				<span class="checkbox">{volumeProfileEnabled ? '[x]' : '[ ]'}</span>
-				<span>BTCUSDT Perpetual Volume Profile</span>
+				<span>Volume Profile</span>
+			</button>
+			<button class="menu-item" on:click={handleUsSessionRangeToggle}>
+				<span class="checkbox">{usSessionRangeEnabled ? '[x]' : '[ ]'}</span>
+				<span>US Session Range</span>
 			</button>
 		</div>
 	</HeaderButton>

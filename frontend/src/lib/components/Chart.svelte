@@ -10,7 +10,6 @@
 		getDefaultVisibleBars
 	} from '$lib/utils/timeframeAggregator.js';
 	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
-	import { robustPremiumScale } from '$lib/utils/premium.js';
 	import {
 		MarketDataClient,
 		createMetricState,
@@ -33,6 +32,7 @@
 	let crosshairEnabled = true;
 	let deviationBandsEnabled = true;
 	let volumeProfileEnabled = true;
+	let usSessionRangeEnabled = true;
 	let latestVolumeProfile = null;
 	let currentTimeframe = DEFAULT_TIMEFRAME;
 	let minuteData = []; // Store all 1-minute candle data
@@ -86,7 +86,7 @@
 		tape_speed: { min: 0, max: 100 },
 		open_interest: { min: 89000, max: 90000 },
 		perp_imbalance: { max: 1000000 },
-		premium: { scale_bps: 1 }
+		premium: { window_minutes: 7200, minimum_samples: 20 }
 	};
 
 	// Store raw values for all indicators - we'll calculate relatives on-demand for visible data only
@@ -398,7 +398,6 @@
 							let oiMin = Infinity,
 								oiMax = -Infinity;
 							let imbMax = 0;
-							const premiumValues = [];
 
 							for (const t of metricRows) {
 								// Tape speed
@@ -420,12 +419,6 @@
 									const imb = Math.abs(t.imbalance.perp_imbalance);
 									if (imb > imbMax) imbMax = imb;
 								}
-
-								// Premium
-								if (isMetricAvailable(t, 'premium')) {
-									const basisBps = Number(t.premium?.basis_bps);
-									if (Number.isFinite(basisBps)) premiumValues.push(basisBps);
-								}
 							}
 
 							// Update ranges for local calculation
@@ -439,7 +432,7 @@
 									max: Number.isFinite(oiMax) ? oiMax : 0
 								},
 								perp_imbalance: { max: imbMax },
-								premium: { scale_bps: robustPremiumScale(premiumValues) }
+								premium: relativeRanges.premium
 							};
 							chartInstance?.setRelativeRanges(relativeRanges);
 						}
@@ -713,7 +706,7 @@
 							}
 						}
 					} else if (payload.type === 'premium') {
-						// Handle synchronized mark/index premium updates.
+						// Handle synchronized Binance-perpetual/Bitstamp-spot USD-premium updates.
 						// Normalize the mixed legacy timestamp units at the protocol boundary.
 						const openMs = toEpochMilliseconds(payload.time);
 						const rawPremium = Number(payload.basis_bps);
@@ -750,10 +743,12 @@
 								if (recentAggregated.length > 0) {
 									const latestAgg = recentAggregated[recentAggregated.length - 1];
 									batchIndicatorUpdate(latestAgg.time, 'premium', latestAgg.premium);
+									batchIndicatorUpdate(latestAgg.time, 'premiumScore', latestAgg.premiumScore);
 								}
 							} else {
 								// Batch update with signed basis points.
 								batchIndicatorUpdate(openMs, 'premium', rawPremium);
+								batchIndicatorUpdate(openMs, 'premiumScore', payload.normalized_score);
 							}
 						}
 					} else if (payload.type === 'imbalance') {
@@ -944,6 +939,7 @@
 					imbalanceLineWidth: 1,
 					bandsEnabled: deviationBandsEnabled,
 					volumeProfileEnabled,
+					usSessionRangeEnabled,
 					defaultVisibleBars: 200
 				});
 				chartInstance.setRelativeRanges(relativeRanges);
@@ -1055,6 +1051,10 @@
 			bind:volumeProfileEnabled
 			onVolumeProfileToggle={(enabled) => {
 				chartInstance?.setVolumeProfileEnabled(enabled);
+			}}
+			bind:usSessionRangeEnabled
+			onUsSessionRangeToggle={(enabled) => {
+				chartInstance?.setUsSessionRangeEnabled(enabled);
 			}}
 			onTimeframeChange={handleTimeframeChange}
 		/>

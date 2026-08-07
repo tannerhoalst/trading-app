@@ -1,4 +1,4 @@
-export const SUPPORTED_SCHEMA_VERSION = 3;
+export const SUPPORTED_SCHEMA_VERSION = 4;
 
 export function parseMarketMessage(raw) {
 	let payload;

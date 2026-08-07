@@ -8,9 +8,13 @@ pub enum MetricSource {
     Unavailable,
     FuturesKline,
     PairedKlines,
+    /// Legacy Binance mark/index premium history. Retained only to deserialize old rows.
     PremiumIndexHistory,
+    /// Legacy Binance mark/index live observation. Retained only to deserialize old rows.
     #[serde(alias = "mark_index_stream")]
     MarkIndexLive,
+    UsdPremiumHistory,
+    UsdPremiumLive,
     OpenInterestHistory,
     LiveStream,
     PersistedLive,
@@ -19,7 +23,10 @@ pub enum MetricSource {
 impl MetricSource {
     #[must_use]
     pub const fn is_available(self) -> bool {
-        !matches!(self, Self::Unavailable)
+        !matches!(
+            self,
+            Self::Unavailable | Self::PremiumIndexHistory | Self::MarkIndexLive
+        )
     }
 }
 
@@ -45,7 +52,7 @@ impl DataProvenance {
             bands: MetricSource::LiveStream,
             tape_speed: MetricSource::LiveStream,
             perp_imbalance: MetricSource::LiveStream,
-            // Premium is supplied independently by the synchronized mark/index stream.
+            // USD premium is supplied independently by the synchronized cross-venue sampler.
             premium: MetricSource::Unavailable,
             open_interest: MetricSource::LiveStream,
             spot_pressure: MetricSource::LiveStream,
@@ -88,11 +95,13 @@ pub struct HistoricalOpenInterest {
     pub value: f64,
 }
 
-/// Direct exchange premium-index observation expressed in basis points.
+/// Synchronized cross-venue USD-premium observation expressed in basis points.
 #[derive(Debug, Clone, Copy)]
-pub struct HistoricalPremium {
+pub struct HistoricalUsdPremium {
     pub timestamp_ms: u64,
     pub basis_bps: f64,
+    pub perp_price: f64,
+    pub usd_spot_price: f64,
 }
 
 /// Price candle with OHLCV data
@@ -152,15 +161,15 @@ pub struct PerpImbalance {
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default)]
-pub struct PremiumIndex {
-    /// Perpetual fair-value dislocation from the exchange index, in basis points.
+pub struct UsdPremium {
+    /// Binance BTCUSDT perpetual dislocation from Bitstamp BTC/USD spot, in basis points.
     pub basis_bps: f64,
-    /// Robust zero-centered intensity in the inclusive range [-1, 1].
+    /// Causal five-day empirical-percentile score in the inclusive range [-1, 1].
     pub normalized_score: f64,
-    /// Mark price used for a live observation. Zero for historical index candles.
-    pub mark_price: f64,
-    /// Index price used for a live observation. Zero for historical index candles.
-    pub index_price: f64,
+    /// Binance BTCUSDT perpetual price used for the synchronized observation.
+    pub perp_price: f64,
+    /// Bitstamp BTC/USD spot price used for the synchronized observation.
+    pub usd_spot_price: f64,
 }
 
 /// Spot Pressure indicator from PDF - measures cumulative impact of spot trades
@@ -200,7 +209,7 @@ pub struct TotalData {
     pub bands: DeviationBand,
     pub tape: TapeSpeed,
     pub imbalance: PerpImbalance,
-    pub premium: PremiumIndex,
+    pub premium: UsdPremium,
     pub spot_pressure: SpotPressure,
     pub book_balance: BookBalance,
     pub liquidations: LiquidationDelta,

@@ -50,7 +50,7 @@ the build cache. The script does not connect or disconnect the VPN; connect it b
 Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime market data is stored
 in `trade_data/` and is preserved between launches.
 
-Historical candles, premium, open interest, imbalance, tape speed, and the futures volume profile
+Historical candles, USD premium, open interest, imbalance, tape speed, and the futures volume profile
 are reconstructed when available. Metrics that require live order-book or liquidation events begin
 when the application connects and are persisted where supported.
 

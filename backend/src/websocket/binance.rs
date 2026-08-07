@@ -23,7 +23,7 @@ use crate::math::order_book::{
 use crate::math::rolling_week::RollingWeeklyData;
 use crate::math::trades::{EnhancedCandlestickBuilder, TradeType};
 use crate::math::types::{
-    HistoricalMinute, HistoricalOpenInterest, HistoricalPremium, MetricSource, TotalData,
+    HistoricalMinute, HistoricalOpenInterest, HistoricalUsdPremium, MetricSource, TotalData,
 };
 use crate::math::volume_profile::VolumeProfile;
 use crate::storage::{
@@ -32,7 +32,7 @@ use crate::storage::{
 
 // === Professional Features ===
 use crate::circuit_breaker::CircuitBreaker;
-use crate::config::{BinanceConfig, DataManagementConfig};
+use crate::config::{BinanceConfig, BitstampConfig, DataManagementConfig};
 use crate::error::{Result, TradingError};
 use crate::historical::HistoricalDataFetcher;
 use crate::metrics::{MetricsCollector, PerfTimer};
@@ -96,9 +96,8 @@ struct BookTickerUpdate {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct MarkPriceUpdate {
+struct UsdSpotUpdate {
     price: f64,
-    index_price: Option<f64>,
     timestamp_ms: u64,
 }
 
@@ -330,7 +329,7 @@ pub struct BinanceContext {
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     pub buffer: Arc<Mutex<RollingWeeklyData>>,
     pub latest_spot_price: Arc<Mutex<f64>>,
-    pub latest_mark_price: Arc<Mutex<f64>>,
+    pub latest_futures_price: Arc<Mutex<f64>>,
     pub storage: Arc<Mutex<DataStorage>>,
     pub futures_storage: Arc<Mutex<DataStorage>>,
     pub book_ticker_storage: Arc<BookTickerStorage>,
@@ -343,6 +342,7 @@ pub struct BinanceContext {
     pub spot_fetcher: Arc<HistoricalDataFetcher>,
     pub futures_fetcher: Arc<HistoricalDataFetcher>,
     pub binance: BinanceConfig,
+    pub bitstamp: BitstampConfig,
     pub book_balance_range_pct: f64,
     pub daily_reconciliation_settings: DailyReconciliationSettings,
     pub last_daily_backfill: Arc<Mutex<Option<NaiveDate>>>,
@@ -353,7 +353,7 @@ pub struct BinanceContext {
     pub shutdown_rx: watch::Receiver<bool>,
     pub last_spot_book_ticker_ts: AtomicU64,
     pub last_futures_book_ticker_ts: AtomicU64,
-    pub last_mark_price_ts: AtomicU64,
+    pub last_futures_price_ts: AtomicU64,
     pub last_open_interest_ts: AtomicU64,
     pub last_spot_ping_ts: AtomicU64,
     pub last_spot_pong_ts: AtomicU64,
@@ -361,7 +361,6 @@ pub struct BinanceContext {
     pub last_futures_pong_ts: AtomicU64,
     pub last_spot_book_backfill_ts: AtomicU64,
     pub last_futures_book_backfill_ts: AtomicU64,
-    pub last_mark_price_backfill_ts: AtomicU64,
     pub last_open_interest_backfill_ts: AtomicU64,
     pub last_volume_profile_broadcast_ts: AtomicU64,
 }
@@ -372,7 +371,7 @@ pub struct BinanceContextArgs {
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     pub buffer: Arc<Mutex<RollingWeeklyData>>,
     pub latest_spot_price: Arc<Mutex<f64>>,
-    pub latest_mark_price: Arc<Mutex<f64>>,
+    pub latest_futures_price: Arc<Mutex<f64>>,
     pub storage: Arc<Mutex<DataStorage>>,
     pub futures_storage: Arc<Mutex<DataStorage>>,
     pub book_ticker_storage: Arc<BookTickerStorage>,
@@ -385,6 +384,7 @@ pub struct BinanceContextArgs {
     pub spot_fetcher: Arc<HistoricalDataFetcher>,
     pub futures_fetcher: Arc<HistoricalDataFetcher>,
     pub binance: BinanceConfig,
+    pub bitstamp: BitstampConfig,
     pub book_balance_range_pct: f64,
     pub daily_reconciliation_settings: DailyReconciliationSettings,
     pub pipeline_buffer_size: usize,
@@ -420,7 +420,7 @@ impl BinanceContext {
             builder,
             buffer,
             latest_spot_price,
-            latest_mark_price,
+            latest_futures_price,
             storage,
             futures_storage,
             book_ticker_storage,
@@ -433,6 +433,7 @@ impl BinanceContext {
             spot_fetcher,
             futures_fetcher,
             binance,
+            bitstamp,
             book_balance_range_pct,
             daily_reconciliation_settings,
             pipeline_buffer_size,
@@ -442,7 +443,7 @@ impl BinanceContext {
             builder,
             buffer,
             latest_spot_price,
-            latest_mark_price,
+            latest_futures_price,
             storage,
             futures_storage,
             book_ticker_storage,
@@ -455,6 +456,7 @@ impl BinanceContext {
             spot_fetcher,
             futures_fetcher,
             binance,
+            bitstamp,
             book_balance_range_pct,
             daily_reconciliation_settings,
             last_daily_backfill: Arc::new(Mutex::new(None)),
@@ -465,7 +467,7 @@ impl BinanceContext {
             shutdown_rx,
             last_spot_book_ticker_ts: AtomicU64::new(0),
             last_futures_book_ticker_ts: AtomicU64::new(0),
-            last_mark_price_ts: AtomicU64::new(0),
+            last_futures_price_ts: AtomicU64::new(0),
             last_open_interest_ts: AtomicU64::new(0),
             last_spot_ping_ts: AtomicU64::new(0),
             last_spot_pong_ts: AtomicU64::new(0),
@@ -473,7 +475,6 @@ impl BinanceContext {
             last_futures_pong_ts: AtomicU64::new(0),
             last_spot_book_backfill_ts: AtomicU64::new(0),
             last_futures_book_backfill_ts: AtomicU64::new(0),
-            last_mark_price_backfill_ts: AtomicU64::new(0),
             last_open_interest_backfill_ts: AtomicU64::new(0),
             last_volume_profile_broadcast_ts: AtomicU64::new(0),
         }
@@ -485,9 +486,7 @@ const MIN_BROADCAST_INTERVAL_MS: u64 = 50;
 const BOOK_TICKER_STALE_MS: u64 = 30_000;
 const BOOK_TICKER_BACKFILL_COOLDOWN_MS: u64 = 60_000;
 const BOOK_TICKER_HISTORY_LOOKBACK_MS: u64 = 15 * 60 * 1000;
-const MARK_PRICE_STALE_MS: u64 = 30_000;
-const MARK_PRICE_BACKFILL_COOLDOWN_MS: u64 = 60_000;
-const MARK_PRICE_LOOKBACK_MS: u64 = 30 * 60 * 1000;
+const FUTURES_PRICE_STALE_MS: u64 = 30_000;
 const OPEN_INTEREST_STALE_MS: u64 = 120_000;
 const STORED_TRADE_GAP_THRESHOLD_MS: u64 = 60_000;
 
@@ -835,48 +834,15 @@ fn spawn_spot_trade_pipeline(
     pipeline
 }
 
-fn parse_mark_price_update(value: &Value) -> Option<MarkPriceUpdate> {
-    let price_value = value
-        .get("p")
-        .or_else(|| value.get("markPrice"))
-        .or_else(|| value.get("price"))?;
-
-    let price = match price_value {
-        Value::String(text) => text.parse::<f64>().ok()?,
-        Value::Number(number) => number.as_f64()?,
-        _ => return None,
-    };
-    let index_price = value
-        .get("i")
-        .or_else(|| value.get("indexPrice"))
-        .and_then(parse_value_f64)
-        .filter(|value| *value > 0.0);
-
-    let timestamp_ms = value
-        // In Binance mark-price events `E` is the observation time while `T` is the next
-        // funding time. Prefer the event time so the basis lands on the active candle.
-        .get("E")
-        .or_else(|| value.get("time"))
-        .or_else(|| value.get("T"))
-        .and_then(|value| value.as_u64())
-        .unwrap_or_else(current_unix_time);
-
-    Some(MarkPriceUpdate {
-        price,
-        index_price,
-        timestamp_ms,
-    })
-}
-
-fn mark_index_basis_bps(mark_price: f64, index_price: f64) -> Option<f64> {
-    if !mark_price.is_finite()
-        || !index_price.is_finite()
-        || mark_price <= 0.0
-        || index_price <= 0.0
+fn usd_premium_basis_bps(perp_price: f64, usd_spot_price: f64) -> Option<f64> {
+    if !perp_price.is_finite()
+        || !usd_spot_price.is_finite()
+        || perp_price <= 0.0
+        || usd_spot_price <= 0.0
     {
         return None;
     }
-    let basis_bps = (mark_price / index_price - 1.0) * 10_000.0;
+    let basis_bps = (perp_price / usd_spot_price - 1.0) * 10_000.0;
     basis_bps.is_finite().then_some(basis_bps)
 }
 
@@ -1316,119 +1282,6 @@ fn spawn_futures_book_ticker_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<
     raw_tx
 }
 
-fn spawn_mark_price_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<Value> {
-    let capacity = pipeline_capacity(&ctx);
-    let (raw_tx, mut raw_rx) = mpsc::channel::<Value>(capacity);
-    let (decoded_tx, mut decoded_rx) = mpsc::channel::<MarkPriceUpdate>(capacity);
-    let (validated_tx, mut validated_rx) = mpsc::channel::<MarkPriceUpdate>(capacity);
-
-    let ctx_decode = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    spawn_detached(async move {
-        loop {
-            tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if is_shutdown(&shutdown_rx) {
-                        break;
-                    }
-                }
-                msg = raw_rx.recv() => {
-                    let Some(value) = msg else { break; };
-                    let Some(update) = parse_mark_price_update(&value) else {
-                        ctx_decode.metrics.record_ws_error("futures", "invalid_mark_price_parse");
-                        continue;
-                    };
-                    if decoded_tx.send(update).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    let ctx_validate = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    spawn_detached(async move {
-        loop {
-            tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if is_shutdown(&shutdown_rx) {
-                        break;
-                    }
-                }
-                msg = decoded_rx.recv() => {
-                    let Some(update) = msg else { break; };
-                    if update.price <= 0.0 {
-                        ctx_validate.metrics.record_ws_error("futures", "invalid_mark_price");
-                        continue;
-                    }
-                    if validated_tx.send(update).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    let ctx_apply = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    spawn_detached(async move {
-        loop {
-            tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if is_shutdown(&shutdown_rx) {
-                        break;
-                    }
-                }
-                msg = validated_rx.recv() => {
-                    let Some(update) = msg else { break; };
-                    {
-                        let mut latest = ctx_apply.latest_mark_price.lock().await;
-                        *latest = update.price;
-                    }
-                    ctx_apply
-                        .last_mark_price_ts
-                        .store(update.timestamp_ms, Ordering::Relaxed);
-                    if let Some((index_price, basis_bps)) = update.index_price.and_then(|index_price| {
-                        mark_index_basis_bps(update.price, index_price)
-                            .map(|basis_bps| (index_price, basis_bps))
-                    }) {
-                        let candle_open_time = (update.timestamp_ms / 1000 / 60) * 60;
-                        let premium = {
-                            let mut buffer = ctx_apply.buffer.lock().await;
-                            buffer.update_premium_for_candle(
-                                candle_open_time,
-                                basis_bps,
-                                update.price,
-                                index_price,
-                            )
-                        };
-                        if let Some(premium) = premium {
-                            let message = WebSocketMessage::PremiumUpdate {
-                                time: wire_time(candle_open_time),
-                                basis_bps: premium.basis_bps,
-                                normalized_score: premium.normalized_score,
-                                mark_price: premium.mark_price,
-                                index_price: premium.index_price,
-                            };
-                            if let Ok(json) = message.to_json() {
-                                let _ = ctx_apply.live_tx.send(json);
-                            }
-                        }
-                    }
-                    debug!(
-                        "[FUTURES] Mark price update: {:.2} at {}",
-                        update.price,
-                        update.timestamp_ms
-                    );
-                }
-            }
-        }
-    });
-
-    raw_tx
-}
-
 fn spawn_open_interest_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<OpenInterestSample> {
     let capacity = pipeline_capacity(&ctx);
     let (raw_tx, mut raw_rx) = mpsc::channel::<OpenInterestSample>(capacity);
@@ -1726,6 +1579,13 @@ fn spawn_futures_trade_pipeline(
                 msg = persisted_rx.recv() => {
                     let Some(trade) = msg else { break; };
                     let timer = PerfTimer::new("futures_trade_processing");
+                    {
+                        let mut latest = ctx_aggregate.latest_futures_price.lock().await;
+                        *latest = trade.price;
+                    }
+                    ctx_aggregate
+                        .last_futures_price_ts
+                        .store(trade.timestamp, Ordering::Relaxed);
                     let mut builder = ctx_aggregate.builder.lock().await;
                     let mut buffer = ctx_aggregate.buffer.lock().await;
 
@@ -2334,7 +2194,7 @@ async fn send_relative_ranges(
     buffer: &tokio::sync::MutexGuard<'_, RollingWeeklyData>,
 ) {
     use crate::websocket::outbound::{
-        AbsoluteRange, PremiumScale, RangeValues, RelativeRanges, RelativeRangesPayload,
+        AbsoluteRange, RangeValues, RelativeRanges, RelativeRangesPayload, UsdPremiumWindow,
     };
 
     let ranges = buffer.get_current_ranges();
@@ -2354,8 +2214,9 @@ async fn send_relative_ranges(
             perp_imbalance: AbsoluteRange {
                 max: ranges.perp_imbalance_max,
             },
-            premium: PremiumScale {
-                scale_bps: ranges.premium_scale_bps,
+            premium: UsdPremiumWindow {
+                window_minutes: ranges.usd_premium_window_minutes,
+                minimum_samples: ranges.usd_premium_min_samples,
             },
         },
     };
@@ -2537,105 +2398,12 @@ async fn fetch_open_interest_history(
     Ok(samples)
 }
 
-async fn fetch_mark_price_history(
+async fn fetch_bitstamp_usd_spot_history(
     ctx: &BinanceContext,
     start_time: u64,
     end_time: u64,
-) -> Result<Vec<MarkPriceUpdate>> {
-    let endpoint = "/fapi/v1/markPriceKlines";
-    let mut current_start = start_time;
-    let mut updates = Vec::new();
-
-    while current_start <= end_time {
-        let url = format!(
-            "{}{}?symbol={}&interval=1m&startTime={}&endTime={}&limit=1000",
-            ctx.futures_fetcher.api_base_url().trim_end_matches('/'),
-            endpoint,
-            ctx.binance.symbol,
-            current_start,
-            end_time
-        );
-
-        ctx.rate_limiter.acquire(endpoint).await?;
-        let batch = ctx
-            .api_breaker
-            .call(|| async {
-                let timer = PerfTimer::new("binance_api_mark_price_klines");
-                let start = Instant::now();
-                let client = reqwest::Client::new();
-                let response = client
-                    .get(&url)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await
-                    .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-
-                let status = response.status().as_u16();
-                let duration_ms = start.elapsed().as_millis() as f64;
-                ctx.metrics
-                    .record_api_request(endpoint, "GET", duration_ms, status);
-
-                if status == 429 {
-                    return Err(TradingError::RateLimitExceeded(
-                        "Binance API rate limit exceeded".to_string(),
-                    ));
-                }
-                if !response.status().is_success() {
-                    return Err(TradingError::ApiError(format!(
-                        "Failed to fetch mark price history: {}",
-                        response.status()
-                    )));
-                }
-
-                let payload: Vec<Vec<Value>> = response
-                    .json()
-                    .await
-                    .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-
-                let mut batch_updates = Vec::with_capacity(payload.len());
-                for row in payload {
-                    let price = row.get(4).and_then(parse_value_f64);
-                    let timestamp = row.get(6).or_else(|| row.first()).and_then(parse_value_u64);
-                    if let (Some(price), Some(timestamp_ms)) = (price, timestamp) {
-                        batch_updates.push(MarkPriceUpdate {
-                            price,
-                            index_price: None,
-                            timestamp_ms,
-                        });
-                    }
-                }
-
-                timer.record_histogram("api_request_duration");
-                Ok(batch_updates)
-            })
-            .await?;
-
-        if batch.is_empty() {
-            break;
-        }
-
-        let last_ts = batch
-            .last()
-            .map(|update| update.timestamp_ms)
-            .unwrap_or(current_start);
-        updates.extend(batch);
-
-        if last_ts >= end_time || last_ts <= current_start {
-            break;
-        }
-        current_start = last_ts.saturating_add(1);
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    Ok(updates)
-}
-
-async fn fetch_premium_index_history(
-    ctx: &BinanceContext,
-    start_time: u64,
-    end_time: u64,
-) -> Result<Vec<HistoricalPremium>> {
-    const ENDPOINT: &str = "/fapi/v1/premiumIndexKlines";
+) -> Result<Vec<UsdSpotUpdate>> {
+    const ENDPOINT: &str = "/api/v2/ohlc";
     const PAGE_MINUTES: u64 = 1_000;
     const MINUTE_MS: u64 = 60_000;
     let mut current_start = start_time;
@@ -2646,66 +2414,45 @@ async fn fetch_premium_index_history(
             .saturating_add(PAGE_MINUTES.saturating_mul(MINUTE_MS).saturating_sub(1))
             .min(end_time);
         let url = format!(
-            "{}{}?symbol={}&interval=1m&startTime={}&endTime={}&limit=1000",
-            ctx.futures_fetcher.api_base_url().trim_end_matches('/'),
+            "{}{}/{}/?step=60&limit=1000&start={}&end={}&exclude_current_candle=true",
+            ctx.bitstamp.api_base_url.trim_end_matches('/'),
             ENDPOINT,
-            ctx.binance.symbol,
-            current_start,
-            page_end
+            ctx.bitstamp.market_symbol,
+            current_start / 1000,
+            page_end / 1000
         );
 
-        ctx.rate_limiter.acquire(ENDPOINT).await?;
-        let batch = ctx
-            .api_breaker
-            .call(|| async {
-                let timer = PerfTimer::new("binance_api_premium_index_klines");
-                let start = Instant::now();
-                let response = reqwest::Client::new()
-                    .get(&url)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await
-                    .map_err(|error| TradingError::ApiError(format!("Request failed: {error}")))?;
-                let status = response.status().as_u16();
-                ctx.metrics.record_api_request(
-                    ENDPOINT,
-                    "GET",
-                    start.elapsed().as_millis() as f64,
-                    status,
-                );
-                if status == 429 {
-                    return Err(TradingError::RateLimitExceeded(
-                        "Binance premium-index history rate limit exceeded".to_string(),
-                    ));
-                }
-                if !response.status().is_success() {
-                    return Err(TradingError::ApiError(format!(
-                        "Failed to fetch premium-index history: {}",
-                        response.status()
-                    )));
-                }
-
-                let payload: Vec<Vec<Value>> = response
-                    .json()
-                    .await
-                    .map_err(|error| TradingError::ApiError(format!("Request failed: {error}")))?;
-                let mut parsed = Vec::with_capacity(payload.len());
-                for row in payload {
-                    let timestamp_ms = row.first().and_then(parse_value_u64);
-                    let close = row.get(4).and_then(parse_value_f64);
-                    if let (Some(timestamp_ms), Some(close)) = (timestamp_ms, close) {
-                        if close.is_finite() {
-                            parsed.push(HistoricalPremium {
-                                timestamp_ms,
-                                basis_bps: close * 10_000.0,
-                            });
-                        }
-                    }
-                }
-                timer.record_histogram("api_request_duration");
-                Ok(parsed)
-            })
-            .await?;
+        let timer = PerfTimer::new("bitstamp_api_usd_spot_ohlc");
+        let started = Instant::now();
+        let response = reqwest::Client::new()
+            .get(&url)
+            .timeout(Duration::from_secs(ctx.bitstamp.request_timeout_secs))
+            .send()
+            .await
+            .map_err(|error| TradingError::ApiError(format!("Bitstamp request failed: {error}")))?;
+        let status = response.status().as_u16();
+        ctx.metrics.record_api_request(
+            ENDPOINT,
+            "GET",
+            started.elapsed().as_millis() as f64,
+            status,
+        );
+        if status == 429 {
+            return Err(TradingError::RateLimitExceeded(
+                "Bitstamp OHLC rate limit exceeded".to_string(),
+            ));
+        }
+        if !response.status().is_success() {
+            return Err(TradingError::ApiError(format!(
+                "Failed to fetch Bitstamp BTC/USD history: {}",
+                response.status()
+            )));
+        }
+        let payload: Value = response.json().await.map_err(|error| {
+            TradingError::ApiError(format!("Invalid Bitstamp response: {error}"))
+        })?;
+        let batch = parse_bitstamp_ohlc(&payload, start_time, end_time)?;
+        timer.record_histogram("api_request_duration");
 
         if batch.is_empty() {
             break;
@@ -2725,6 +2472,66 @@ async fn fetch_premium_index_history(
     samples.sort_unstable_by_key(|sample| sample.timestamp_ms);
     samples.dedup_by_key(|sample| sample.timestamp_ms);
     Ok(samples)
+}
+
+fn parse_bitstamp_ohlc(
+    payload: &Value,
+    start_time: u64,
+    end_time: u64,
+) -> Result<Vec<UsdSpotUpdate>> {
+    let rows = payload
+        .pointer("/data/ohlc")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            TradingError::ApiError("Bitstamp OHLC response omitted data.ohlc".to_string())
+        })?;
+    let mut samples = Vec::with_capacity(rows.len());
+    for row in rows {
+        let timestamp_ms = row
+            .get("timestamp")
+            .and_then(parse_value_u64)
+            .map(|seconds| seconds.saturating_mul(1000));
+        let price = row.get("close").and_then(parse_value_f64);
+        if let (Some(timestamp_ms), Some(price)) = (timestamp_ms, price) {
+            if timestamp_ms >= start_time
+                && timestamp_ms <= end_time
+                && price.is_finite()
+                && price > 0.0
+            {
+                samples.push(UsdSpotUpdate {
+                    price,
+                    timestamp_ms,
+                });
+            }
+        }
+    }
+    Ok(samples)
+}
+
+fn build_usd_premium_history(
+    futures: &[HistoricalMinute],
+    usd_spot: &[UsdSpotUpdate],
+) -> Vec<HistoricalUsdPremium> {
+    use std::collections::BTreeMap;
+
+    let usd_by_time = usd_spot
+        .iter()
+        .map(|sample| (sample.timestamp_ms, sample.price))
+        .collect::<BTreeMap<_, _>>();
+    futures
+        .iter()
+        .filter_map(|minute| {
+            let perp_price = minute.candle.close;
+            let usd_spot_price = *usd_by_time.get(&minute.open_time_ms)?;
+            let basis_bps = usd_premium_basis_bps(perp_price, usd_spot_price)?;
+            Some(HistoricalUsdPremium {
+                timestamp_ms: minute.open_time_ms,
+                basis_bps,
+                perp_price,
+                usd_spot_price,
+            })
+        })
+        .collect()
 }
 
 async fn fetch_futures_price_klines(
@@ -2989,11 +2796,11 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
         let builder = ctx.builder.lock().await;
         builder.session_start_for(end_time)
     };
-    let (futures_result, spot_result, oi_result, premium_result) = tokio::join!(
+    let (futures_result, spot_result, oi_result, usd_spot_result) = tokio::join!(
         fetch_futures_price_klines(ctx, start_time, end_time),
         fetch_spot_price_klines(ctx, start_time, end_time),
         fetch_open_interest_history(ctx, start_time, end_time),
-        fetch_premium_index_history(ctx, start_time, end_time),
+        fetch_bitstamp_usd_spot_history(ctx, start_time, end_time),
     );
     let futures = futures_result?;
     if futures.is_empty() {
@@ -3016,10 +2823,11 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
             value: sample.value,
         })
         .collect();
-    let premium_index = premium_result.unwrap_or_else(|error| {
-        warn!(%error, "premium-index history unavailable; historical premium will remain absent");
+    let usd_spot = usd_spot_result.unwrap_or_else(|error| {
+        warn!(%error, "Bitstamp BTC/USD history unavailable; historical USD premium will remain absent");
         Vec::new()
     });
+    let usd_premium = build_usd_premium_history(&futures, &usd_spot);
 
     let latest_close = futures
         .last()
@@ -3028,7 +2836,7 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
     let latest_spot_close = spot.last().map(|minute| minute.candle.close).unwrap_or(0.0);
     let remote_rows = {
         let mut builder = ctx.builder.lock().await;
-        builder.enriched_history_snapshot(&futures, &spot, &open_interest, &premium_index)
+        builder.enriched_history_snapshot(&futures, &spot, &open_interest, &usd_premium)
     };
     let data_dir = {
         let storage = ctx.storage.lock().await;
@@ -3059,7 +2867,8 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
         buffer.replace_all(rows);
     }
     if latest_close > 0.0 {
-        *ctx.latest_mark_price.lock().await = latest_close;
+        *ctx.latest_futures_price.lock().await = latest_close;
+        ctx.last_futures_price_ts.store(end_time, Ordering::Relaxed);
     }
     if latest_spot_close > 0.0 {
         *ctx.latest_spot_price.lock().await = latest_spot_close;
@@ -3229,78 +3038,70 @@ async fn fetch_futures_book_ticker(ctx: &BinanceContext) -> Result<BookTickerUpd
         .await
 }
 
-async fn fetch_mark_price(ctx: &BinanceContext) -> Result<MarkPriceUpdate> {
+async fn fetch_bitstamp_usd_spot(ctx: &BinanceContext) -> Result<UsdSpotUpdate> {
     #[derive(Deserialize)]
-    struct MarkPriceResponse {
-        #[serde(rename = "markPrice")]
-        mark_price: String,
-        #[serde(rename = "indexPrice")]
-        index_price: String,
-        #[serde(rename = "time")]
-        time: Option<u64>,
+    struct TickerResponse {
+        last: String,
+        timestamp: String,
     }
 
-    let endpoint = "/fapi/v1/premiumIndex";
+    let endpoint = "/api/v2/ticker";
     let url = format!(
-        "{}{}?symbol={}",
-        ctx.futures_fetcher.api_base_url().trim_end_matches('/'),
+        "{}{}/{}/",
+        ctx.bitstamp.api_base_url.trim_end_matches('/'),
         endpoint,
-        ctx.binance.symbol
+        ctx.bitstamp.market_symbol
     );
 
-    ctx.rate_limiter.acquire(endpoint).await?;
-    ctx.api_breaker
-        .call(|| async {
-            let timer = PerfTimer::new("binance_api_mark_price");
-            let start = Instant::now();
-            let client = reqwest::Client::new();
-            let response = client
-                .get(&url)
-                .timeout(Duration::from_secs(5))
-                .send()
-                .await
-                .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-
-            let status = response.status().as_u16();
-            let duration_ms = start.elapsed().as_millis() as f64;
-            ctx.metrics
-                .record_api_request(endpoint, "GET", duration_ms, status);
-
-            if status == 429 {
-                return Err(TradingError::RateLimitExceeded(
-                    "Binance API rate limit exceeded".to_string(),
-                ));
-            }
-            if !response.status().is_success() {
-                return Err(TradingError::ApiError(format!(
-                    "Failed to fetch mark price: {}",
-                    response.status()
-                )));
-            }
-
-            let payload: MarkPriceResponse = response
-                .json()
-                .await
-                .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-
-            let price = payload
-                .mark_price
-                .parse::<f64>()
-                .map_err(|_| TradingError::InvalidTradeData("Invalid mark price".to_string()))?;
-            let timestamp_ms = payload.time.unwrap_or_else(current_unix_time);
-            let index_price = payload
-                .index_price
-                .parse::<f64>()
-                .map_err(|_| TradingError::InvalidTradeData("Invalid index price".to_string()))?;
-
-            timer.record_histogram("api_request_duration");
-            Ok(MarkPriceUpdate {
-                price,
-                index_price: Some(index_price),
-                timestamp_ms,
-            })
-        })
+    let timer = PerfTimer::new("bitstamp_api_usd_spot_ticker");
+    let started = Instant::now();
+    let response = reqwest::Client::new()
+        .get(&url)
+        .timeout(Duration::from_secs(ctx.bitstamp.request_timeout_secs))
+        .send()
         .await
+        .map_err(|error| TradingError::ApiError(format!("Bitstamp request failed: {error}")))?;
+    let status = response.status().as_u16();
+    ctx.metrics.record_api_request(
+        endpoint,
+        "GET",
+        started.elapsed().as_millis() as f64,
+        status,
+    );
+    if status == 429 {
+        return Err(TradingError::RateLimitExceeded(
+            "Bitstamp ticker rate limit exceeded".to_string(),
+        ));
+    }
+    if !response.status().is_success() {
+        return Err(TradingError::ApiError(format!(
+            "Failed to fetch Bitstamp BTC/USD ticker: {}",
+            response.status()
+        )));
+    }
+    let payload: TickerResponse = response
+        .json()
+        .await
+        .map_err(|error| TradingError::ApiError(format!("Invalid Bitstamp response: {error}")))?;
+    let price = payload
+        .last
+        .parse::<f64>()
+        .map_err(|_| TradingError::InvalidTradeData("Invalid Bitstamp last price".to_string()))?;
+    let timestamp_ms = payload
+        .timestamp
+        .parse::<u64>()
+        .map(|seconds| seconds.saturating_mul(1000))
+        .map_err(|_| TradingError::InvalidTradeData("Invalid Bitstamp timestamp".to_string()))?;
+    if !price.is_finite() || price <= 0.0 || timestamp_ms == 0 {
+        return Err(TradingError::InvalidTradeData(
+            "Non-positive Bitstamp ticker observation".to_string(),
+        ));
+    }
+    timer.record_histogram("api_request_duration");
+    Ok(UsdSpotUpdate {
+        price,
+        timestamp_ms,
+    })
 }
 
 async fn seed_spot_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mpsc::Sender<Value>) {
@@ -3409,26 +3210,50 @@ async fn seed_futures_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mpsc
     }
 }
 
-async fn seed_mark_price(ctx: Arc<BinanceContext>, mark_price_tx: mpsc::Sender<Value>) {
-    match fetch_mark_price(&ctx).await {
-        Ok(update) => {
-            let payload = make_mark_price_payload(update);
-            match mark_price_tx.try_send(payload) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "mark_price_seed").increment(1);
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    report_pipeline_closed(&ctx, "futures_mark_price_seed");
-                }
-            }
+async fn publish_usd_premium(ctx: &BinanceContext, usd_spot: UsdSpotUpdate) {
+    let now = current_unix_time();
+    let futures_timestamp = ctx.last_futures_price_ts.load(Ordering::Relaxed);
+    if futures_timestamp == 0
+        || now.saturating_sub(futures_timestamp) > FUTURES_PRICE_STALE_MS
+        || now.saturating_sub(usd_spot.timestamp_ms) > FUTURES_PRICE_STALE_MS
+    {
+        debug!(
+            futures_timestamp,
+            usd_spot_timestamp = usd_spot.timestamp_ms,
+            "USD-premium sample skipped because one venue price is stale"
+        );
+        return;
+    }
+    let perp_price = *ctx.latest_futures_price.lock().await;
+    let Some(basis_bps) = usd_premium_basis_bps(perp_price, usd_spot.price) else {
+        return;
+    };
+    let candle_open_time = (now / 60_000) * 60;
+    let premium = {
+        let mut buffer = ctx.buffer.lock().await;
+        buffer.update_usd_premium_for_candle(
+            candle_open_time,
+            basis_bps,
+            perp_price,
+            usd_spot.price,
+        )
+    };
+    if let Some(premium) = premium {
+        let message = WebSocketMessage::PremiumUpdate {
+            time: wire_time(candle_open_time),
+            basis_bps: premium.basis_bps,
+            normalized_score: premium.normalized_score,
+            perp_price: premium.perp_price,
+            usd_spot_price: premium.usd_spot_price,
+        };
+        if let Ok(json) = message.to_json() {
+            let _ = ctx.live_tx.send(json);
         }
-        Err(e) => warn!("[FUTURES] Failed to seed mark price: {}", e),
     }
 }
 
-fn spawn_mark_index_poll(ctx: Arc<BinanceContext>, mark_price_tx: mpsc::Sender<Value>) {
-    let poll_interval = Duration::from_secs(ctx.binance.premium_poll_interval_secs);
+fn spawn_usd_premium_poll(ctx: Arc<BinanceContext>) {
+    let poll_interval = Duration::from_secs(ctx.bitstamp.ticker_poll_interval_secs);
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     spawn_detached(async move {
         let mut interval = tokio::time::interval(poll_interval);
@@ -3446,21 +3271,12 @@ fn spawn_mark_index_poll(ctx: Arc<BinanceContext>, mark_price_tx: mpsc::Sender<V
             if is_shutdown(&shutdown_rx) {
                 break;
             }
-            match fetch_mark_price(&ctx).await {
-                Ok(update) => match mark_price_tx.try_send(make_mark_price_payload(update)) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "mark_index_poll").increment(1);
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        report_pipeline_closed(&ctx, "futures_mark_index_poll");
-                        break;
-                    }
-                },
+            match fetch_bitstamp_usd_spot(&ctx).await {
+                Ok(update) => publish_usd_premium(&ctx, update).await,
                 Err(error) => {
                     ctx.metrics
-                        .record_ws_error("futures", "mark_index_poll_failed");
-                    debug!(%error, "live mark/index REST fallback failed");
+                        .record_ws_error("bitstamp", "usd_spot_poll_failed");
+                    debug!(%error, "live Bitstamp BTC/USD poll failed; retaining the last valid USD-premium observation");
                 }
             }
         }
@@ -3474,14 +3290,6 @@ fn make_book_ticker_payload(update: BookTickerUpdate) -> Value {
         "a": update.ask.to_string(),
         "A": update.ask_qty.to_string(),
         "E": update.timestamp_ms
-    })
-}
-
-fn make_mark_price_payload(update: MarkPriceUpdate) -> Value {
-    json!({
-        "markPrice": update.price.to_string(),
-        "indexPrice": update.index_price.map(|price| price.to_string()),
-        "time": update.timestamp_ms
     })
 }
 
@@ -3598,35 +3406,6 @@ async fn backfill_futures_book_ticker(
     }
 }
 
-async fn backfill_mark_price_range(
-    ctx: Arc<BinanceContext>,
-    mark_price_tx: mpsc::Sender<Value>,
-    start_time: u64,
-    end_time: u64,
-) {
-    match fetch_mark_price_history(&ctx, start_time, end_time).await {
-        Ok(updates) => {
-            if updates.is_empty() {
-                return;
-            }
-            for update in updates {
-                let payload = make_mark_price_payload(update);
-                match mark_price_tx.try_send(payload) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "mark_price_backfill").increment(1);
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        report_pipeline_closed(&ctx, "futures_mark_price_backfill");
-                        break;
-                    }
-                }
-            }
-        }
-        Err(e) => warn!("[FUTURES] Failed to backfill mark price: {}", e),
-    }
-}
-
 async fn backfill_open_interest_range(
     ctx: Arc<BinanceContext>,
     open_interest_tx: mpsc::Sender<OpenInterestSample>,
@@ -3735,52 +3514,6 @@ fn spawn_futures_book_ticker_backfill_monitor(
             }
 
             backfill_futures_book_ticker(ctx.clone(), book_ticker_tx.clone()).await;
-        }
-    });
-}
-
-fn spawn_mark_price_backfill_monitor(ctx: Arc<BinanceContext>, mark_price_tx: mpsc::Sender<Value>) {
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    spawn_detached(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(BACKFILL_CHECK_INTERVAL_SECS));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
-        loop {
-            tokio::select! {
-                result = shutdown_rx.changed() => {
-                    if result.is_err() || is_shutdown(&shutdown_rx) {
-                        break;
-                    }
-                }
-                _ = interval.tick() => {}
-            }
-
-            if is_shutdown(&shutdown_rx) {
-                break;
-            }
-
-            let now = current_unix_time();
-            let last_update = ctx.last_mark_price_ts.load(Ordering::Relaxed);
-            if last_update != 0 && now.saturating_sub(last_update) < MARK_PRICE_STALE_MS {
-                continue;
-            }
-
-            if !should_attempt_backfill(
-                &ctx.last_mark_price_backfill_ts,
-                now,
-                MARK_PRICE_BACKFILL_COOLDOWN_MS,
-            ) {
-                continue;
-            }
-
-            let (start_time, end_time) =
-                clamp_backfill_window(last_update, now, MARK_PRICE_LOOKBACK_MS);
-            if start_time >= end_time {
-                continue;
-            }
-
-            backfill_mark_price_range(ctx.clone(), mark_price_tx.clone(), start_time, end_time)
-                .await;
         }
     });
 }
@@ -4231,7 +3964,7 @@ async fn start_enhanced_spot_stream(
 
 /// Enhanced futures stream with connection management
 async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
-    // Subscribe to trade, book ticker, and mark price streams for complete data
+    // Subscribe to Binance trade/book/liquidation streams; USD premium uses Bitstamp REST.
     let url = ctx.binance.futures_stream_url();
 
     // Create custom reconnection config for futures
@@ -4247,12 +3980,10 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
     ));
     let trade_tx = spawn_futures_trade_pipeline(ctx.clone(), connection_manager.clone());
     let book_ticker_tx = spawn_futures_book_ticker_pipeline(ctx.clone());
-    let mark_price_tx = spawn_mark_price_pipeline(ctx.clone());
     let open_interest_tx = spawn_open_interest_pipeline(ctx.clone());
     let liquidation_tx = spawn_liquidation_pipeline(ctx.clone());
     spawn_futures_book_ticker_backfill_monitor(ctx.clone(), book_ticker_tx.clone());
-    spawn_mark_price_backfill_monitor(ctx.clone(), mark_price_tx.clone());
-    spawn_mark_index_poll(ctx.clone(), mark_price_tx.clone());
+    spawn_usd_premium_poll(ctx.clone());
     let mut pending_stream: Option<WebSocketStream<MaybeTlsStream<TcpStream>>> = None;
     let mut shutdown_rx = ctx.shutdown_rx.clone();
 
@@ -4431,14 +4162,6 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
                 seed_futures_book_ticker(ctx_seed, book_ticker_tx).await;
             });
         }
-        {
-            let ctx_seed = ctx.clone();
-            let mark_price_tx = mark_price_tx.clone();
-            spawn_detached(async move {
-                seed_mark_price(ctx_seed, mark_price_tx).await;
-            });
-        }
-
         let ping_interval_secs = connection_manager.ping_interval_secs().max(1);
         let health_check_interval = tokio::time::interval(Duration::from_secs(ping_interval_secs));
         tokio::pin!(health_check_interval);
@@ -4494,17 +4217,6 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
                                                 }
                                                 Err(mpsc::error::TrySendError::Closed(_)) => {
                                                     report_pipeline_closed(&ctx, "futures_book_ticker");
-                                                    break;
-                                                }
-                                            }
-                                        } else if stream_type.ends_with("@markPrice") {
-                                            match mark_price_tx.try_send(data_field.clone()) {
-                                                Ok(()) => {}
-                                                Err(mpsc::error::TrySendError::Full(_)) => {
-                                                    counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "mark_price").increment(1);
-                                                }
-                                                Err(mpsc::error::TrySendError::Closed(_)) => {
-                                                    report_pipeline_closed(&ctx, "futures_mark_price");
                                                     break;
                                                 }
                                             }
@@ -4657,29 +4369,56 @@ mod tests {
     }
 
     #[test]
-    fn parses_synchronized_mark_and_index_prices() {
-        let update = parse_mark_price_update(&json!({
-            "p": "100120.50",
-            "i": "100100.25",
-            "E": 1_700_000_000_000u64,
-            "T": 1_700_028_800_000u64
-        }))
-        .expect("valid mark-price event");
-
-        assert_eq!(update.price, 100_120.50);
-        assert_eq!(update.index_price, Some(100_100.25));
-        assert_eq!(update.timestamp_ms, 1_700_000_000_000);
-    }
-
-    #[test]
-    fn mark_index_basis_is_signed_and_rejects_invalid_prices() {
-        let positive = mark_index_basis_bps(100.1, 100.0).unwrap();
-        let negative = mark_index_basis_bps(99.9, 100.0).unwrap();
+    fn usd_premium_basis_is_signed_and_rejects_invalid_prices() {
+        let positive = usd_premium_basis_bps(100.1, 100.0).unwrap();
+        let negative = usd_premium_basis_bps(99.9, 100.0).unwrap();
 
         assert!((positive - 10.0).abs() < 1e-9);
         assert!((negative + 10.0).abs() < 1e-9);
-        assert!(mark_index_basis_bps(100.0, 0.0).is_none());
-        assert!(mark_index_basis_bps(f64::NAN, 100.0).is_none());
+        assert!(usd_premium_basis_bps(100.0, 0.0).is_none());
+        assert!(usd_premium_basis_bps(f64::NAN, 100.0).is_none());
+    }
+
+    #[test]
+    fn bitstamp_ohlc_parser_and_history_pairing_require_exact_minutes() {
+        let start = 1_700_000_000_000;
+        let payload = json!({
+            "data": {
+                "ohlc": [
+                    { "timestamp": (start / 1000).to_string(), "close": "100000.00" },
+                    { "timestamp": ((start + 60_000) / 1000).to_string(), "close": "100100.00" }
+                ]
+            }
+        });
+        let usd_spot = parse_bitstamp_ohlc(&payload, start, start + 60_000).unwrap();
+        assert_eq!(usd_spot.len(), 2);
+
+        let futures = vec![
+            HistoricalMinute {
+                open_time_ms: start,
+                candle: Candle {
+                    close: 100_100.0,
+                    ..Candle::default()
+                },
+                number_of_trades: 1,
+                taker_buy_quote_volume: 0.0,
+            },
+            HistoricalMinute {
+                open_time_ms: start + 120_000,
+                candle: Candle {
+                    close: 100_500.0,
+                    ..Candle::default()
+                },
+                number_of_trades: 1,
+                taker_buy_quote_volume: 0.0,
+            },
+        ];
+        let premium = build_usd_premium_history(&futures, &usd_spot);
+        assert_eq!(premium.len(), 1);
+        assert_eq!(premium[0].timestamp_ms, start);
+        assert!((premium[0].basis_bps - 10.0).abs() < 1e-9);
+        assert_eq!(premium[0].perp_price, 100_100.0);
+        assert_eq!(premium[0].usd_spot_price, 100_000.0);
     }
 
     #[test]
@@ -4797,7 +4536,7 @@ mod tests {
         let builder = Arc::new(Mutex::new(seeded_builder(100.0)));
         let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
         let latest_spot_price = Arc::new(Mutex::new(0.0));
-        let latest_mark_price = Arc::new(Mutex::new(0.0));
+        let latest_futures_price = Arc::new(Mutex::new(0.0));
         let (live_tx, _) = broadcast::channel(16);
         let (relative_tx, _) = broadcast::channel(16);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -4812,7 +4551,7 @@ mod tests {
             builder,
             buffer: buffer.clone(),
             latest_spot_price,
-            latest_mark_price,
+            latest_futures_price,
             storage: storage.clone(),
             futures_storage,
             volume_profile: test_volume_profile(),
@@ -4825,6 +4564,7 @@ mod tests {
             spot_fetcher,
             futures_fetcher,
             binance: crate::config::Config::default().binance,
+            bitstamp: crate::config::Config::default().bitstamp,
             book_balance_range_pct: 5.0,
             daily_reconciliation_settings: daily_settings,
             pipeline_buffer_size: 16,
@@ -4969,7 +4709,7 @@ mod tests {
         let builder = Arc::new(Mutex::new(seeded_builder(100.0)));
         let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
         let latest_spot_price = Arc::new(Mutex::new(0.0));
-        let latest_mark_price = Arc::new(Mutex::new(0.0));
+        let latest_futures_price = Arc::new(Mutex::new(0.0));
         let (live_tx, _) = broadcast::channel(16);
         let (relative_tx, _) = broadcast::channel(16);
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -4984,7 +4724,7 @@ mod tests {
             builder,
             buffer: buffer.clone(),
             latest_spot_price,
-            latest_mark_price,
+            latest_futures_price,
             storage: storage.clone(),
             futures_storage,
             volume_profile: test_volume_profile(),
@@ -4997,6 +4737,7 @@ mod tests {
             spot_fetcher,
             futures_fetcher,
             binance: crate::config::Config::default().binance,
+            bitstamp: crate::config::Config::default().bitstamp,
             book_balance_range_pct: 5.0,
             daily_reconciliation_settings: daily_settings,
             pipeline_buffer_size: 16,
@@ -5080,7 +4821,7 @@ mod tests {
         let builder = Arc::new(Mutex::new(EnhancedCandlestickBuilder::new(60)));
         let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
         let latest_spot_price = Arc::new(Mutex::new(0.0));
-        let latest_mark_price = Arc::new(Mutex::new(0.0));
+        let latest_futures_price = Arc::new(Mutex::new(0.0));
         let (live_tx, _) = broadcast::channel(16);
         let (relative_tx, _) = broadcast::channel(16);
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -5095,7 +4836,7 @@ mod tests {
             builder,
             buffer: buffer.clone(),
             latest_spot_price,
-            latest_mark_price: latest_mark_price.clone(),
+            latest_futures_price: latest_futures_price.clone(),
             storage: storage.clone(),
             futures_storage: futures_storage.clone(),
             volume_profile: test_volume_profile(),
@@ -5108,6 +4849,7 @@ mod tests {
             spot_fetcher,
             futures_fetcher,
             binance: crate::config::Config::default().binance,
+            bitstamp: crate::config::Config::default().bitstamp,
             book_balance_range_pct: 5.0,
             daily_reconciliation_settings: daily_settings,
             pipeline_buffer_size: 16,
@@ -5123,7 +4865,6 @@ mod tests {
         ));
         let trade_pipeline = spawn_futures_trade_pipeline(ctx.clone(), connection_manager);
         let book_ticker_tx = spawn_futures_book_ticker_pipeline(ctx.clone());
-        let mark_price_tx = spawn_mark_price_pipeline(ctx.clone());
         let open_interest_tx = spawn_open_interest_pipeline(ctx.clone());
 
         let stream_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5138,8 +4879,6 @@ mod tests {
                 trade_count += 1;
             } else if message.stream.ends_with("@bookTicker") {
                 book_ticker_tx.try_send(message.data).unwrap();
-            } else if message.stream.ends_with("@markPrice") {
-                mark_price_tx.try_send(message.data).unwrap();
             }
         }
 
@@ -5169,8 +4908,8 @@ mod tests {
         let last_book_ts = ctx.last_futures_book_ticker_ts.load(Ordering::Relaxed);
         assert!(last_book_ts > 0);
 
-        let latest_mark = *latest_mark_price.lock().await;
-        assert!((latest_mark - 20000.1).abs() < 1e-6);
+        let latest_futures = *latest_futures_price.lock().await;
+        assert!((latest_futures - 20001.0).abs() < 1e-6);
 
         let latest_oi = { ctx.builder.lock().await.get_latest_open_interest() };
         assert!((latest_oi - 12346.0).abs() < 1e-6);

@@ -7,7 +7,7 @@ ws_lag_disconnect_threshold = 5
 [binance]
 symbol = "BTCUSDT"
 spot_ws_url = "wss://stream.binance.com:9443/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@depth@100ms"
-futures_ws_url = "wss://fstream.binance.com/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@markPrice/{symbol}@forceOrder"
+futures_ws_url = "wss://fstream.binance.com/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@forceOrder"
 spot_api_base_url = "https://api.binance.com"
 api_base_url = "https://fapi.binance.com"
 reconnect_delay_ms = 500
@@ -18,7 +18,12 @@ reconnect_reset_after_secs = 600
 connection_timeout_secs = 30
 pong_timeout_secs = 10
 max_backfill_window_ms = 3600000
-premium_poll_interval_secs = 3
+
+[bitstamp]
+market_symbol = "btcusd"
+api_base_url = "https://www.bitstamp.net"
+ticker_poll_interval_secs = 3
+request_timeout_secs = 10
 
 [storage]
 data_dir = "trade_data"
@@ -49,8 +54,8 @@ book_balance_range_pct = 5.0
 spot_pressure_constant = 1.0
 volume_profile_bin_size = 50.0
 volume_profile_value_area_pct = 70.0
-premium_scale_percentile = 95.0
-premium_min_scale_bps = 1.0
+usd_premium_window_minutes = 7200
+usd_premium_min_samples = 20
 
 [data_management]
 enable_daily_reconciliation = true

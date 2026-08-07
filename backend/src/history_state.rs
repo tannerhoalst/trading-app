@@ -94,12 +94,13 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
             continue;
         }
 
-        // v1 minute-row files predate the mark/index premium contract. Serde deliberately ignores
-        // their legacy `premium`/`relative_premium` fields, so also clear the old provenance instead
-        // of presenting a default zero as a genuine basis observation. Rows written by the current
-        // implementation contain both synchronized prices and remain valid across restarts.
-        if row.provenance.premium.is_available()
-            && (row.premium.mark_price <= 0.0 || row.premium.index_price <= 0.0)
+        // A valid USD-premium observation always contains both synchronized venue prices. Never
+        // present a default zero or a legacy mark/index value as the new cross-venue metric.
+        if matches!(
+            row.provenance.premium,
+            MetricSource::PremiumIndexHistory | MetricSource::MarkIndexLive
+        ) || (row.provenance.premium.is_available()
+            && (row.premium.perp_price <= 0.0 || row.premium.usd_spot_price <= 0.0))
         {
             row.premium = Default::default();
             row.provenance.premium = MetricSource::Unavailable;
@@ -178,7 +179,7 @@ mod tests {
     use super::*;
     use crate::math::types::{
         BookBalance, Candle, DataProvenance, DeviationBand, LiquidationDelta, PerpImbalance,
-        PremiumIndex, SpotPressure, TapeSpeed,
+        SpotPressure, TapeSpeed, UsdPremium,
     };
 
     fn row(time: u64, close: f64) -> TotalData {
@@ -213,7 +214,7 @@ mod tests {
                 perp_volume_delta: 0.0,
                 spot_volume_delta: 0.0,
             },
-            premium: PremiumIndex::default(),
+            premium: UsdPremium::default(),
             spot_pressure: SpotPressure::default(),
             book_balance: BookBalance::default(),
             liquidations: LiquidationDelta::default(),

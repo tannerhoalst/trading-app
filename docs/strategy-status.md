@@ -5,8 +5,8 @@ The active formulas, units, axes, and interpretation are documented in
 [`indicators.md`](indicators.md).
 
 The PDF combines several venues (Bitstamp spot, Bybit perpetuals, and Binance open interest).
-This repository currently uses Binance for both spot and perpetual data. The resulting metrics
-are useful single-venue proxies, but they are not numerically equivalent to Pecker's original
+This repository uses Binance for its spot/perpetual flow metrics and Bitstamp BTC/USD as the USD
+reference for USD Premium. It is still not numerically equivalent to Pecker's original Bybit-based
 cross-venue dashboard.
 
 | Metric | Backend | Frontend | Important caveat / next step |
@@ -14,7 +14,7 @@ cross-venue dashboard.
 | One-minute OHLCV | Implemented | Implemented | PDF calls for five-minute display; UI can aggregate to 5m |
 | Tape speed | Underlying perpetual trade count per candle | Implemented with weekly history | The configured trade stream counts each print; aggregate payload support derives the underlying count from first/last trade IDs |
 | Perp/spot imbalance | Cumulative quote-volume delta difference | Implemented with weekly history | Uses Binance for both legs, not Bybit minus Bitstamp |
-| Perp premium | Live mark/index basis plus direct one-minute premium-index history, in basis points | Implemented with weekly history | Historical and live methods retain distinct provenance |
+| USD premium | Binance BTCUSDT perpetual / Bitstamp BTC/USD spot basis with a causal five-day percentile score | Implemented with paired history | Cross-venue and cross-quote; not a pure USD/USDT rate |
 | Open interest | Absolute live OI plus five-minute historical samples | Implemented with provenance | Historical values are five-minute observations held forward; this is not the PDF's OI-delta display |
 | Spot pressure | Implemented and broadcast as USDT notional | Dedicated visualization pending | Weekly state and completed live minutes are persisted |
 | Book balance | Sequenced Binance spot depth plus REST snapshot | Dedicated visualization pending | Uses configured depth band (5% by default); resyncs on sequence gaps |
@@ -56,7 +56,7 @@ dashboard deterministic; they are not additional claims about Pecker's original 
 - Startup does not replay spot-only storage into synchronized futures/spot analytics. Instead it
   pairs closed one-minute Binance futures and spot klines for the weekly session. Exchange trade
   count initializes tape speed; taker-buy and total quote volume initialize both CVD legs and perp
-  imbalance; direct premium-index klines initialize historical premium; five-minute history
+  imbalance; paired Binance-perpetual and Bitstamp BTC/USD closes initialize USD premium; five-minute history
   initializes absolute OI. Each field has explicit provenance. Completed live minute rows are
   appended locally and enrich the corresponding exchange row after restart, while unavailable
   event-only history stays blank. Checkpoint schema v2 intentionally rejects state created under

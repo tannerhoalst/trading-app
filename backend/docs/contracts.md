@@ -45,10 +45,10 @@ Invariants:
 ## WebSocket contracts
 
 ### Live channel (/ws)
-The current contract is schema version 3. Every server message includes `schema_version: 3` and a
+The current contract is schema version 4. Every server message includes `schema_version: 4` and a
 `type` discriminator. The first message on a connection is:
 
-`{ "schema_version": 3, "type": "protocol", "symbol": "BTCUSDT", "timestamp_unit": "milliseconds" }`
+`{ "schema_version": 4, "type": "protocol", "symbol": "BTCUSDT", "timestamp_unit": "milliseconds" }`
 
 All `time`, `candle_open_time`, and `current_time` fields on the wire are UNIX epoch milliseconds.
 Internal candle state may continue to use seconds; conversion happens at the outbound boundary.
@@ -60,7 +60,7 @@ Supported message types:
   displayed as observed data. `price_only` remains for v1 compatibility.
 - `candle`: `{ time, open, high, low, close, volume, tape_speed }`
 - `oi`: `{ time, value }`
-- `premium`: `{ time, basis_bps, normalized_score, mark_price, index_price }`
+- `premium`: `{ time, basis_bps, normalized_score, perp_price, usd_spot_price }`
 - `spot_pressure`: `{ time, value, volatility_k, mid_price }`
 - `book_balance`: `{ time, balance_pct, total_bid_value, total_ask_value, mid_price }`
 - `liquidation_delta`: `{ time, cumulative_delta, buy_liquidations, sell_liquidations, last_delta }`
@@ -93,7 +93,7 @@ Invariants:
   for all maintained spot levels inside the configured percentage band around mid-price.
 - A Binance forced order with side `BUY` contributes positive liquidation delta; `SELL` contributes
   negative delta. Notional is filled quantity times average price (falling back to order price).
-- Consumers must reject any schema version they do not support. Additive fields within v3 are
+- Consumers must reject any schema version they do not support. Additive fields within v4 are
   permitted; renames, removals, unit changes, or semantic changes require a new schema version.
 - Stored spot trades are not replayed into synchronized futures/spot indicators. Startup pairs
   closed one-minute Binance futures and spot klines for the current weekly session. Tape speed is
@@ -105,22 +105,17 @@ Invariants:
 
   perp imbalance is cumulative futures flow minus cumulative spot flow. Five-minute OI samples are
   held forward and marked `open_interest_history`.
-- Historical perp premium is the close of Binance's one-minute
-  `/fapi/v1/premiumIndexKlines` observation converted to basis points,
-  $b_t = C_t \times 10{,}000$, and marked `premium_index_history`. It is not reconstructed from
-  ordinary futures and spot candles.
-- Live perp premium is the synchronized mark/index basis from Binance's mark-price event:
+- Historical USD premium pairs closed one-minute Binance BTCUSDT perpetual and Bitstamp BTC/USD
+  spot candles with identical open timestamps:
 
   $$
-  b_t = \left(\frac{P_t^{\mathrm{mark}}}{P_t^{\mathrm{index}}} - 1\right)10{,}000.
+  b_t = \left(\frac{P_t^{\mathrm{Binance\ perp}}}
+  {P_t^{\mathrm{Bitstamp\ USD\ spot}}} - 1\right)10{,}000.
   $$
 
-  It is marked `mark_index_live`. The backend accepts the futures stream when available and polls
-  `/fapi/v1/premiumIndex` at the configured fallback interval, so a silent optional stream cannot
-  freeze the indicator. Positive values mean the perpetual mark trades above the index; negative
-  values mean it trades below the index.
-  Historical premium-index observations and live mark/index observations share units and direction,
-  but retain distinct provenance because their exchange methodologies are not identical.
+  It is marked `usd_premium_history`. Live values use the latest Binance perpetual trade and
+  Bitstamp public ticker, are marked `usd_premium_live`, and are skipped if either venue price is
+  older than 30 seconds. Closed-candle and live-last observations retain distinct provenance.
 - Completed live minute rows are appended locally. On restart they enrich exchange-derived rows at
   field granularity: closed klines remain authoritative for OHLC and flow, while persisted live OI,
   spot pressure, liquidation delta, and depth-based book balance take precedence for those fields.
@@ -144,27 +139,31 @@ Invariants:
 
 ### Relative ranges channel
 Payload schema:
-- `schema_version`: `3`
+- `schema_version`: `4`
 - `type`: `"relative_ranges"`
 - `ranges`:
   - `tape_speed`: `{ min, max }`
   - `open_interest`: `{ min, max }`
   - `perp_imbalance`: `{ max }`
-  - `premium`: `{ scale_bps }`
+  - `premium`: `{ window_minutes, minimum_samples }`
 
 Invariants:
 - Tape-speed and open-interest min/max describe the active rolling-week dataset and can move when an
   extreme enters or expires from that window.
-- Perp premium is zero-centered. `scale_bps` is the configured absolute percentile of available
-  weekly basis observations (95th percentile by default), floored by
-  `trading.premium_min_scale_bps` ($1\ \mathrm{bp}$ by default). The dashboard score is
+- USD premium is ranked causally inside the configured trailing window. With $n_t$ available
+  observations, the tie-aware rank and dashboard score are
 
   $$
-  s_t = \operatorname{clamp}\!\left(\frac{b_t}{S_t}, -1, 1\right).
+  \begin{aligned}
+  r_t &= \frac{N_{<}(b_t) + \tfrac{1}{2}\left(N_{=}(b_t)-1\right)}{n_t-1} \\
+  s_t &= 2r_t - 1.
+  \end{aligned}
   $$
-- `basis_bps` is the authoritative observation. `normalized_score` and `scale_bps` are presentation
-  state which make ordinary positive and negative deviations legible without letting a single
-  outlier flatten the rest of the week.
+- The default `window_minutes` is 7,200 (five days). `normalized_score` stays neutral until
+  `minimum_samples` observations exist (20 by default). Only observations at or before $t$ enter
+  its rank; there is no historical lookahead.
+- `basis_bps` is the authoritative observation. `normalized_score` is relative presentation state,
+  not a probability or direct trade instruction.
 
 ## Buffer invariants (RollingWeeklyData)
 - Capacity is fixed; `len()` never exceeds `capacity()`.

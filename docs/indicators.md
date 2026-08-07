@@ -12,7 +12,8 @@ The design is based on [`backend/pecker_dashboard.pdf`](../backend/pecker_dashbo
 important changes:
 
 - The original specification combines Bitstamp spot, Bybit perpetuals, and Binance open interest.
-  This application currently uses Binance BTCUSDT spot and Binance BTCUSDT USDⓈ-M perpetual data.
+  This application uses Binance BTCUSDT spot and perpetual data for its flow metrics, Bitstamp
+  BTC/USD spot as the USD reference for USD Premium, and Binance open interest.
 - The original specification describes an open-interest delta. The current chart plots the
   absolute Binance open-interest level. It must therefore be interpreted as a level, not as OI
   delta.
@@ -35,7 +36,7 @@ the frontend displays a larger interval:
 | Deviation bands          | Last observation in the interval                 |
 | Perp/spot flow imbalance | Last observation, because it is cumulative       |
 | Open interest            | Last available observation                       |
-| Perp premium             | Last available observation                       |
+| USD premium              | Last available observation                       |
 
 An unavailable observation remains missing. The application does not turn missing history into a
 zero, because zero is a valid and materially different market value.
@@ -57,7 +58,7 @@ without estimation:
 | Tape speed                | Perpetual kline trade count                 |
 | Perp/spot flow imbalance  | Paired one-minute perpetual and spot klines |
 | Open interest             | Binance five-minute open-interest history   |
-| Perp premium              | Binance one-minute premium-index klines     |
+| USD premium               | Paired Binance perpetual and Bitstamp BTC/USD closes |
 | Volume profile            | Executed BTCUSDT perpetual aggregate trades |
 
 Locally persisted live observations can enrich those exchange records after a restart. Every
@@ -139,27 +140,29 @@ returns.
 ### Independent anchored-VWAP signals
 
 The red sell VWAP and teal buy VWAP are independent experimental overlays. They do not change,
-replace, or recolor the ordinary grey deviation bands. Anchor signals use closed display candles
-only.
+replace, recolor, or use the ordinary gray deviation bands. Anchor selection uses closed display
+candles only and resets with the weekly chart session.
 
-The detector measures each closed candle's percentage displacement from the existing center VWAP:
+Both colors initialize at the first valid closed candle. After initialization, a strictly higher
+session-record close replaces only the red anchor, while a strictly lower session-record close
+replaces only the teal anchor:
 
 $$
-d_t = 100\left(\frac{C_t}{\operatorname{VWAP}^{\mathrm{center}}_t}-1\right).
+\begin{aligned}
+a_t^{\mathrm{red}} &= \underset{0\leq i\leq t}{\operatorname{arg\,max}}\; C_i, \\
+a_t^{\mathrm{teal}} &= \underset{0\leq i\leq t}{\operatorname{arg\,min}}\; C_i.
+\end{aligned}
 $$
 
-The default positive and negative triggers are $d^+=0.25\%$ and $d^-=-0.25\%$ (25 basis points
-from center VWAP). The two candidate lifecycles are evaluated independently:
+Equal closes do not replace an anchor. A new record takes effect immediately after that display
+candle closes; there is no z-score, fixed-percentage threshold, deviation-band gate, pivot delay,
+or re-entry confirmation. Because the calculation runs on display candles, changing timeframe can
+change which candle owns a record close.
 
-- A positive excursion starts when $d_t\ge d^+$. The red tracker retains the candle with the largest
-  positive percentage displacement and confirms it only when a later closed candle returns to
-  $d_t<d^+$.
-- A negative excursion starts when $d_t\le d^-$. The teal tracker retains the candle with the most
-  negative percentage displacement and confirms it only when a later closed candle returns to
-  $d_t>d^-$.
-- Unconfirmed candidates are not plotted.
+The currently forming display candle contributes its volume and high/low source to both active
+VWAP values, but it cannot replace either record anchor until it closes.
 
-After anchor $a$ is confirmed, red uses candle highs and teal uses candle lows in the same
+After anchor $a$ is selected, red uses candle highs and teal uses candle lows in the same
 volume-weighted anchored calculation:
 
 $$
@@ -175,19 +178,17 @@ P_i^{\mathrm{teal}} &= L_i, &
 \end{aligned}
 $$
 
-- At most one red and one teal VWAP are active. Both can exist and update on the same candle.
-- Confirming a new red anchor replaces only the previous red anchor. The teal anchor is unchanged.
-- Confirming a new teal anchor replaces only the previous teal anchor. The red anchor is unchanged.
+- Exactly one red and one teal VWAP are active after initialization. They update independently.
+- A new record-high close replaces only the previous red anchor. The teal anchor is unchanged.
+- A new record-low close replaces only the previous teal anchor. The red anchor is unchanged.
 - Prefix sums of $w_i$, $P_i^{\mathrm{red}}w_i$, and $P_i^{\mathrm{teal}}w_i$ reconstruct each
   retroactive anchor without rescanning its history for every candle.
-- Re-entry confirmation is delayed. Once confirmed, that color is drawn retroactively from its
-  retained extreme candle. Its previous same-color line and marker are replaced. Confirmed anchor
-  selection never uses a future candle beyond the confirming re-entry bar.
-- Zero-volume candles and missing or non-positive center-VWAP values cannot create signals and
-  discard unfinished candidates.
-- The percentage thresholds and denominator guard are renderer inputs named
-  `anchoredVwapPositiveDistancePct`, `anchoredVwapNegativeDistancePct`, and
-  `anchoredVwapCenterEpsilon`.
+- Only the currently active record anchor and its line are drawn for each color; previous
+  same-color lines and markers are replaced.
+- Closed-candle record selection is causal and does not use future data. Once a candle closes, its
+  record status does not change.
+- Zero-volume candles and candles with invalid closes are ignored. If the first chart candle is
+  invalid, both colors initialize at the first subsequent valid closed candle.
 
 The intended interpretation is contextual rather than mechanically executable: price above the
 red line is extended beyond the active sell reference, while price below the teal line is discounted
@@ -257,6 +258,42 @@ resistance levels.
   process is running, the chart labels it as a building profile.
 - The profile uses exact aggregate-trade price and quantity. It never distributes candle volume
   across an assumed price range.
+
+## US session range
+
+### What it measures
+
+The `US Session Range` overlay outlines the observed BTCUSDT perpetual high and low during regular
+U.S. cash-market hours. A session contains weekday candles whose opening timestamps fall within
+$09{:}30$ inclusive and $16{:}00$ exclusive in `America/New_York`.
+
+For New York trading date $d$, let $\mathcal{S}_d$ be those displayed candles. The rectangle is
+defined by:
+
+$$
+\begin{aligned}
+t_d^{\mathrm{left}} &= 09{:}30\ \mathrm{ET}, &
+t_d^{\mathrm{right}} &= 16{:}00\ \mathrm{ET}, \\
+H_d &= \max_{i\in\mathcal{S}_d} H_i, &
+L_d &= \min_{i\in\mathcal{S}_d} L_i.
+\end{aligned}
+$$
+
+The left and right edges represent the session time boundaries. The upper and lower edges represent
+$H_d$ and $L_d$. The active day's range expands when a newly observed candle makes a higher high or
+lower low.
+
+### Lifecycle and interpretation
+
+- New York time is resolved with an IANA timezone, so the UTC boundaries move correctly across
+  daylight-saving transitions.
+- Saturdays, Sundays, premarket candles, and candles opening at or after $16{:}00$ ET are excluded.
+- The calculation uses the chart's displayed OHLC candles. It introduces no synthetic market data
+  and requires no additional backend feed.
+- Completed boxes remain attached to their historical sessions while those candles are loaded.
+- The overlay is contextual: the completed range can help identify acceptance, breakouts, failed
+  breakouts, and later interaction with a prior U.S. session's extremes. It is not an entry signal
+  by itself.
 
 ## Tape speed
 
@@ -454,100 +491,101 @@ $$
 
 That distinction should remain explicit unless the pane is later changed to plot delta.
 
-## Perp premium
+## USD premium
 
 ### What it measures
 
-The `Perp Premium` pane is a zero-centered measure of Binance BTCUSDT perpetual mark price relative
-to Binance's BTCUSDT index price. It is not BTCUSD divided by BTCUSDT, and it is not a direct measure
-of the USD/USDT exchange rate.
+The `USD Premium` pane compares Binance BTCUSDT perpetual price with Bitstamp BTC/USD spot price.
+It is a cross-venue, cross-quote dislocation measure intended to approximate the “USD prem” concept
+in the source dashboard. It is not Binance mark price minus index price, and it is not a pure
+measurement of the USD/USDT exchange rate.
 
-For a live observation:
+Let $F_t$ be the Binance BTCUSDT perpetual price and $U_t$ the synchronized Bitstamp BTC/USD spot
+price. The raw observation is:
 
 $$
-b_t = \left(\frac{P_t^{\mathrm{mark}}}{P_t^{\mathrm{index}}} - 1\right)10{,}000
+b_t = \left(\frac{F_t}{U_t} - 1\right)10{,}000
 \quad \mathrm{bp}
 $$
 
-One basis point is $0.01\%$. For example, if the index is $100{,}000$ and the mark is
-$99{,}920$:
+One basis point is $0.01\%$. For example, if Bitstamp BTC/USD is $100{,}000$ and the Binance
+perpetual is $99{,}920$:
 
 $$
 \left(\frac{99{,}920}{100{,}000} - 1\right)10{,}000 = -8.0\ \mathrm{bp}
 $$
 
-The dashboard consumes Binance's published index price; it does not construct its own cross-exchange
-spot index. The mark is Binance's fair-price reference for the perpetual, not simply the last traded
-perpetual price.
+Historical observations pair exact one-minute candle-open timestamps and use each venue's closed
+candle. Live observations use the latest Binance perpetual trade and Bitstamp ticker observation.
+If either price is missing or more than 30 seconds stale, the backend skips the sample.
 
 ### What the center line means
 
-The center line is exactly $0\ \mathrm{bp}$:
+The pane position is a trailing percentile, so its center means that the current raw basis is at
+the median of the observations available in the trailing five-day window. It does not mean raw
+price parity. Raw parity is still:
 
 $$
-P_t^{\mathrm{mark}} = P_t^{\mathrm{index}}
+F_t = U_t
 $$
 
-It is parity, not the average or median premium for the week.
-
-- Above the center means $P_t^{\mathrm{mark}} > P_t^{\mathrm{index}}$: the perpetual mark is at a
-  positive premium to the index.
-- Below the center means $P_t^{\mathrm{mark}} < P_t^{\mathrm{index}}$: the perpetual mark is at a
-  discount to the index.
-
-A week spent almost entirely below the center therefore says that Binance's mark/index basis was
-mostly negative. It does not indicate a rendering failure, and the oscillator is not designed to
-force half the observations above zero.
+- Above the center means the current cross-venue basis is high relative to its own recent regime.
+- Below the center means it is low relative to its own recent regime.
+- The raw basis-point value in the current-value box determines whether $F_t$ is literally above
+  or below $U_t$. A positive raw basis can still plot below the center if it is low relative to the
+  last five days.
 
 ### Pane scale
 
-Let $S_t$ be the configured scale derived from the absolute premium observations in the active
-weekly dataset. The defaults use the 95th percentile with a minimum of $1\ \mathrm{bp}$:
+Let $\mathcal{W}_t$ contain all observed raw basis values from the preceding
+`trading.usd_premium_window_minutes` through $t$, including the current observation. The default
+window is 7,200 minutes, or five days. For $n_t = |\mathcal{W}_t|$, define a tie-aware empirical
+rank:
 
 $$
 \begin{aligned}
-S_t &= \max\!\left(
-\operatorname{percentile}_{95}\!\left(\left\{\lvert b_i\rvert : i\in\mathcal{W}_t\right\}\right),
-1\ \mathrm{bp}
-\right) \\
-s_t &= \operatorname{clamp}\!\left(\frac{b_t}{S_t}, -1, 1\right)
+r_t &= \frac{N_{<}(b_t) + \tfrac{1}{2}\left(N_{=}(b_t)-1\right)}{n_t-1} \\
+s_t &= 2r_t - 1
 \end{aligned}
 $$
 
+Here $N_{<}(b_t)$ counts window observations strictly below $b_t$, and $N_{=}(b_t)$ counts
+observations equal to it. The score remains neutral at $s_t=0$ until
+`trading.usd_premium_min_samples` observations are available; the default minimum is 20.
+
 The pane maps:
 
-| Position      | Raw basis        |
-| ------------- | ---------------- |
-| Top           | $+S_t$           |
-| Upper quarter | $+0.5S_t$        |
-| Center        | $0\ \mathrm{bp}$ |
-| Lower quarter | $-0.5S_t$        |
-| Bottom        | $-S_t$           |
+| Position      | Trailing percentile |
+| ------------- | ------------------- |
+| Top           | $100\%$             |
+| Upper quarter | $75\%$              |
+| Center        | $50\%$              |
+| Lower quarter | $25\%$              |
+| Bottom        | $0\%$               |
 
-For example, if $S_t = 8\ \mathrm{bp}$, $+4\ \mathrm{bp}$ is halfway between the center and top,
-while $-8\ \mathrm{bp}$ is at the bottom. Observations beyond $\pm S_t$ are visually clipped at the
-edge, but the current-value box still reports the raw basis. The normalized score is a presentation
-scale, not a probability, z-score, or trading signal.
+This transformation uses only observations at or before $t$, so historical scores do not use future
+data. The normalized score is a relative presentation scale, not a probability, z-score, or trade
+signal. The current-value box retains $b_t$ in basis points.
 
 ### Historical and live provenance
 
-- Historical values are the close of Binance's one-minute premium-index kline multiplied by
-  $10{,}000$.
-- Live values use synchronized mark and index prices from Binance's mark-price stream, with a REST
-  fallback.
+- Historical values pair Binance BTCUSDT perpetual and Bitstamp BTC/USD one-minute closes at the
+  same timestamp. They are marked `usd_premium_history`.
+- Live values use the latest Binance perpetual trade with Bitstamp's public BTC/USD ticker, polled
+  at the configured interval. They are marked `usd_premium_live`.
 
-Both have basis-point units and the same sign convention. They retain distinct provenance because
-Binance's historical premium-index series and the direct live mark/index ratio are related but not
-identical methodologies. A small transition discontinuity can therefore be legitimate.
+Both use the same ratio, basis-point units, and sign convention. Closed-candle history and
+asynchronous live last prices can differ slightly at their transition, so provenance remains
+explicit.
 
 ### Interpretation
 
-- A positive premium says the derivatives fair-price reference is rich to the spot index.
-- A negative premium says it is cheap to the spot index.
+- A high percentile says the Binance perpetual is rich relative to the recent cross-venue regime.
+- A low percentile says it is cheap relative to that regime.
 - A large absolute reading is more informative when OI is increasing, tape is active, and
   perp/spot flow confirms that leveraged activity is driving the move.
-- Premium can persist on one side of zero. Treating every positive reading as a sell or every
-  negative reading as a buy ignores trend, funding, positioning, and regime.
+- The raw value combines perpetual basis, USDT-versus-USD quote effects, venue microstructure, and
+  asynchronous last-price noise. It is not a clean causal decomposition of any one component.
 
 The indicator measures relative derivatives pricing; it does not by itself identify the fair entry
 price or predict mean reversion.
@@ -563,11 +601,11 @@ The indicators are most useful as a state decomposition:
 | How active is matching right now?                                 | Tape speed               |
 | Is aggressive flow being led by perps or spot?                    | Perp/spot flow imbalance |
 | Is outstanding derivatives exposure expanding or contracting?     | Open interest over time  |
-| Is the perpetual fair-price reference rich or cheap to its index? | Perp premium             |
+| Is the Binance perpetual rich or cheap versus USD spot recently? | USD premium              |
 
 A coherent reading should state observations before conclusions. For example: “price is above the
 outer VWAP band, tape is high relative to the visible window, perp-dominant flow is strengthening,
-OI is rising, and mark/index basis is positive.” Whether that is continuation or exhaustion still
+OI is rising, and USD premium is in a high trailing percentile.” Whether that is continuation or exhaustion still
 depends on what price does next; the dashboard makes the state legible rather than deciding the
 trade.
 
@@ -579,9 +617,7 @@ trade.
   — OHLC, quote volume, trade count, and taker-buy quote-volume fields.
 - [Binance USDⓈ-M Futures: open-interest statistics](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#open-interest-statistics)
   — historical `sumOpenInterest` observations.
-- [Binance USDⓈ-M Futures: mark price](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#mark-price)
-  — published mark and index prices.
-- [Binance USDⓈ-M Futures: premium-index kline data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#premium-index-kline-data)
-  — historical premium-index observations.
+- [Bitstamp API: OHLC and ticker endpoints](https://www.bitstamp.net/api/)
+  — BTC/USD closed-candle history and live last price.
 - [`backend/docs/contracts.md`](../backend/docs/contracts.md) — the versioned backend payload and
   lifecycle contract used by the frontend.

@@ -33,7 +33,7 @@ pub struct RelativeRanges {
     pub tape_speed: RangeValues,
     pub open_interest: RangeValues,
     pub perp_imbalance: AbsoluteRange,
-    pub premium: PremiumScale,
+    pub premium: UsdPremiumWindow,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,8 +48,9 @@ pub struct AbsoluteRange {
 }
 
 #[derive(Debug, Serialize)]
-pub struct PremiumScale {
-    pub scale_bps: f64,
+pub struct UsdPremiumWindow {
+    pub window_minutes: usize,
+    pub minimum_samples: usize,
 }
 
 /// Event-driven message types for efficient broadcasting
@@ -75,14 +76,14 @@ pub enum WebSocketMessage {
         value: f64, // Actual BTC value
     },
 
-    /// Sent for a synchronized mark/index basis observation.
+    /// Sent for a synchronized Binance BTCUSDT-perpetual/Bitstamp BTC/USD observation.
     #[serde(rename = "premium")]
     PremiumUpdate {
         time: u64,
         basis_bps: f64,
         normalized_score: f64,
-        mark_price: f64,
-        index_price: f64,
+        perp_price: f64,
+        usd_spot_price: f64,
     },
 
     /// Cumulative signed spot-trade pressure in quote currency.
@@ -160,7 +161,7 @@ pub enum WebSocketMessage {
     },
 }
 
-pub const WS_SCHEMA_VERSION: u16 = 3;
+pub const WS_SCHEMA_VERSION: u16 = 4;
 
 #[derive(Serialize)]
 struct VersionedMessage<'a> {
@@ -563,8 +564,8 @@ mod tests {
                 time: 1700000060000,
                 basis_bps: -5.25,
                 normalized_score: -0.75,
-                mark_price: 99.9475,
-                index_price: 100.0,
+                perp_price: 99.9475,
+                usd_spot_price: 100.0,
             },
             WebSocketMessage::SpotPressureUpdate {
                 time: 1700000060000,
@@ -646,7 +647,10 @@ mod tests {
                     max: 1500.0,
                 },
                 perp_imbalance: AbsoluteRange { max: 2.5 },
-                premium: PremiumScale { scale_bps: 7.0 },
+                premium: UsdPremiumWindow {
+                    window_minutes: 7200,
+                    minimum_samples: 20,
+                },
             },
         };
 

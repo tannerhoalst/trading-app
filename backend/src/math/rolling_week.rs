@@ -1,13 +1,31 @@
 use crate::math::math_utils::SegmentTree;
-use crate::math::types::{MetricSource, PremiumIndex, TotalData};
+use crate::math::types::{MetricSource, TotalData, UsdPremium};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
-fn normalize_premium(basis_bps: f64, scale_bps: f64) -> f64 {
-    if !basis_bps.is_finite() || !scale_bps.is_finite() || scale_bps <= 0.0 {
+fn percentile_score(sorted_values: &[f64], value: f64, minimum_samples: usize) -> f64 {
+    if !value.is_finite() || sorted_values.len() < minimum_samples || sorted_values.len() < 2 {
         return 0.0;
     }
-    (basis_bps / scale_bps).clamp(-1.0, 1.0)
+    let below = sorted_values.partition_point(|candidate| *candidate < value);
+    let at_or_below = sorted_values.partition_point(|candidate| *candidate <= value);
+    let mid_rank = (below as f64 + at_or_below.saturating_sub(1) as f64) / 2.0;
+    (2.0 * mid_rank / (sorted_values.len() - 1) as f64 - 1.0).clamp(-1.0, 1.0)
+}
+
+fn insert_sorted(values: &mut Vec<f64>, value: f64) {
+    let index = values.partition_point(|candidate| *candidate <= value);
+    values.insert(index, value);
+}
+
+fn remove_sorted(values: &mut Vec<f64>, value: f64) {
+    let index = values.partition_point(|candidate| *candidate < value);
+    if values
+        .get(index)
+        .is_some_and(|candidate| *candidate == value)
+    {
+        values.remove(index);
+    }
 }
 
 /// Struct to hold current min/max ranges from segment trees
@@ -17,7 +35,8 @@ pub struct CurrentRanges {
     pub oi_min: f64,
     pub oi_max: f64,
     pub perp_imbalance_max: f64,
-    pub premium_scale_bps: f64,
+    pub usd_premium_window_minutes: usize,
+    pub usd_premium_min_samples: usize,
 }
 
 /// RollingWeeklyData maintains a circular buffer of trading data for the last week.
@@ -31,7 +50,7 @@ pub struct CurrentRanges {
 /// - `relative_tape_speed`: 0-100 scale, (value - min) / (max - min) * 100
 /// - `relative_perp_imbalance`: -1 to 1 scale, preserves sign, normalized by max absolute value
 /// - `relative_open_interest`: 0-100 scale, (value - min) / (max - min) * 100
-/// - `premium.normalized_score`: -1 to 1, centered on zero and scaled by a robust percentile
+/// - `premium.normalized_score`: -1 to 1 causal rank in the trailing USD-premium window
 ///
 /// # Important Behaviors
 /// - When pushing data with same candle_open_time, updates in-place instead of creating duplicate
@@ -50,13 +69,11 @@ pub struct RollingWeeklyData {
     #[serde(skip)]
     open_interest_tree: SegmentTree<f64>,
     #[serde(skip)]
-    premium_scale_bps: f64,
-    #[serde(skip)]
     defer_premium_recalculation: bool,
     #[serde(skip)]
-    pending_premium: BTreeMap<u64, PremiumIndex>,
-    premium_scale_percentile: f64,
-    premium_min_scale_bps: f64,
+    pending_premium: BTreeMap<u64, UsdPremium>,
+    usd_premium_window_minutes: usize,
+    usd_premium_min_samples: usize,
 }
 
 impl Default for RollingWeeklyData {
@@ -67,10 +84,10 @@ impl Default for RollingWeeklyData {
 
 impl RollingWeeklyData {
     pub fn new() -> Self {
-        Self::with_premium_scale(95.0, 1.0)
+        Self::with_premium_distribution(5 * 24 * 60, 20)
     }
 
-    pub fn with_premium_scale(percentile: f64, min_scale_bps: f64) -> Self {
+    pub fn with_premium_distribution(window_minutes: usize, minimum_samples: usize) -> Self {
         let capacity = 10080;
         Self {
             data: vec![None; capacity],
@@ -79,11 +96,10 @@ impl RollingWeeklyData {
             perp_imbalance_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
             tape_speed_tree: SegmentTree::new(capacity, u64::MAX, 0),
             open_interest_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
-            premium_scale_bps: min_scale_bps,
             defer_premium_recalculation: false,
             pending_premium: BTreeMap::new(),
-            premium_scale_percentile: percentile,
-            premium_min_scale_bps: min_scale_bps,
+            usd_premium_window_minutes: window_minutes,
+            usd_premium_min_samples: minimum_samples,
         }
     }
 
@@ -97,11 +113,10 @@ impl RollingWeeklyData {
             perp_imbalance_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
             tape_speed_tree: SegmentTree::new(capacity, u64::MAX, 0),
             open_interest_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
-            premium_scale_bps: 1.0,
             defer_premium_recalculation: false,
             pending_premium: BTreeMap::new(),
-            premium_scale_percentile: 95.0,
-            premium_min_scale_bps: 1.0,
+            usd_premium_window_minutes: 5 * 24 * 60,
+            usd_premium_min_samples: 2,
         }
     }
 
@@ -164,32 +179,66 @@ impl RollingWeeklyData {
             return;
         }
 
-        let mut absolute_values = self
-            .data
-            .iter()
-            .filter_map(|item| item.as_ref())
-            .filter(|item| !item.price_only && item.provenance.premium.is_available())
-            .map(|item| item.premium.basis_bps.abs())
-            .filter(|value| value.is_finite())
+        let rows = (0..self.len)
+            .filter_map(|offset| {
+                let index = (self.start_index + offset) % self.data.len();
+                self.data[index].as_ref().map(|item| {
+                    (
+                        index,
+                        item.candle_open_time,
+                        item.premium.basis_bps,
+                        !item.price_only && item.provenance.premium.is_available(),
+                    )
+                })
+            })
             .collect::<Vec<_>>();
-        absolute_values.sort_unstable_by(f64::total_cmp);
+        let window_seconds = (self.usd_premium_window_minutes as u64).saturating_mul(60);
+        let mut window = VecDeque::<(u64, f64)>::new();
+        let mut sorted = Vec::<f64>::new();
+        let mut scores = Vec::with_capacity(rows.len());
 
-        let percentile_value = if absolute_values.is_empty() {
-            0.0
-        } else {
-            let rank = ((self.premium_scale_percentile / 100.0) * absolute_values.len() as f64)
-                .ceil() as usize;
-            absolute_values[rank.saturating_sub(1).min(absolute_values.len() - 1)]
-        };
-        self.premium_scale_bps = percentile_value.max(self.premium_min_scale_bps);
-
-        for item in self.data.iter_mut().filter_map(|item| item.as_mut()) {
-            item.premium.normalized_score = if item.provenance.premium.is_available() {
-                normalize_premium(item.premium.basis_bps, self.premium_scale_bps)
+        for (index, timestamp, basis_bps, available) in rows {
+            let earliest = timestamp.saturating_sub(window_seconds);
+            while window.front().is_some_and(|(time, _)| *time < earliest) {
+                if let Some((_, expired)) = window.pop_front() {
+                    remove_sorted(&mut sorted, expired);
+                }
+            }
+            let score = if available && basis_bps.is_finite() {
+                window.push_back((timestamp, basis_bps));
+                insert_sorted(&mut sorted, basis_bps);
+                percentile_score(&sorted, basis_bps, self.usd_premium_min_samples)
             } else {
                 0.0
             };
+            scores.push((index, score));
         }
+
+        for (index, score) in scores {
+            if let Some(item) = self.data[index].as_mut() {
+                item.premium.normalized_score = score;
+            }
+        }
+    }
+
+    fn premium_score_for(&self, candle_open_time: u64, basis_bps: f64) -> f64 {
+        let window_seconds = (self.usd_premium_window_minutes as u64).saturating_mul(60);
+        let earliest = candle_open_time.saturating_sub(window_seconds);
+        let mut values = self
+            .get_all_data()
+            .into_iter()
+            .filter(|item| {
+                item.candle_open_time >= earliest
+                    && item.candle_open_time < candle_open_time
+                    && !item.price_only
+                    && item.provenance.premium.is_available()
+                    && item.premium.basis_bps.is_finite()
+            })
+            .map(|item| item.premium.basis_bps)
+            .collect::<Vec<_>>();
+        values.push(basis_bps);
+        values.sort_unstable_by(f64::total_cmp);
+        percentile_score(&values, basis_bps, self.usd_premium_min_samples)
     }
 
     /// Push a new data point into the buffer.
@@ -203,7 +252,7 @@ impl RollingWeeklyData {
 
         if let Some(premium) = self.pending_premium.remove(&item.candle_open_time) {
             item.premium = premium;
-            item.provenance.premium = MetricSource::MarkIndexLive;
+            item.provenance.premium = MetricSource::UsdPremiumLive;
         }
 
         let mut recalculated = false;
@@ -270,6 +319,12 @@ impl RollingWeeklyData {
             self.open_interest_tree.clear(index);
         }
 
+        if self.len < capacity {
+            self.len += 1;
+        } else {
+            self.start_index = (self.start_index + 1) % capacity;
+        }
+
         if old_perp_extreme || new_perp_extreme {
             self.recalc_perp_relative();
             recalculated = true;
@@ -282,8 +337,8 @@ impl RollingWeeklyData {
             self.recalc_open_interest_relative();
             recalculated = true;
         }
-        // Premium uses a robust absolute percentile rather than extrema. Refresh once per
-        // completed minute so a single bad tick cannot flatten the entire oscillator.
+        // USD premium is ranked causally against its trailing window. Refresh completed rows once
+        // per minute; live observations use the same rank calculation without rewriting history.
         self.recalc_premium_relative();
         recalculated |= has_premium || overwriting;
 
@@ -316,12 +371,6 @@ impl RollingWeeklyData {
                     50.0
                 };
             }
-        }
-
-        if self.len < capacity {
-            self.len += 1;
-        } else {
-            self.start_index = (self.start_index + 1) % capacity;
         }
 
         recalculated
@@ -401,7 +450,7 @@ impl RollingWeeklyData {
         let new_oi_extreme = has_oi && (new_oi_value < old_oi_min || new_oi_value > old_oi_max);
         if has_premium {
             item.premium.normalized_score =
-                normalize_premium(item.premium.basis_bps, self.premium_scale_bps);
+                self.premium_score_for(item.candle_open_time, item.premium.basis_bps);
         }
 
         // Update the data
@@ -479,7 +528,8 @@ impl RollingWeeklyData {
             oi_min: if oi_min.is_finite() { oi_min } else { 0.0 },
             oi_max: if oi_max.is_finite() { oi_max } else { 0.0 },
             perp_imbalance_max: if perp_max.is_finite() { perp_max } else { 0.0 },
-            premium_scale_bps: self.premium_scale_bps,
+            usd_premium_window_minutes: self.usd_premium_window_minutes,
+            usd_premium_min_samples: self.usd_premium_min_samples,
         }
     }
 
@@ -524,10 +574,10 @@ impl RollingWeeklyData {
             }
         }
 
-        // Calculate relative premium
+        // Calculate the causal USD-premium percentile score.
         if item.provenance.premium.is_available() {
             item.premium.normalized_score =
-                normalize_premium(item.premium.basis_bps, self.premium_scale_bps);
+                self.premium_score_for(item.candle_open_time, item.premium.basis_bps);
         }
 
         item
@@ -550,9 +600,9 @@ impl RollingWeeklyData {
     pub fn replace_all(&mut self, mut rows: Vec<TotalData>) {
         rows.sort_unstable_by_key(|row| row.candle_open_time);
         rows.dedup_by_key(|row| row.candle_open_time);
-        let percentile = self.premium_scale_percentile;
-        let min_scale_bps = self.premium_min_scale_bps;
-        *self = Self::with_premium_scale(percentile, min_scale_bps);
+        let window_minutes = self.usd_premium_window_minutes;
+        let minimum_samples = self.usd_premium_min_samples;
+        *self = Self::with_premium_distribution(window_minutes, minimum_samples);
         self.defer_premium_recalculation = true;
         for row in rows {
             let _ = self.push(row);
@@ -639,18 +689,20 @@ impl RollingWeeklyData {
         recalculated
     }
 
-    /// Attach a synchronized live mark/index premium observation to an existing candle, or retain
+    /// Attach a synchronized live Binance-perpetual/Bitstamp-spot observation to an existing candle, or retain
     /// it briefly until that candle is finalized by the trade builder.
-    pub fn update_premium_for_candle(
+    pub fn update_usd_premium_for_candle(
         &mut self,
         candle_open_time: u64,
         basis_bps: f64,
-        mark_price: f64,
-        index_price: f64,
-    ) -> Option<PremiumIndex> {
-        if !basis_bps.is_finite() || mark_price <= 0.0 || index_price <= 0.0 {
+        perp_price: f64,
+        usd_spot_price: f64,
+    ) -> Option<UsdPremium> {
+        if !basis_bps.is_finite() || perp_price <= 0.0 || usd_spot_price <= 0.0 {
             return None;
         }
+
+        let normalized_score = self.premium_score_for(candle_open_time, basis_bps);
 
         for offset in 0..self.len {
             let idx = (self.start_index + self.len - 1 - offset) % self.data.len();
@@ -658,24 +710,24 @@ impl RollingWeeklyData {
                 continue;
             };
             if item.candle_open_time == candle_open_time {
-                item.premium = PremiumIndex {
+                item.premium = UsdPremium {
                     basis_bps,
-                    normalized_score: normalize_premium(basis_bps, self.premium_scale_bps),
-                    mark_price,
-                    index_price,
+                    normalized_score,
+                    perp_price,
+                    usd_spot_price,
                 };
-                item.provenance.premium = MetricSource::MarkIndexLive;
+                item.provenance.premium = MetricSource::UsdPremiumLive;
                 return Some(item.premium);
             }
             if item.candle_open_time < candle_open_time {
                 break;
             }
         }
-        let premium = PremiumIndex {
+        let premium = UsdPremium {
             basis_bps,
-            normalized_score: normalize_premium(basis_bps, self.premium_scale_bps),
-            mark_price,
-            index_price,
+            normalized_score,
+            perp_price,
+            usd_spot_price,
         };
         let _ = self.pending_premium.insert(candle_open_time, premium);
         while self.pending_premium.len() > 4 {
@@ -708,7 +760,7 @@ mod tests {
     use super::*;
     use crate::math::types::{
         BookBalance, Candle, DataProvenance, DeviationBand, LiquidationDelta, PerpImbalance,
-        PremiumIndex, SpotPressure, TapeSpeed, TotalData,
+        SpotPressure, TapeSpeed, TotalData, UsdPremium,
     };
     use proptest::prelude::*;
 
@@ -724,7 +776,7 @@ mod tests {
         let spot_close = 100.0;
         let close = spot_close;
         let mut provenance = DataProvenance::live();
-        provenance.premium = MetricSource::PremiumIndexHistory;
+        provenance.premium = MetricSource::UsdPremiumHistory;
         TotalData {
             candle_open_time,
             current_time: candle_open_time,
@@ -756,9 +808,11 @@ mod tests {
                 perp_volume_delta: 0.0,
                 spot_volume_delta: 0.0,
             },
-            premium: PremiumIndex {
+            premium: UsdPremium {
                 basis_bps: premium_basis_bps,
-                ..PremiumIndex::default()
+                perp_price: close * (1.0 + premium_basis_bps / 10_000.0),
+                usd_spot_price: close,
+                ..UsdPremium::default()
             },
             spot_pressure: SpotPressure::default(),
             book_balance: BookBalance::default(),
@@ -781,7 +835,6 @@ mod tests {
         let mut ts_max = 0u64;
         let mut oi_min = f64::INFINITY;
         let mut oi_max = -f64::INFINITY;
-        let mut premium_abs = Vec::new();
 
         for item in &data {
             perp_max = perp_max.max(item.imbalance.perp_imbalance.abs());
@@ -789,15 +842,9 @@ mod tests {
             ts_max = ts_max.max(item.tape.number_of_trades);
             oi_min = oi_min.min(item.imbalance.open_interest);
             oi_max = oi_max.max(item.imbalance.open_interest);
-            premium_abs.push(item.premium.basis_bps.abs());
         }
-        premium_abs.sort_unstable_by(f64::total_cmp);
-        let rank = ((0.95 * premium_abs.len() as f64).ceil() as usize)
-            .saturating_sub(1)
-            .min(premium_abs.len() - 1);
-        let premium_scale = premium_abs[rank].max(1.0);
 
-        for item in &data {
+        for (index, item) in data.iter().enumerate() {
             let expected_perp = if perp_max != 0.0 {
                 item.imbalance.perp_imbalance / perp_max
             } else {
@@ -815,7 +862,12 @@ mod tests {
             } else {
                 50.0
             };
-            let expected_premium = normalize_premium(item.premium.basis_bps, premium_scale);
+            let mut premium_window = data[..=index]
+                .iter()
+                .map(|row| row.premium.basis_bps)
+                .collect::<Vec<_>>();
+            premium_window.sort_unstable_by(f64::total_cmp);
+            let expected_premium = percentile_score(&premium_window, item.premium.basis_bps, 2);
 
             assert!(
                 (item.imbalance.relative_perp_imbalance - expected_perp).abs() <= EPSILON,
@@ -847,14 +899,15 @@ mod tests {
         assert_eq!(empty_ranges.tape_speed_max, 0);
         assert_eq!(empty_ranges.oi_min, 0.0);
         assert_eq!(empty_ranges.perp_imbalance_max, 0.0);
-        assert_eq!(empty_ranges.premium_scale_bps, 1.0);
+        assert_eq!(empty_ranges.usd_premium_window_minutes, 5 * 24 * 60);
+        assert_eq!(empty_ranges.usd_premium_min_samples, 20);
 
         buffer.push(make_total_data(2, 42, -250.0, 109_000.0, 1.001));
         let live_ranges = buffer.get_current_ranges();
         assert_eq!(live_ranges.tape_speed_max, 42);
         assert_eq!(live_ranges.oi_min, 109_000.0);
         assert_eq!(live_ranges.perp_imbalance_max, 250.0);
-        assert_eq!(live_ranges.premium_scale_bps, 1.001);
+        assert_eq!(live_ranges.usd_premium_window_minutes, 5 * 24 * 60);
     }
 
     #[test]
@@ -879,20 +932,35 @@ mod tests {
         let mut buffer = RollingWeeklyData::new();
         let time = 1_700_000_000;
         let observed = buffer
-            .update_premium_for_candle(time, -4.25, 99_957.5, 100_000.0)
+            .update_usd_premium_for_candle(time, -4.25, 99_957.5, 100_000.0)
             .expect("valid live observation");
         assert_eq!(observed.basis_bps, -4.25);
 
         let mut finalized = make_total_data(time, 100, 50.0, 109_000.0, 0.0);
-        finalized.premium = PremiumIndex::default();
+        finalized.premium = UsdPremium::default();
         finalized.provenance.premium = MetricSource::Unavailable;
         let _ = buffer.push(finalized);
 
         let rows = buffer.get_all_data();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].premium.basis_bps, -4.25);
-        assert_eq!(rows[0].premium.mark_price, 99_957.5);
-        assert_eq!(rows[0].provenance.premium, MetricSource::MarkIndexLive);
+        assert_eq!(rows[0].premium.perp_price, 99_957.5);
+        assert_eq!(rows[0].premium.usd_spot_price, 100_000.0);
+        assert_eq!(rows[0].provenance.premium, MetricSource::UsdPremiumLive);
+    }
+
+    #[test]
+    fn usd_premium_scores_are_causal_empirical_percentiles() {
+        let mut buffer = RollingWeeklyData::with_premium_distribution(5 * 24 * 60, 2);
+        let base = 1_700_000_000;
+        let _ = buffer.push(make_total_data(base, 1, 0.0, 1.0, 0.0));
+        let _ = buffer.push(make_total_data(base + 60, 1, 0.0, 1.0, 10.0));
+        let _ = buffer.push(make_total_data(base + 120, 1, 0.0, 1.0, 5.0));
+        let rows = buffer.get_all_data();
+
+        assert_eq!(rows[0].premium.normalized_score, 0.0);
+        assert_eq!(rows[1].premium.normalized_score, 1.0);
+        assert_eq!(rows[2].premium.normalized_score, 0.0);
     }
 
     proptest! {

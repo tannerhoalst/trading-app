@@ -188,15 +188,6 @@ impl RateLimiterManager {
             "/fapi/v1/ticker/bookTicker".to_string(),
             RateLimiter::new("binance_futures_book", 120, 60), // Weight: 1
         );
-        let _ = limiters.insert(
-            "/fapi/v1/premiumIndex".to_string(),
-            RateLimiter::new("binance_mark_price", 120, 60), // Weight: 1
-        );
-        let _ = limiters.insert(
-            "/fapi/v1/markPriceKlines".to_string(),
-            RateLimiter::new("binance_mark_price_klines", 60, 60), // Weight: 1
-        );
-
         Self {
             default,
             limiters: Arc::new(RwLock::new(limiters)),

@@ -63,31 +63,6 @@ export class VolumeProfileRenderer {
 			}
 		}
 
-		this.renderLabel(ctx, panel, right);
 		ctx.restore();
-	}
-
-	renderLabel(ctx, panel, right) {
-		const coverageLabel =
-			this.profile?.coverage === 'exchange_backfilled_and_live'
-				? 'CHART PROFILE'
-				: this.profile?.coverage === 'exchange_backfill_in_progress'
-					? 'BUILDING CHART PROFILE'
-					: 'LIVE PROFILE';
-		const label = `BTCUSDT PERP · ${coverageLabel}`;
-		ctx.font = '500 10px Inter, ui-sans-serif, system-ui, sans-serif';
-		const padding = 5;
-		const width = Math.ceil(ctx.measureText(label).width) + padding * 2;
-		const x = Math.max(6, right - width - 6);
-		const y = panel.y + 6;
-
-		ctx.fillStyle = 'rgba(8, 10, 13, 0.78)';
-		ctx.beginPath();
-		ctx.roundRect(x, y, width, 18, 3);
-		ctx.fill();
-		ctx.fillStyle = 'rgba(191, 219, 254, 0.70)';
-		ctx.textAlign = 'left';
-		ctx.textBaseline = 'top';
-		ctx.fillText(label, x + padding, y + 3);
 	}
 }

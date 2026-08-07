@@ -1,7 +1,7 @@
 use backend::math::rolling_week::RollingWeeklyData;
 use backend::math::types::{
     BookBalance, Candle, DataProvenance, DeviationBand, LiquidationDelta, PerpImbalance,
-    PremiumIndex, SpotPressure, TapeSpeed, TotalData,
+    SpotPressure, TapeSpeed, TotalData, UsdPremium,
 };
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::time::{Duration, Instant};
@@ -38,7 +38,7 @@ fn make_total_data(timestamp: u64) -> TotalData {
             perp_volume_delta: 0.0,
             spot_volume_delta: 0.0,
         },
-        premium: PremiumIndex::default(),
+        premium: UsdPremium::default(),
         spot_pressure: SpotPressure::default(),
         book_balance: BookBalance::default(),
         liquidations: LiquidationDelta::default(),

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 pub struct Config {
     pub server: ServerConfig,
     pub binance: BinanceConfig,
+    pub bitstamp: BitstampConfig,
     pub storage: StorageConfig,
     pub performance: PerformanceConfig,
     pub monitoring: MonitoringConfig,
@@ -43,7 +44,6 @@ pub struct BinanceConfig {
     pub connection_timeout_secs: u64,
     pub pong_timeout_secs: u64,
     pub max_backfill_window_ms: u64,
-    pub premium_poll_interval_secs: u64,
 }
 
 impl BinanceConfig {
@@ -58,6 +58,16 @@ impl BinanceConfig {
         self.futures_ws_url
             .replace("{symbol}", &self.symbol.to_ascii_lowercase())
     }
+}
+
+/// Bitstamp BTC/USD reference market used by the cross-venue USD-premium indicator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BitstampConfig {
+    pub market_symbol: String,
+    pub api_base_url: String,
+    pub ticker_poll_interval_secs: u64,
+    pub request_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,8 +135,8 @@ pub struct TradingConfig {
     pub spot_pressure_constant: f64,
     pub volume_profile_bin_size: f64,
     pub volume_profile_value_area_pct: f64,
-    pub premium_scale_percentile: f64,
-    pub premium_min_scale_bps: f64,
+    pub usd_premium_window_minutes: usize,
+    pub usd_premium_min_samples: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,7 +169,7 @@ impl Default for Config {
             binance: BinanceConfig {
                 symbol: "BTCUSDT".to_string(),
                 spot_ws_url: "wss://stream.binance.com:9443/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@depth@100ms".to_string(),
-                futures_ws_url: "wss://fstream.binance.com/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@markPrice/{symbol}@forceOrder".to_string(),
+                futures_ws_url: "wss://fstream.binance.com/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@forceOrder".to_string(),
                 spot_api_base_url: "https://api.binance.com".to_string(),
                 api_base_url: "https://fapi.binance.com".to_string(),
                 reconnect_delay_ms: 500,
@@ -170,7 +180,12 @@ impl Default for Config {
                 connection_timeout_secs: 30,
                 pong_timeout_secs: 10,
                 max_backfill_window_ms: 3_600_000,
-                premium_poll_interval_secs: 3,
+            },
+            bitstamp: BitstampConfig {
+                market_symbol: "btcusd".to_string(),
+                api_base_url: "https://www.bitstamp.net".to_string(),
+                ticker_poll_interval_secs: 3,
+                request_timeout_secs: 10,
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("trade_data"),
@@ -205,8 +220,8 @@ impl Default for Config {
                 spot_pressure_constant: 1.0,
                 volume_profile_bin_size: 50.0,
                 volume_profile_value_area_pct: 70.0,
-                premium_scale_percentile: 95.0,
-                premium_min_scale_bps: 1.0,
+                usd_premium_window_minutes: 5 * 24 * 60,
+                usd_premium_min_samples: 20,
             },
             data_management: DataManagementConfig {
                 enable_daily_reconciliation: true,
@@ -282,6 +297,12 @@ impl Config {
         }
         if let Ok(futures_ws_url) = std::env::var("BINANCE_FUTURES_WS_URL") {
             self.binance.futures_ws_url = futures_ws_url;
+        }
+        if let Ok(market_symbol) = std::env::var("BITSTAMP_MARKET_SYMBOL") {
+            self.bitstamp.market_symbol = market_symbol;
+        }
+        if let Ok(api_base_url) = std::env::var("BITSTAMP_API_BASE_URL") {
+            self.bitstamp.api_base_url = api_base_url;
         }
 
         if let Ok(admin_token) = std::env::var("TRADING_ADMIN_TOKEN") {
@@ -432,10 +453,30 @@ impl Config {
             || self.binance.connection_timeout_secs == 0
             || self.binance.pong_timeout_secs == 0
             || self.binance.max_backfill_window_ms == 0
-            || self.binance.premium_poll_interval_secs == 0
         {
             return Err(TradingError::ConfigError(
-                "Binance reconnect, heartbeat, timeout, backfill, and polling settings must be positive and internally consistent".to_string(),
+                "Binance reconnect, heartbeat, timeout, and backfill settings must be positive and internally consistent".to_string(),
+            ));
+        }
+        if self.bitstamp.market_symbol.trim().is_empty()
+            || !self
+                .bitstamp
+                .market_symbol
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric())
+        {
+            return Err(TradingError::ConfigError(
+                "bitstamp.market_symbol must contain only ASCII letters and digits".to_string(),
+            ));
+        }
+        if (!self.bitstamp.api_base_url.starts_with("https://")
+            && !self.bitstamp.api_base_url.starts_with("http://"))
+            || self.bitstamp.ticker_poll_interval_secs == 0
+            || self.bitstamp.request_timeout_secs == 0
+        {
+            return Err(TradingError::ConfigError(
+                "Bitstamp REST URL must use HTTP(S), and polling/timeout settings must be positive"
+                    .to_string(),
             ));
         }
 
@@ -490,18 +531,14 @@ impl Config {
                     .to_string(),
             ));
         }
-        if !self.trading.premium_scale_percentile.is_finite()
-            || !(50.0..=100.0).contains(&self.trading.premium_scale_percentile)
+        if self.trading.usd_premium_window_minutes < 60
+            || self.trading.usd_premium_window_minutes > 7 * 24 * 60
+            || self.trading.usd_premium_min_samples < 2
+            || self.trading.usd_premium_min_samples > self.trading.usd_premium_window_minutes
         {
             return Err(TradingError::ConfigError(
-                "trading.premium_scale_percentile must be between 50 and 100".to_string(),
-            ));
-        }
-        if !self.trading.premium_min_scale_bps.is_finite()
-            || self.trading.premium_min_scale_bps <= 0.0
-        {
-            return Err(TradingError::ConfigError(
-                "trading.premium_min_scale_bps must be positive".to_string(),
+                "trading.usd_premium_window_minutes must be between 60 and 10080, and usd_premium_min_samples must be between 2 and that window"
+                    .to_string(),
             ));
         }
 

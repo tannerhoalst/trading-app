@@ -18,6 +18,7 @@ import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
 import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
 import { VolumeProfileRenderer } from './VolumeProfileRenderer.js';
+import { UsSessionRangeRenderer } from './UsSessionRangeRenderer.js';
 
 const isDev = import.meta.env?.DEV && import.meta.env?.VITE_CHART_DEBUG === 'true';
 const debug = (...args) => {
@@ -37,7 +38,7 @@ const PANEL_CONFIG = {
 const INDICATOR_LABELS = {
 	tapeSpeed: 'Tape Speed',
 	perpImbalance: 'Perp–Spot Flow Imbalance  ·  Open Interest',
-	premium: 'Perp Premium'
+	premium: 'USD Premium'
 };
 
 export class ChartRendererV2 {
@@ -97,14 +98,12 @@ export class ChartRendererV2 {
 			lineColor: config.bandsLineColor || '#333',
 			lineWidth: config.bandsLineWidth || 1
 		});
-		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer({
-			positiveDistancePct: config.anchoredVwapPositiveDistancePct,
-			negativeDistancePct: config.anchoredVwapNegativeDistancePct,
-			centerVwapEpsilon: config.anchoredVwapCenterEpsilon
-		});
+		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer();
 		this.bandsEnabled = config.bandsEnabled || false;
 		this.volumeProfileRenderer = new VolumeProfileRenderer();
 		this.volumeProfileEnabled = config.volumeProfileEnabled ?? true;
+		this.usSessionRangeRenderer = new UsSessionRangeRenderer();
+		this.usSessionRangeEnabled = config.usSessionRangeEnabled ?? true;
 
 		// Indicators
 		this.indicators = {
@@ -315,6 +314,11 @@ export class ChartRendererV2 {
 		this.render();
 	}
 
+	setUsSessionRangeEnabled(enabled) {
+		this.usSessionRangeEnabled = enabled;
+		this.render();
+	}
+
 	/**
 	 * Clear all chart data
 	 */
@@ -436,6 +440,17 @@ export class ChartRendererV2 {
 				);
 			}
 
+			if (this.usSessionRangeEnabled) {
+				this.usSessionRangeRenderer.renderFill(
+					ctx,
+					this.dataSeries.bars,
+					this.timeScale,
+					this.priceScale,
+					panel,
+					this.width - this.rightMargin
+				);
+			}
+
 			// Render candles
 			this.renderCandles(ctx, visible, panel);
 
@@ -443,6 +458,17 @@ export class ChartRendererV2 {
 			if (this.bandsEnabled) {
 				this.renderDeviationBands(ctx, visible, panel);
 				this.independentVwapRenderer.render(
+					ctx,
+					this.dataSeries.bars,
+					this.timeScale,
+					this.priceScale,
+					panel,
+					this.width - this.rightMargin
+				);
+			}
+
+			if (this.usSessionRangeEnabled) {
+				this.usSessionRangeRenderer.renderOutline(
 					ctx,
 					this.dataSeries.bars,
 					this.timeScale,
@@ -716,6 +742,7 @@ export class ChartRendererV2 {
 		this.yAxis = null;
 		this.independentVwapRenderer = null;
 		this.volumeProfileRenderer = null;
+		this.usSessionRangeRenderer = null;
 
 		// Destroy indicators
 		for (const indicator of Object.values(this.indicators)) {

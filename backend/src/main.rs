@@ -268,7 +268,7 @@ struct AppContext {
     builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     buffer: Arc<Mutex<RollingWeeklyData>>,
     latest_spot_price: Arc<Mutex<f64>>,
-    latest_mark_price: Arc<Mutex<f64>>,
+    latest_futures_price: Arc<Mutex<f64>>,
     live_tx: broadcast::Sender<String>,
     relative_tx: broadcast::Sender<String>,
     volume_profile: Arc<Mutex<VolumeProfile>>,
@@ -386,12 +386,12 @@ impl AppContext {
         ));
 
         let builder = Arc::new(Mutex::new(create_indicator_builder(&config)?));
-        let buffer = Arc::new(Mutex::new(RollingWeeklyData::with_premium_scale(
-            config.trading.premium_scale_percentile,
-            config.trading.premium_min_scale_bps,
+        let buffer = Arc::new(Mutex::new(RollingWeeklyData::with_premium_distribution(
+            config.trading.usd_premium_window_minutes,
+            config.trading.usd_premium_min_samples,
         )));
         let latest_spot_price = Arc::new(Mutex::new(0.0));
-        let latest_mark_price = Arc::new(Mutex::new(0.0));
+        let latest_futures_price = Arc::new(Mutex::new(0.0));
 
         let (live_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
         let (relative_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
@@ -410,7 +410,7 @@ impl AppContext {
             builder,
             buffer,
             latest_spot_price,
-            latest_mark_price,
+            latest_futures_price,
             live_tx,
             relative_tx,
             volume_profile,
@@ -980,7 +980,7 @@ async fn main() -> Result<()> {
         builder: app.builder.clone(),
         buffer: app.buffer.clone(),
         latest_spot_price: app.latest_spot_price.clone(),
-        latest_mark_price: app.latest_mark_price.clone(),
+        latest_futures_price: app.latest_futures_price.clone(),
         storage: app.storage.clone(),
         futures_storage: app.futures_storage.clone(),
         book_ticker_storage: app.book_ticker_storage.clone(),
@@ -993,6 +993,7 @@ async fn main() -> Result<()> {
         spot_fetcher: app.spot_fetcher.clone(),
         futures_fetcher: app.futures_fetcher.clone(),
         binance: app.config.binance.clone(),
+        bitstamp: app.config.bitstamp.clone(),
         book_balance_range_pct: app.config.trading.book_balance_range_pct,
         daily_reconciliation_settings: daily_settings,
         pipeline_buffer_size: app.config.performance.channel_buffer_size,

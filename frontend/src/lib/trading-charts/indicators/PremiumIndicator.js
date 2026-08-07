@@ -1,9 +1,9 @@
 /**
- * Zero-centered perpetual premium-index oscillator.
+ * Causal percentile oscillator for Binance BTCUSDT perpetual versus Bitstamp BTC/USD spot.
  */
 
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
-import { formatBasisPoints, normalizePremiumBasis } from '../../utils/premium.js';
+import { formatBasisPoints } from '../../utils/premium.js';
 
 const AXIS_SCORES = [1, 0.5, 0, -0.5, -1];
 
@@ -17,16 +17,21 @@ export class PremiumIndicator extends IndicatorRenderer {
 			...options
 		});
 
-		this.name = 'Perp Premium';
+		this.name = 'USD Premium';
 		this.lineColor = options.lineColor || '#7dd3fc';
 		this.valueBoxColor = options.valueBoxColor || '#115e59';
 		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
-		this.scaleBps = null;
+		this.windowMinutes = 7200;
+		this.minimumSamples = 20;
 	}
 
 	setRange(range) {
-		const scaleBps = Number(range?.scale_bps ?? range?.scaleBps);
-		this.scaleBps = Number.isFinite(scaleBps) && scaleBps > 0 ? scaleBps : null;
+		const windowMinutes = Number(range?.window_minutes ?? range?.windowMinutes);
+		const minimumSamples = Number(range?.minimum_samples ?? range?.minimumSamples);
+		if (Number.isFinite(windowMinutes) && windowMinutes > 0) this.windowMinutes = windowMinutes;
+		if (Number.isFinite(minimumSamples) && minimumSamples > 1) {
+			this.minimumSamples = minimumSamples;
+		}
 	}
 
 	valueToY(score, y, height, verticalPadding = 5) {
@@ -35,16 +40,16 @@ export class PremiumIndicator extends IndicatorRenderer {
 	}
 
 	getCursorReadout(localY, height, verticalPadding = 5) {
-		if (!this.scaleBps || !Number.isFinite(localY) || !Number.isFinite(height) || height <= 0) {
+		if (!Number.isFinite(localY) || !Number.isFinite(height) || height <= 0) {
 			return null;
 		}
 		const plotHeight = Math.max(1, height - verticalPadding * 2);
 		const plotY = Math.max(0, Math.min(plotHeight, localY - verticalPadding));
 		const score = 1 - (plotY / plotHeight) * 2;
-		const basisPoints = score * this.scaleBps;
+		const percentile = ((score + 1) / 2) * 100;
 		return {
-			value: basisPoints,
-			text: formatBasisPoints(basisPoints)
+			value: percentile,
+			text: `pct ${percentile.toFixed(0)}`
 		};
 	}
 
@@ -56,7 +61,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 		this.renderGuides(ctx, x, y, chartWidth, height);
 
 		const visible = this.timeScale?.getVisibleData();
-		if (this.dataSeries && visible?.data?.length && this.scaleBps) {
+		if (this.dataSeries && visible?.data?.length) {
 			this.renderLine(ctx, x, y, chartWidth, height, visible);
 		}
 
@@ -91,7 +96,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 
 		for (let index = 0; index < visible.data.length; index++) {
 			const bar = visible.data[index];
-			const normalizedScore = normalizePremiumBasis(bar.premium, this.scaleBps);
+			const normalizedScore = this.scoreForBar(bar);
 			if (normalizedScore === null) {
 				points.push(null);
 				continue;
@@ -155,8 +160,6 @@ export class PremiumIndicator extends IndicatorRenderer {
 	renderYAxis(ctx, x, y, width, height) {
 		ctx.fillStyle = '#0E1013';
 		ctx.fillRect(x, y, width, height);
-		if (!this.scaleBps) return;
-
 		ctx.fillStyle = '#666';
 		ctx.font = '10px monospace';
 		ctx.textAlign = 'right';
@@ -164,13 +167,12 @@ export class PremiumIndicator extends IndicatorRenderer {
 
 		for (const score of AXIS_SCORES) {
 			const labelY = this.valueToY(score, y, height);
-			const basisPoints = score * this.scaleBps;
-			const label = basisPoints > 0 ? `+${basisPoints.toFixed(1)}` : basisPoints.toFixed(1);
+			const label = `${Math.round(((score + 1) / 2) * 100)}%`;
 			ctx.fillText(label, x + width - 5, labelY);
 		}
 
 		const latestBar = this.findLatestPremiumBar();
-		const normalizedScore = normalizePremiumBasis(latestBar?.premium, this.scaleBps);
+		const normalizedScore = this.scoreForBar(latestBar);
 		if (normalizedScore === null) return;
 
 		const basisPoints = latestBar.premium;
@@ -196,14 +198,22 @@ export class PremiumIndicator extends IndicatorRenderer {
 		ctx.fillText(formatBasisPoints(basisPoints), x + width / 2 + triangleSize / 2, boxY + 9);
 		ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
 		ctx.font = '9px monospace';
-		const scoreText = `score ${normalizedScore >= 0 ? '+' : ''}${normalizedScore.toFixed(2)}`;
+		const percentile = ((normalizedScore + 1) / 2) * 100;
+		const scoreText = `pct ${percentile.toFixed(0)}`;
 		ctx.fillText(scoreText, x + width / 2 + triangleSize / 2, boxY + 20);
+	}
+
+	scoreForBar(bar) {
+		if (!bar || bar.premium === null || bar.premium === undefined) return null;
+		const score = Number(bar.premiumScore);
+		if (!Number.isFinite(score)) return null;
+		return Math.max(-1, Math.min(1, score));
 	}
 
 	findLatestPremiumBar() {
 		const bars = this.dataSeries?.data || [];
 		for (let index = bars.length - 1; index >= 0; index--) {
-			if (normalizePremiumBasis(bars[index].premium, this.scaleBps) !== null) return bars[index];
+			if (this.scoreForBar(bars[index]) !== null) return bars[index];
 		}
 		return null;
 	}
