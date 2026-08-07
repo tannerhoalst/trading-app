@@ -28,7 +28,7 @@ export class OverlayCanvasV2 {
 		// Initial setup
 		const rect = canvas.getBoundingClientRect();
 		this.handleResize(rect.width, rect.height);
-		this.crosshair.setVisible(this.crosshairEnabled);
+		this.crosshair.setVisible(false);
 		this.crosshair.updatePosition(rect.width / 2, rect.height / 2);
 
 		// Bind event handlers
@@ -119,7 +119,8 @@ export class OverlayCanvasV2 {
 				const x = e.clientX - rect.left;
 				const y = e.clientY - rect.top;
 				this.crosshair.updatePosition(x, y);
-				this.crosshair.setVisible(true);
+				const isInside = x >= 0 && x <= rect.width && y >= 0 && y <= rect.height;
+				this.crosshair.setVisible(isInside);
 				this.renderCrosshair();
 			}
 		}
@@ -189,7 +190,8 @@ export class OverlayCanvasV2 {
 
 		// Draw crosshair if visible
 		if (this.crosshair && this.crosshair.visible) {
-			this.crosshair.render(this.ctx, this.width, this.height);
+			const readout = this.chartRenderer?.getCursorReadout?.(this.crosshair.x, this.crosshair.y);
+			this.crosshair.render(this.ctx, this.width, this.height, readout);
 		}
 	}
 

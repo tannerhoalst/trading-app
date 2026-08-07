@@ -1,5 +1,7 @@
 // YAxis.js - Handles y-axis rendering for charts and indicators
 
+import { generateInteriorTicks } from '../utils/axisTicks.js';
+
 export class YAxis {
 	constructor(options = {}) {
 		// Configuration
@@ -51,49 +53,7 @@ export class YAxis {
 	 * Generate "nice" round numbers for the axis
 	 */
 	generateNiceNumbers(min, max, targetCount = this.tickCount) {
-		const range = max - min;
-		if (range <= 0) return [min];
-
-		// Calculate raw step size
-		const rawStep = range / (targetCount - 1);
-
-		// Find the order of magnitude
-		const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
-
-		// Calculate normalized step (between 1 and 10)
-		const normalizedStep = rawStep / magnitude;
-
-		// Round to nice values (1, 2, 2.5, 5, 10)
-		let niceStep;
-		if (normalizedStep <= 1) niceStep = 1;
-		else if (normalizedStep <= 2) niceStep = 2;
-		else if (normalizedStep <= 2.5) niceStep = 2.5;
-		else if (normalizedStep <= 5) niceStep = 5;
-		else niceStep = 10;
-
-		niceStep *= magnitude;
-
-		// Calculate nice min and max
-		const niceMin = Math.floor(min / niceStep) * niceStep;
-		const niceMax = Math.ceil(max / niceStep) * niceStep;
-
-		// Generate tick values
-		const ticks = [];
-		for (let value = niceMin; value <= niceMax; value += niceStep) {
-			if (value >= min && value <= max) {
-				ticks.push(value);
-			}
-		}
-
-		// Ensure we have at least min and max
-		if (ticks.length === 0 || ticks[0] > min) {
-			ticks.unshift(min);
-		}
-		if (ticks[ticks.length - 1] < max) {
-			ticks.push(max);
-		}
-
-		return ticks;
+		return generateInteriorTicks(min, max, targetCount);
 	}
 
 	/**

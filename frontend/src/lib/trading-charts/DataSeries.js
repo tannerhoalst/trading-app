@@ -150,6 +150,7 @@ export class DataSeries {
 			if (bar.relativePerpImbalance !== undefined)
 				targetBar.relativePerpImbalance = bar.relativePerpImbalance;
 			if (bar.premium !== undefined) targetBar.premium = bar.premium;
+			if (bar.premiumScore !== undefined) targetBar.premiumScore = bar.premiumScore;
 
 			this.notifyUpdate('updateBar', targetIndex);
 			return targetIndex;
@@ -186,7 +187,9 @@ export class DataSeries {
 			if (bar.relativePerpImbalance !== undefined)
 				existingBar.relativePerpImbalance = bar.relativePerpImbalance;
 			if (bar.premium !== undefined) existingBar.premium = bar.premium;
+			if (bar.premiumScore !== undefined) existingBar.premiumScore = bar.premiumScore;
 			if (bar.vwap !== undefined) existingBar.vwap = bar.vwap;
+			if (bar.bandStd !== undefined) existingBar.bandStd = bar.bandStd;
 			if (bar.upperBand !== undefined) existingBar.upperBand = bar.upperBand;
 			if (bar.lowerBand !== undefined) existingBar.lowerBand = bar.lowerBand;
 			if (bar.innerUpperBand !== undefined) existingBar.innerUpperBand = bar.innerUpperBand;
@@ -211,7 +214,9 @@ export class DataSeries {
 			relativePerpImbalance:
 				bar.relativePerpImbalance !== undefined ? bar.relativePerpImbalance : null,
 			premium: bar.premium !== undefined ? bar.premium : null,
+			premiumScore: bar.premiumScore !== undefined ? bar.premiumScore : null,
 			vwap: bar.vwap !== undefined ? bar.vwap : null,
+			bandStd: bar.bandStd !== undefined ? bar.bandStd : null,
 			upperBand: bar.upperBand !== undefined ? bar.upperBand : null,
 			lowerBand: bar.lowerBand !== undefined ? bar.lowerBand : null,
 			innerUpperBand: bar.innerUpperBand !== undefined ? bar.innerUpperBand : null,
@@ -358,9 +363,11 @@ export class DataSeries {
 				tapeSpeed: bar.tape?.number_of_trades || bar.tape_speed || null,
 				openInterest: bar.imbalance?.open_interest || bar.open_interest || null,
 				perpImbalance: bar.imbalance?.perp_imbalance || bar.perp_imbalance || null,
-				premium: bar.premium?.premium || bar.premium || null,
+				premium: bar.premium?.basis_bps ?? bar.premium ?? null,
+				premiumScore: bar.premium?.normalized_score ?? bar.premiumScore ?? null,
 				// Bands
 				vwap: bar.bands?.vwap || null,
+				bandStd: bar.bands?.std ?? null,
 				upperBand: bar.bands?.outer_upper || null,
 				lowerBand: bar.bands?.outer_lower || null,
 				innerUpperBand: bar.bands?.inner_upper || null,
@@ -450,7 +457,9 @@ export class DataSeries {
 						perpImbalance: null,
 						relativePerpImbalance: null,
 						premium: lastBar.premium, // Carry forward premium
+						premiumScore: lastBar.premiumScore,
 						vwap: lastBar.vwap,
+						bandStd: lastBar.bandStd,
 						upperBand: lastBar.upperBand,
 						lowerBand: lastBar.lowerBand,
 						innerUpperBand: lastBar.innerUpperBand,

@@ -1,4 +1,4 @@
-export const SUPPORTED_SCHEMA_VERSION = 2;
+export const SUPPORTED_SCHEMA_VERSION = 3;
 
 export function parseMarketMessage(raw) {
 	let payload;
@@ -18,6 +18,66 @@ export function parseMarketMessage(raw) {
 		throw new Error(`Unsupported WebSocket schema v${payload.schema_version}`);
 	}
 	return payload;
+}
+
+const FUTURES_VOLUME_PROFILE_SOURCE = 'binance_btcusdt_perpetual_trades';
+
+/**
+ * Validate and normalize the futures-only volume-at-price snapshot.
+ * Spot or synthetic profiles are intentionally rejected at the protocol boundary.
+ */
+export function volumeProfileMessageToState(payload) {
+	if (payload?.type !== 'volume_profile') return null;
+	const acceptedCoverage = new Set([
+		'locally_observed',
+		'exchange_backfill_in_progress',
+		'exchange_backfilled_and_live'
+	]);
+	if (payload.source !== FUTURES_VOLUME_PROFILE_SOURCE || !acceptedCoverage.has(payload.coverage)) {
+		throw new Error('Volume profile must contain locally observed BTCUSDT perpetual trades');
+	}
+
+	const binSize = Number(payload.bin_size);
+	const valueAreaPct = Number(payload.value_area_pct);
+	if (!Number.isFinite(binSize) || binSize <= 0) {
+		throw new Error('Volume profile bin_size must be positive');
+	}
+	if (!Number.isFinite(valueAreaPct) || valueAreaPct <= 0 || valueAreaPct > 100) {
+		throw new Error('Volume profile value_area_pct must be between 0 and 100');
+	}
+	if (!Array.isArray(payload.bins)) {
+		throw new Error('Volume profile bins must be an array');
+	}
+
+	const bins = payload.bins
+		.map((bin) => ({
+			price: Number(bin?.price),
+			quoteVolume: Number(bin?.quote_volume),
+			inValueArea: bin?.in_value_area === true
+		}))
+		.filter(
+			(bin) =>
+				Number.isFinite(bin.price) &&
+				bin.price > 0 &&
+				Number.isFinite(bin.quoteVolume) &&
+				bin.quoteVolume > 0
+		)
+		.sort((left, right) => left.price - right.price);
+
+	return {
+		sessionStart: Number(payload.session_start) || 0,
+		observedFrom: Number(payload.observed_from) || null,
+		observedTo: Number(payload.observed_to) || null,
+		binSize,
+		valueAreaPct,
+		totalQuoteVolume: Number(payload.total_quote_volume) || 0,
+		pointOfControl: Number(payload.point_of_control) || null,
+		valueAreaLow: Number(payload.value_area_low) || null,
+		valueAreaHigh: Number(payload.value_area_high) || null,
+		source: payload.source,
+		coverage: payload.coverage,
+		bins
+	};
 }
 
 export function createMetricState() {
@@ -50,6 +110,8 @@ export function isMetricAvailable(row, metric) {
 }
 
 export function historicalRowToBar(row) {
+	const premiumBasisBps = Number(row?.premium?.basis_bps);
+	const premiumScore = Number(row?.premium?.normalized_score);
 	return {
 		time: row.candle_open_time,
 		open: row.candle.open,
@@ -67,8 +129,13 @@ export function historicalRowToBar(row) {
 			? row.imbalance.relative_perp_imbalance
 			: null,
 		premium:
-			isMetricAvailable(row, 'premium') && row.premium.premium > 0 ? row.premium.premium : null,
+			isMetricAvailable(row, 'premium') && Number.isFinite(premiumBasisBps)
+				? premiumBasisBps
+				: null,
+		premiumScore:
+			isMetricAvailable(row, 'premium') && Number.isFinite(premiumScore) ? premiumScore : null,
 		vwap: row.bands?.vwap > 0 ? row.bands.vwap : null,
+		bandStd: row.bands?.std >= 0 ? row.bands.std : null,
 		upperBand: row.bands?.outer_upper > 0 ? row.bands.outer_upper : null,
 		lowerBand: row.bands?.outer_lower > 0 ? row.bands.outer_lower : null,
 		innerUpperBand: row.bands?.inner_upper > 0 ? row.bands.inner_upper : null,

@@ -1,104 +1,60 @@
 # Bitcoin Market Observatory
 
-A self-hosted, read-only Bitcoin market-data system designed for continuous operation on a
-Raspberry Pi. It collects Binance spot and perpetual-futures data, derives execution-oriented
-signals, persists raw trades, and streams a compact dashboard to a browser.
+A local Bitcoin market-data dashboard built with Rust and Svelte. It connects to Binance spot and
+perpetual-futures feeds, reconstructs available history, calculates the indicators described in
+Pecker's dashboard specification, and displays them in a browser.
 
-This is decision-support software, not an automated trading system. It does not place orders or
-provide investment advice.
+The application is read-only. It does not place trades.
 
-## Current scope
+## Requirements
 
-| Area | Status |
-| --- | --- |
-| Binance spot and perpetual trade ingestion | Working |
-| One-minute OHLCV, tape speed, premium, open interest, and perp/spot imbalance | Working |
-| Reconnection, bounded pipelines, gap detection, and daily reconciliation | Working |
-| JSONL persistence and paginated REST reads | Working |
-| Browser dashboard with canvas rendering and higher-timeframe aggregation | Working |
-| Strategy metrics from Pecker's dashboard specification | Partially implemented; see [strategy status](docs/strategy-status.md) |
-| Automated dashboard screenshots and phone delivery | Planned |
-| Multi-symbol support and order execution | Out of scope |
+- An active VPN connection that can reach Binance
+- Rust 1.85 or newer
+- Node.js 22 or newer
+- Linux with Bash and `setsid`
 
-## Architecture
+## First-time setup
 
-```text
-Binance spot streams ───┐
-                       ├─> bounded ingestion pipelines ─> candle/metric engine
-Binance futures streams ┘              │                         │
-                                      │                         ├─> WebSocket :3001
-                                      └─> JSONL storage          └─> REST API :3000
-                                                                         │
-                                                                    Svelte dashboard
-```
-
-The Rust crate owns ingestion, state, persistence, and the wire contracts. The Svelte app is a
-thin visualization client. Data collection remains useful even when no browser is connected.
-
-## Development
-
-Prerequisites: Rust 1.85 or newer and Node.js 22 or newer.
+Install the frontend dependencies once:
 
 ```bash
-# Backend: build and run all tests from the repository root
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features
-cargo run -p backend
-
-# Frontend
 cd frontend
 npm ci
-npm run lint
-npm test
-npm run dev
-# npm run build writes a static site to frontend/build/
+cd ..
 ```
 
-The backend reads `backend/config.toml` when launched from the repository root. Set
-`CONFIG_PATH` to use another file. The checked-in configuration binds only to loopback; review
-the security settings before exposing a Raspberry Pi on a network.
+## Run the application
 
-The frontend derives its WebSocket host from the page URL and connects to port `3001`. Set
-`VITE_WS_URL` when the backend is hosted elsewhere:
+From the repository root, run:
 
 ```bash
-VITE_WS_URL=wss://market-data.example.com/ws npm run dev
+./scripts/dev.sh
 ```
 
-## Service endpoints
+The script builds and launches both the Rust backend and Svelte frontend. It prints their logs and
+all local addresses in the same terminal.
 
-| Endpoint | Purpose |
-| --- | --- |
-| `ws://127.0.0.1:3001/ws` | Historical snapshot followed by live metric events |
-| `http://127.0.0.1:3000/api/status` | Collector and storage status |
-| `http://127.0.0.1:3000/api/trades/*` | Bounded, paginated raw-trade queries |
-| `http://127.0.0.1:3000/health` | Health report |
-| `http://127.0.0.1:9090/metrics` | Prometheus metrics |
-
-## Documentation
-
-| Document | Purpose |
-| --- | --- |
-| [Pecker dashboard specification](backend/pecker_dashboard.pdf) | Authoritative strategy source |
-| [Strategy status](docs/strategy-status.md) | Implemented metrics, proxies, and remaining work |
-| [Backend contracts](backend/docs/contracts.md) | REST, WebSocket, storage, and buffer invariants |
-| [Metrics audit](backend/docs/metrics_audit.md) | Instrumentation sources and known gaps |
-| [Raspberry Pi runbook](scripts/PI_SETUP.md) | Deployment, VPN, service, and update procedure |
-
-## Repository layout
+Open the dashboard at:
 
 ```text
-backend/                  Rust collector, analytics, persistence, and APIs
-frontend/                 SvelteKit dashboard and custom canvas chart engine
-docs/                     Strategy coverage and engineering decisions
-scripts/                  Raspberry Pi deployment runbook
+http://127.0.0.1:5173/
 ```
 
-## Engineering expectations
+Press `Ctrl+C` to stop both services.
 
-- Keep exchange input validation and wire schemas explicit.
-- Prefer bounded queues and observable data loss over hidden unbounded growth.
-- Add a regression test for every corrected market-data or timestamp bug.
-- Do not describe a strategy as implemented until its source, formula, reset policy, and UI are
-  all present and tested.
-- Never commit exchange credentials or notification tokens.
+The first launch may take longer while Rust compiles the optimized backend. Later launches reuse
+the build cache. The script does not connect or disconnect the VPN; connect it before starting.
+
+## Configuration
+
+Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime market data is stored
+in `trade_data/` and is preserved between launches.
+
+Historical candles, premium, open interest, imbalance, tape speed, and the futures volume profile
+are reconstructed when available. Metrics that require live order-book or liquidation events begin
+when the application connects and are persisted where supported.
+
+The strategy specification is [`backend/pecker_dashboard.pdf`](backend/pecker_dashboard.pdf).
+Indicator formulas and interpretation are documented in
+[`docs/indicators.md`](docs/indicators.md).
+Implementation coverage is tracked in [`docs/strategy-status.md`](docs/strategy-status.md).

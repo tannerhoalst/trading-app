@@ -8,6 +8,9 @@ pub enum MetricSource {
     Unavailable,
     FuturesKline,
     PairedKlines,
+    PremiumIndexHistory,
+    #[serde(alias = "mark_index_stream")]
+    MarkIndexLive,
     OpenInterestHistory,
     LiveStream,
     PersistedLive,
@@ -42,7 +45,8 @@ impl DataProvenance {
             bands: MetricSource::LiveStream,
             tape_speed: MetricSource::LiveStream,
             perp_imbalance: MetricSource::LiveStream,
-            premium: MetricSource::LiveStream,
+            // Premium is supplied independently by the synchronized mark/index stream.
+            premium: MetricSource::Unavailable,
             open_interest: MetricSource::LiveStream,
             spot_pressure: MetricSource::LiveStream,
             book_balance: MetricSource::LiveStream,
@@ -82,6 +86,13 @@ pub struct HistoricalMinute {
 pub struct HistoricalOpenInterest {
     pub timestamp_ms: u64,
     pub value: f64,
+}
+
+/// Direct exchange premium-index observation expressed in basis points.
+#[derive(Debug, Clone, Copy)]
+pub struct HistoricalPremium {
+    pub timestamp_ms: u64,
+    pub basis_bps: f64,
 }
 
 /// Price candle with OHLCV data
@@ -139,10 +150,17 @@ pub struct PerpImbalance {
     pub spot_volume_delta: f64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct PremiumIndex {
-    pub premium: f64,
-    pub relative_premium: f64,
+    /// Perpetual fair-value dislocation from the exchange index, in basis points.
+    pub basis_bps: f64,
+    /// Robust zero-centered intensity in the inclusive range [-1, 1].
+    pub normalized_score: f64,
+    /// Mark price used for a live observation. Zero for historical index candles.
+    pub mark_price: f64,
+    /// Index price used for a live observation. Zero for historical index candles.
+    pub index_price: f64,
 }
 
 /// Spot Pressure indicator from PDF - measures cumulative impact of spot trades

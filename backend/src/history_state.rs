@@ -93,6 +93,17 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
             );
             continue;
         }
+
+        // v1 minute-row files predate the mark/index premium contract. Serde deliberately ignores
+        // their legacy `premium`/`relative_premium` fields, so also clear the old provenance instead
+        // of presenting a default zero as a genuine basis observation. Rows written by the current
+        // implementation contain both synchronized prices and remain valid across restarts.
+        if row.provenance.premium.is_available()
+            && (row.premium.mark_price <= 0.0 || row.premium.index_price <= 0.0)
+        {
+            row.premium = Default::default();
+            row.provenance.premium = MetricSource::Unavailable;
+        }
         row.provenance.mark_persisted();
         let _ = rows.insert(row.candle_open_time, row);
     }
@@ -140,7 +151,7 @@ fn merge_live_fields(remote: &mut TotalData, live: &TotalData) {
         remote.provenance.perp_imbalance = live.provenance.perp_imbalance;
     }
     if !remote.provenance.premium.is_available() {
-        remote.premium = live.premium.clone();
+        remote.premium = live.premium;
         remote.provenance.premium = live.provenance.premium;
     }
     if live.provenance.open_interest == MetricSource::PersistedLive {
@@ -202,10 +213,7 @@ mod tests {
                 perp_volume_delta: 0.0,
                 spot_volume_delta: 0.0,
             },
-            premium: PremiumIndex {
-                premium: 1.0,
-                relative_premium: 0.0,
-            },
+            premium: PremiumIndex::default(),
             spot_pressure: SpotPressure::default(),
             book_balance: BookBalance::default(),
             liquidations: LiquidationDelta::default(),
@@ -235,5 +243,34 @@ mod tests {
             merged[0].provenance.open_interest,
             MetricSource::PersistedLive
         );
+    }
+
+    #[test]
+    fn legacy_ratio_premium_is_not_presented_as_zero_basis() {
+        let directory = tempfile::tempdir().unwrap();
+        let session_start_ms = 1_704_121_200_000;
+        let path = minute_rows_path(directory.path(), session_start_ms);
+        let mut legacy = row(session_start_ms / 1000, 100.0);
+        legacy.provenance.premium = MetricSource::PairedKlines;
+
+        let mut envelope = serde_json::to_value(PersistedMinuteRow {
+            schema_version: MINUTE_ROW_SCHEMA_VERSION,
+            session_start_ms,
+            saved_at_ms: session_start_ms + 60_000,
+            row: legacy,
+        })
+        .unwrap();
+        envelope["row"]["premium"] =
+            serde_json::json!({ "premium": 1.001, "relative_premium": 75.0 });
+        fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&envelope).unwrap()),
+        )
+        .unwrap();
+
+        let loaded = load(&path, session_start_ms).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].provenance.premium, MetricSource::Unavailable);
+        assert_eq!(loaded[0].premium.basis_bps, 0.0);
     }
 }

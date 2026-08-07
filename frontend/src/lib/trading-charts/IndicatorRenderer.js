@@ -78,6 +78,14 @@ export class IndicatorRenderer {
 		return height * (1 - ratio);
 	}
 
+	/** Convert a pane-local Y coordinate back into the value represented by this renderer. */
+	yToValue(y, height) {
+		if (!Number.isFinite(y) || !Number.isFinite(height) || height <= 0) return null;
+		if (this.maxValue === this.minValue) return this.minValue;
+		const clampedY = Math.max(0, Math.min(height, y));
+		return this.minValue + (1 - clampedY / height) * (this.maxValue - this.minValue);
+	}
+
 	/**
 	 * Main render method
 	 */

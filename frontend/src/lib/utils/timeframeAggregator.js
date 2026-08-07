@@ -64,10 +64,12 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				openInterest: candle.openInterest ?? null,
 				perpImbalance: candle.perpImbalance ?? null,
 				relativePerpImbalance: candle.relativePerpImbalance ?? null,
-				premium: candle.premium || null, // Average
+				premium: candle.premium ?? null,
+				premiumScore: candle.premiumScore ?? null,
 
 				// Deviation bands - take last values
 				vwap: candle.vwap,
+				bandStd: candle.bandStd,
 				upperBand: candle.upperBand,
 				lowerBand: candle.lowerBand,
 				innerUpperBand: candle.innerUpperBand,
@@ -75,8 +77,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 
 				// Track constituent candles for proper aggregation
 				candleCount: 1,
-				tapeSpeedCount: candle.tapeSpeed == null ? 0 : 1,
-				premiumCount: candle.premium ? 1 : 0
+				tapeSpeedCount: candle.tapeSpeed == null ? 0 : 1
 			});
 		} else {
 			// Update existing aggregated candle
@@ -109,20 +110,17 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				agg.relativePerpImbalance = candle.relativePerpImbalance;
 			}
 
-			// Premium - average over the period
+			// Premium is a close-state basis observation; the last value is authoritative.
 			if (candle.premium !== undefined && candle.premium !== null) {
-				if (agg.premium === null) {
-					agg.premium = candle.premium;
-					agg.premiumCount = 1;
-				} else {
-					// Running average
-					agg.premium = (agg.premium * agg.premiumCount + candle.premium) / (agg.premiumCount + 1);
-					agg.premiumCount++;
-				}
+				agg.premium = candle.premium;
+			}
+			if (candle.premiumScore !== undefined && candle.premiumScore !== null) {
+				agg.premiumScore = candle.premiumScore;
 			}
 
 			// Deviation bands - take last values
 			if (candle.vwap !== undefined) agg.vwap = candle.vwap;
+			if (candle.bandStd !== undefined) agg.bandStd = candle.bandStd;
 			if (candle.upperBand !== undefined) agg.upperBand = candle.upperBand;
 			if (candle.lowerBand !== undefined) agg.lowerBand = candle.lowerBand;
 			if (candle.innerUpperBand !== undefined) agg.innerUpperBand = candle.innerUpperBand;
@@ -136,7 +134,6 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 	const aggregated = Array.from(aggregatedMap.values())
 		.map((agg) => {
 			// Clean up temporary fields and finalize calculations
-			delete agg.premiumCount;
 			delete agg.candleCount;
 			delete agg.tapeSpeedCount;
 

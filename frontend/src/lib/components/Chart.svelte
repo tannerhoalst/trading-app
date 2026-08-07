@@ -10,13 +10,15 @@
 		getDefaultVisibleBars
 	} from '$lib/utils/timeframeAggregator.js';
 	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
+	import { robustPremiumScale } from '$lib/utils/premium.js';
 	import {
 		MarketDataClient,
 		createMetricState,
 		hasTradeMetrics,
 		historicalRowToBar,
 		isMetricAvailable,
-		reduceMetricState
+		reduceMetricState,
+		volumeProfileMessageToState
 	} from '$lib/protocol/marketDataClient.js';
 
 	let chartCanvas;
@@ -28,8 +30,10 @@
 	let dataLoadingProgress = { loaded: 0, total: 0, isLoading: false };
 	let chartContainer;
 	let isInitialized = false;
-	let crosshairEnabled = false; // Start disabled for better performance
-	let deviationBandsEnabled = false; // Start disabled for better performance
+	let crosshairEnabled = true;
+	let deviationBandsEnabled = true;
+	let volumeProfileEnabled = true;
+	let latestVolumeProfile = null;
 	let currentTimeframe = DEFAULT_TIMEFRAME;
 	let minuteData = []; // Store all 1-minute candle data
 	let maintenanceEvent = null; // Track backend maintenance windows
@@ -82,7 +86,7 @@
 		tape_speed: { min: 0, max: 100 },
 		open_interest: { min: 89000, max: 90000 },
 		perp_imbalance: { max: 1000000 },
-		premium: { min: 0.998, max: 1.002 }
+		premium: { scale_bps: 1 }
 	};
 
 	// Store raw values for all indicators - we'll calculate relatives on-demand for visible data only
@@ -128,8 +132,8 @@
 				spot_delta: row.imbalance.spot_volume_delta ?? row.imbalance.spot_delta ?? 0
 			});
 		}
-		if (isMetricAvailable(row, 'premium') && row.premium.premium > 0) {
-			rawIndicatorData.premium.set(openMs, row.premium.premium);
+		if (isMetricAvailable(row, 'premium') && Number.isFinite(row.premium?.basis_bps)) {
+			rawIndicatorData.premium.set(openMs, row.premium.basis_bps);
 		}
 	}
 
@@ -394,8 +398,7 @@
 							let oiMin = Infinity,
 								oiMax = -Infinity;
 							let imbMax = 0;
-							let premMin = Infinity,
-								premMax = -Infinity;
+							const premiumValues = [];
 
 							for (const t of metricRows) {
 								// Tape speed
@@ -420,9 +423,8 @@
 
 								// Premium
 								if (isMetricAvailable(t, 'premium')) {
-									const prem = t.premium.premium;
-									if (prem < premMin) premMin = prem;
-									if (prem > premMax) premMax = prem;
+									const basisBps = Number(t.premium?.basis_bps);
+									if (Number.isFinite(basisBps)) premiumValues.push(basisBps);
 								}
 							}
 
@@ -437,11 +439,9 @@
 									max: Number.isFinite(oiMax) ? oiMax : 0
 								},
 								perp_imbalance: { max: imbMax },
-								premium: {
-									min: Number.isFinite(premMin) ? premMin : 0,
-									max: Number.isFinite(premMax) ? premMax : 0
-								}
+								premium: { scale_bps: robustPremiumScale(premiumValues) }
 							};
+							chartInstance?.setRelativeRanges(relativeRanges);
 						}
 
 						// Progressive loading strategy
@@ -587,11 +587,14 @@
 							// Start background loading after a small delay
 							setTimeout(processNextChunk, 100);
 						}
+					} else if (payload.type === 'volume_profile') {
+						latestVolumeProfile = volumeProfileMessageToState(payload);
+						chartInstance?.setVolumeProfile(latestVolumeProfile);
 					} else if (payload.type === 'system') {
 						handleSystemEvent(payload);
 					} else if (payload.type === 'relative_ranges') {
-						// Update ranges silently
 						relativeRanges = payload.ranges;
+						chartInstance?.setRelativeRanges(relativeRanges);
 					} else if (payload.type === 'candle') {
 						// Handle real-time candle updates
 						const openMs = toEpochMilliseconds(payload.time);
@@ -710,10 +713,11 @@
 							}
 						}
 					} else if (payload.type === 'premium') {
-						// Handle premium updates
+						// Handle synchronized mark/index premium updates.
 						// Normalize the mixed legacy timestamp units at the protocol boundary.
 						const openMs = toEpochMilliseconds(payload.time);
-						const rawPremium = payload.value;
+						const rawPremium = Number(payload.basis_bps);
+						if (!Number.isFinite(rawPremium)) return;
 
 						// Store raw value for relative calculations
 						rawIndicatorData.premium.set(openMs, rawPremium);
@@ -722,6 +726,7 @@
 						const minuteIndex = minuteData.findIndex((c) => c.time === openMs);
 						if (minuteIndex >= 0) {
 							minuteData[minuteIndex].premium = rawPremium;
+							minuteData[minuteIndex].premiumScore = payload.normalized_score;
 						}
 
 						if (chartInstance) {
@@ -747,7 +752,7 @@
 									batchIndicatorUpdate(latestAgg.time, 'premium', latestAgg.premium);
 								}
 							} else {
-								// Batch update indicator value with actual decimal
+								// Batch update with signed basis points.
 								batchIndicatorUpdate(openMs, 'premium', rawPremium);
 							}
 						}
@@ -847,6 +852,7 @@
 
 							// Batch update all bands values at once
 							batchIndicatorUpdate(openMs, 'vwap', payload.vwap);
+							batchIndicatorUpdate(openMs, 'bandStd', payload.std);
 							batchIndicatorUpdate(openMs, 'upperBand', payload.outer_upper);
 							batchIndicatorUpdate(openMs, 'lowerBand', payload.outer_lower);
 							batchIndicatorUpdate(openMs, 'innerUpperBand', payload.inner_upper);
@@ -920,35 +926,32 @@
 
 			try {
 				debugLog('[Chart] Creating ChartRendererV2 with dimensions:', width, 'x', height);
-				// Use a neutral candle palette to reduce directional color bias.
+				// Keep price action emotionally neutral; the session strip still identifies market hours.
 				chartInstance = new ChartRendererV2(chartCanvas, {
 					width: width,
 					height: height,
 					candleStyle: 'candles', // Options: 'candles', 'hollow', 'bars', 'line'
-					candleUpColor: '#f4f4f5',
-					candleDownColor: '#737373',
-					wickUpColor: '#d4d4d8',
-					wickDownColor: '#737373',
 					currentPriceColor: '#1e3a8a',
 					currentPriceTextColor: '#ffffff',
 					tapeSpeedValueColor: '#334155',
 					perpImbalanceValueColor: '#3730a3',
 					premiumValueColor: '#115e59',
+					premiumLineColor: '#5fa36d',
 					rightMargin: 80, // Increased for better label visibility
-					tapeSpeedColor: '#FFFFFF',
-					tapeSpeedWidth: 1,
+					tapeSpeedColor: '#b59a68',
+					tapeSpeedWidth: 1.25,
 					imbalanceLineColor: '#FFFFFF',
 					imbalanceLineWidth: 1,
-					premiumUpColor: '#651319',
-					premiumDownColor: '#196513',
 					bandsEnabled: deviationBandsEnabled,
+					volumeProfileEnabled,
 					defaultVisibleBars: 200
 				});
+				chartInstance.setRelativeRanges(relativeRanges);
+				if (latestVolumeProfile) chartInstance.setVolumeProfile(latestVolumeProfile);
 
 				overlayInstance = new OverlayCanvasV2(overlayCanvas, chartInstance);
 
-				// Initialize with disabled states for better performance
-				overlayInstance.setCrosshairEnabled(crosshairEnabled); // false by default
+				overlayInstance.setCrosshairEnabled(crosshairEnabled);
 
 				// Initial render - force immediate render to show empty chart structure
 				chartInstance.forceRender();
@@ -1049,6 +1052,10 @@
 					chartInstance.setBandsEnabled(enabled);
 				}
 			}}
+			bind:volumeProfileEnabled
+			onVolumeProfileToggle={(enabled) => {
+				chartInstance?.setVolumeProfileEnabled(enabled);
+			}}
 			onTimeframeChange={handleTimeframeChange}
 		/>
 	</header>
@@ -1057,9 +1064,13 @@
 		<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
 		{#if dataLoadingProgress.isLoading}
 			<div class="loading-indicator">
-				Loading historical data: {Math.round(
-					(dataLoadingProgress.loaded / dataLoadingProgress.total) * 100
-				)}%
+				{#if dataLoadingProgress.total > 0}
+					Loading historical data: {Math.round(
+						(dataLoadingProgress.loaded / dataLoadingProgress.total) * 100
+					)}%
+				{:else}
+					Loading historical data…
+				{/if}
 			</div>
 		{/if}
 	</div>

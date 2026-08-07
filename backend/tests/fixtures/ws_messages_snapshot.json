@@ -1,7 +1,7 @@
 {
   "live": [
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "candle",
       "time": 1700000000000,
       "open": 100.0,
@@ -12,19 +12,22 @@
       "tape_speed": 42
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "oi",
       "time": 1700000060000,
       "value": 1234.5
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "premium",
       "time": 1700000060000,
-      "value": 0.99
+      "basis_bps": -5.25,
+      "normalized_score": -0.75,
+      "mark_price": 99.9475,
+      "index_price": 100.0
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "spot_pressure",
       "time": 1700000060000,
       "value": 250000.0,
@@ -32,7 +35,7 @@
       "mid_price": 100.5
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "book_balance",
       "time": 1700000060000,
       "balance_pct": 12.5,
@@ -41,7 +44,7 @@
       "mid_price": 100.5
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "liquidation_delta",
       "time": 1700000060000,
       "cumulative_delta": -500000.0,
@@ -50,13 +53,13 @@
       "last_delta": -100000.0
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "tape_speed",
       "time": 1700000060000,
       "value": 87
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "imbalance",
       "time": 1700000060000,
       "value": 1.25,
@@ -64,17 +67,40 @@
       "spot_delta": -0.25
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
       "type": "bands",
       "time": 1700000060000,
       "vwap": 100.0,
+      "std": 8.0,
       "outer_upper": 120.0,
       "outer_lower": 80.0,
       "inner_upper": 110.0,
       "inner_lower": 90.0
     },
     {
-      "schema_version": 2,
+      "schema_version": 3,
+      "type": "volume_profile",
+      "session_start": 1699999000000,
+      "observed_from": 1700000000000,
+      "observed_to": 1700000060000,
+      "bin_size": 50.0,
+      "value_area_pct": 70.0,
+      "total_quote_volume": 3500000.0,
+      "point_of_control": 100025.0,
+      "value_area_low": 99900.0,
+      "value_area_high": 100200.0,
+      "source": "binance_btcusdt_perpetual_trades",
+      "coverage": "locally_observed",
+      "bins": [
+        {
+          "price": 100025.0,
+          "quote_volume": 3500000.0,
+          "in_value_area": true
+        }
+      ]
+    },
+    {
+      "schema_version": 3,
       "type": "system",
       "event": "daily_backfill",
       "status": "starting",
@@ -85,7 +111,7 @@
     }
   ],
   "relative": {
-    "schema_version": 2,
+    "schema_version": 3,
     "type": "relative_ranges",
     "ranges": {
       "tape_speed": {
@@ -100,8 +126,7 @@
         "max": 2.5
       },
       "premium": {
-        "min": 0.95,
-        "max": 1.05
+        "scale_bps": 7.0
       }
     }
   }

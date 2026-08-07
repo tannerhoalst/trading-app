@@ -15,7 +15,7 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 			lineWidth: options.lineWidth || 1,
 			showYAxis: true,
 			yAxisWidth: options.rightMargin || 80,
-			autoScale: true,
+			autoScale: false,
 			backgroundColor: options.backgroundColor || '#000',
 			...options
 		});
@@ -57,6 +57,32 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 		if (max === null || max === undefined || isNaN(max)) return 50;
 		if (max <= min) return 50;
 		return Math.max(0, Math.min(100, ((rawValue - min) / (max - min)) * 100));
+	}
+
+	getRawRange() {
+		const visibleBars = this.getVisibleBars();
+		let min = Infinity;
+		let max = -Infinity;
+		for (const bar of visibleBars) {
+			if (!Number.isFinite(bar.rawValue)) continue;
+			min = Math.min(min, bar.rawValue);
+			max = Math.max(max, bar.rawValue);
+		}
+		return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+	}
+
+	getCursorReadout(localY, height) {
+		const range = this.getRawRange();
+		const relativeValue = this.yToValue(localY, height);
+		if (!range || !Number.isFinite(relativeValue)) return null;
+		const rawValue =
+			range.max > range.min
+				? range.min + (relativeValue / 100) * (range.max - range.min)
+				: range.min;
+		return {
+			value: rawValue,
+			text: formatGroupedInteger(rawValue)
+		};
 	}
 
 	/**

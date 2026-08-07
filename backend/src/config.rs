@@ -43,6 +43,7 @@ pub struct BinanceConfig {
     pub connection_timeout_secs: u64,
     pub pong_timeout_secs: u64,
     pub max_backfill_window_ms: u64,
+    pub premium_poll_interval_secs: u64,
 }
 
 impl BinanceConfig {
@@ -122,6 +123,10 @@ pub struct TradingConfig {
     pub deviation_band_multiplier: f64,
     pub book_balance_range_pct: f64,
     pub spot_pressure_constant: f64,
+    pub volume_profile_bin_size: f64,
+    pub volume_profile_value_area_pct: f64,
+    pub premium_scale_percentile: f64,
+    pub premium_min_scale_bps: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +170,7 @@ impl Default for Config {
                 connection_timeout_secs: 30,
                 pong_timeout_secs: 10,
                 max_backfill_window_ms: 3_600_000,
+                premium_poll_interval_secs: 3,
             },
             storage: StorageConfig {
                 data_dir: PathBuf::from("trade_data"),
@@ -174,7 +180,7 @@ impl Default for Config {
             },
             performance: PerformanceConfig {
                 channel_buffer_size: 1000,
-                memory_limit_mb: 200, // Raspberry Pi constraint
+                memory_limit_mb: 512, // Soft process-RSS alert threshold
             },
             monitoring: MonitoringConfig {
                 metrics_enabled: true,
@@ -197,6 +203,10 @@ impl Default for Config {
                 deviation_band_multiplier: 2.5,
                 book_balance_range_pct: 5.0,
                 spot_pressure_constant: 1.0,
+                volume_profile_bin_size: 50.0,
+                volume_profile_value_area_pct: 70.0,
+                premium_scale_percentile: 95.0,
+                premium_min_scale_bps: 1.0,
             },
             data_management: DataManagementConfig {
                 enable_daily_reconciliation: true,
@@ -422,16 +432,17 @@ impl Config {
             || self.binance.connection_timeout_secs == 0
             || self.binance.pong_timeout_secs == 0
             || self.binance.max_backfill_window_ms == 0
+            || self.binance.premium_poll_interval_secs == 0
         {
             return Err(TradingError::ConfigError(
-                "Binance reconnect, heartbeat, timeout, and backfill settings must be positive and internally consistent".to_string(),
+                "Binance reconnect, heartbeat, timeout, backfill, and polling settings must be positive and internally consistent".to_string(),
             ));
         }
 
         // Validate performance
         if self.performance.memory_limit_mb < 50 {
             return Err(TradingError::ConfigError(
-                "Memory limit must be at least 50MB".to_string(),
+                "Memory alert threshold must be at least 50MB".to_string(),
             ));
         }
 
@@ -467,6 +478,30 @@ impl Config {
         {
             return Err(TradingError::ConfigError(
                 "Book balance range must be between 0 and 100 percent".to_string(),
+            ));
+        }
+        if !self.trading.volume_profile_bin_size.is_finite()
+            || self.trading.volume_profile_bin_size <= 0.0
+            || !self.trading.volume_profile_value_area_pct.is_finite()
+            || !(1.0..=100.0).contains(&self.trading.volume_profile_value_area_pct)
+        {
+            return Err(TradingError::ConfigError(
+                "volume-profile bin size must be positive and value-area percentage must be between 1 and 100"
+                    .to_string(),
+            ));
+        }
+        if !self.trading.premium_scale_percentile.is_finite()
+            || !(50.0..=100.0).contains(&self.trading.premium_scale_percentile)
+        {
+            return Err(TradingError::ConfigError(
+                "trading.premium_scale_percentile must be between 50 and 100".to_string(),
+            ));
+        }
+        if !self.trading.premium_min_scale_bps.is_finite()
+            || self.trading.premium_min_scale_bps <= 0.0
+        {
+            return Err(TradingError::ConfigError(
+                "trading.premium_min_scale_bps must be positive".to_string(),
             ));
         }
 

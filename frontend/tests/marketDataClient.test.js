@@ -6,14 +6,15 @@ import {
 	getMetricFreshness,
 	historicalRowToBar,
 	parseMarketMessage,
-	reduceMetricState
+	reduceMetricState,
+	volumeProfileMessageToState
 } from '../src/lib/protocol/marketDataClient.js';
 
-test('parses schema v2 and rejects malformed or older messages', () => {
-	assert.equal(parseMarketMessage('{"schema_version":2,"type":"protocol"}').type, 'protocol');
+test('parses schema v3 and rejects malformed or older messages', () => {
+	assert.equal(parseMarketMessage('{"schema_version":3,"type":"protocol"}').type, 'protocol');
 	assert.throws(() => parseMarketMessage('{'), /Invalid WebSocket JSON/);
 	assert.throws(() => parseMarketMessage('{"schema_version":1,"type":"candle"}'), /Unsupported/);
-	assert.throws(() => parseMarketMessage('{"schema_version":2}'), /type discriminator/);
+	assert.throws(() => parseMarketMessage('{"schema_version":3}'), /type discriminator/);
 });
 
 test('freshness treats active feeds and sparse liquidation events differently', () => {
@@ -59,14 +60,15 @@ test('price-only candle history does not invent trade-flow metrics', () => {
 		price_only: true,
 		candle_open_time: 1000,
 		candle: { open: 100, high: 102, low: 99, close: 101, volume: 500 },
-		bands: { vwap: 100.5 },
+		bands: { vwap: 100.5, std: 2.25 },
 		tape: { number_of_trades: 9000 },
 		imbalance: { open_interest: 1, perp_imbalance: 999, relative_perp_imbalance: 1 },
-		premium: { premium: 1.5 }
+		premium: { basis_bps: 15, normalized_score: 1 }
 	};
 	const bar = historicalRowToBar(row);
 	assert.equal(bar.close, 101);
 	assert.equal(bar.vwap, 100.5);
+	assert.equal(bar.bandStd, 2.25);
 	assert.equal(bar.tapeSpeed, null);
 	assert.equal(bar.openInterest, null);
 	assert.equal(bar.perpImbalance, null);
@@ -82,20 +84,21 @@ test('historical rows honor per-metric provenance', () => {
 		provenance: {
 			tape_speed: 'futures_kline',
 			perp_imbalance: 'paired_klines',
-			premium: 'paired_klines',
+			premium: 'premium_index_history',
 			open_interest: 'unavailable'
 		},
 		candle_open_time: 1000,
 		candle: { open: 100, high: 102, low: 99, close: 101, volume: 500 },
-		bands: { vwap: 100.5 },
+		bands: { vwap: 100.5, std: 2.25 },
 		tape: { number_of_trades: 700 },
 		imbalance: { open_interest: 999, perp_imbalance: -25, relative_perp_imbalance: -0.5 },
-		premium: { premium: 1.001 }
+		premium: { basis_bps: -4.5, normalized_score: -0.5 }
 	};
 	const bar = historicalRowToBar(row);
 	assert.equal(bar.tapeSpeed, 700);
 	assert.equal(bar.perpImbalance, -25);
-	assert.equal(bar.premium, 1.001);
+	assert.equal(bar.premium, -4.5);
+	assert.equal(bar.premiumScore, -0.5);
 	assert.equal(bar.openInterest, null);
 });
 
@@ -120,7 +123,57 @@ test('client owns inbound message parsing', () => {
 	});
 	client.connect();
 	FakeWebSocket.instance.onopen();
-	FakeWebSocket.instance.onmessage({ data: '{"schema_version":2,"type":"protocol"}' });
+	FakeWebSocket.instance.onmessage({ data: '{"schema_version":3,"type":"protocol"}' });
 	assert.equal(messages[0].type, 'protocol');
 	client.disconnect();
+});
+
+test('accepts only locally observed BTCUSDT perpetual volume profiles', () => {
+	const state = volumeProfileMessageToState({
+		type: 'volume_profile',
+		source: 'binance_btcusdt_perpetual_trades',
+		coverage: 'locally_observed',
+		session_start: 1000,
+		observed_from: 1100,
+		observed_to: 1200,
+		bin_size: 50,
+		value_area_pct: 70,
+		total_quote_volume: 250000,
+		point_of_control: 100025,
+		value_area_low: 99900,
+		value_area_high: 100200,
+		bins: [
+			{ price: 100075, quote_volume: 50000, in_value_area: false },
+			{ price: 100025, quote_volume: 200000, in_value_area: true },
+			{ price: 0, quote_volume: 1, in_value_area: true }
+		]
+	});
+
+	assert.equal(state.binSize, 50);
+	assert.equal(state.bins.length, 2);
+	assert.equal(state.bins[0].price, 100025);
+	assert.equal(state.bins[0].quoteVolume, 200000);
+	assert.equal(
+		volumeProfileMessageToState({
+			type: 'volume_profile',
+			source: 'binance_btcusdt_perpetual_trades',
+			coverage: 'exchange_backfilled_and_live',
+			bin_size: 50,
+			value_area_pct: 70,
+			bins: []
+		}).coverage,
+		'exchange_backfilled_and_live'
+	);
+	assert.throws(
+		() =>
+			volumeProfileMessageToState({
+				type: 'volume_profile',
+				source: 'binance_spot_trades',
+				coverage: 'locally_observed',
+				bin_size: 50,
+				value_area_pct: 70,
+				bins: []
+			}),
+		/perpetual trades/
+	);
 });

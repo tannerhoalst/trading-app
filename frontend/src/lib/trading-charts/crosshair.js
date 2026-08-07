@@ -42,7 +42,7 @@ export class Crosshair {
 	 * @param {number} canvasWidth - The canvas width (in CSS pixels).
 	 * @param {number} canvasHeight - The canvas height (in CSS pixels).
 	 */
-	render(ctx, canvasWidth, canvasHeight) {
+	render(ctx, canvasWidth, canvasHeight, readout = null) {
 		if (!this.visible) return;
 
 		const dpr = window.devicePixelRatio || 1;
@@ -64,13 +64,59 @@ export class Crosshair {
 
 		// Draw horizontal line
 		ctx.moveTo(0, crispY);
-		ctx.lineTo(canvasWidth, crispY);
+		ctx.lineTo(readout?.axisX ?? canvasWidth, crispY);
 
 		ctx.stroke();
 
-		// Draw position label
-		// this._drawPositionLabel(ctx, crispX, crispY, canvasWidth, canvasHeight);
+		if (readout) {
+			this._drawAxisValueLabel(ctx, crispY, readout);
+		}
 
+		ctx.restore();
+	}
+
+	_drawAxisValueLabel(ctx, cursorY, readout) {
+		const triangleSize = 6;
+		const boxHeight = 22;
+		const panelTop = readout.panelTop;
+		const panelBottom = readout.panelBottom;
+		const boxY = Math.max(panelTop, Math.min(panelBottom - boxHeight, cursorY - boxHeight / 2));
+		const pointerY = Math.max(boxY + 4, Math.min(boxY + boxHeight - 4, cursorY));
+
+		ctx.save();
+		ctx.setLineDash([]);
+		ctx.fillStyle = readout.backgroundColor || '#334155';
+		ctx.beginPath();
+		ctx.moveTo(readout.axisX + triangleSize, pointerY - 5);
+		ctx.lineTo(readout.axisX, pointerY);
+		ctx.lineTo(readout.axisX + triangleSize, pointerY + 5);
+		ctx.closePath();
+		ctx.fill();
+		ctx.fillRect(
+			readout.axisX + triangleSize,
+			boxY,
+			Math.max(0, readout.axisWidth - triangleSize),
+			boxHeight
+		);
+
+		ctx.strokeStyle = 'rgba(226, 232, 240, 0.5)';
+		ctx.lineWidth = 1;
+		ctx.strokeRect(
+			readout.axisX + triangleSize + 0.5,
+			boxY + 0.5,
+			Math.max(0, readout.axisWidth - triangleSize - 1),
+			boxHeight - 1
+		);
+
+		ctx.fillStyle = '#ffffff';
+		ctx.font = '600 11px monospace';
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		ctx.fillText(
+			readout.text,
+			readout.axisX + triangleSize + (readout.axisWidth - triangleSize) / 2,
+			boxY + boxHeight / 2
+		);
 		ctx.restore();
 	}
 

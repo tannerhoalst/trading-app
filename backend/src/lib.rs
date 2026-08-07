@@ -12,4 +12,5 @@ pub mod metrics;
 pub mod rate_limiter;
 pub mod router;
 pub mod storage;
+pub mod volume_profile_state;
 pub mod websocket;

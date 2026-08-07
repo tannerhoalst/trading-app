@@ -1,6 +1,14 @@
 use crate::math::math_utils::SegmentTree;
-use crate::math::types::{MetricSource, TotalData};
+use crate::math::types::{MetricSource, PremiumIndex, TotalData};
 use serde::Serialize;
+use std::collections::BTreeMap;
+
+fn normalize_premium(basis_bps: f64, scale_bps: f64) -> f64 {
+    if !basis_bps.is_finite() || !scale_bps.is_finite() || scale_bps <= 0.0 {
+        return 0.0;
+    }
+    (basis_bps / scale_bps).clamp(-1.0, 1.0)
+}
 
 /// Struct to hold current min/max ranges from segment trees
 pub struct CurrentRanges {
@@ -9,8 +17,7 @@ pub struct CurrentRanges {
     pub oi_min: f64,
     pub oi_max: f64,
     pub perp_imbalance_max: f64,
-    pub premium_min: f64,
-    pub premium_max: f64,
+    pub premium_scale_bps: f64,
 }
 
 /// RollingWeeklyData maintains a circular buffer of trading data for the last week.
@@ -24,7 +31,7 @@ pub struct CurrentRanges {
 /// - `relative_tape_speed`: 0-100 scale, (value - min) / (max - min) * 100
 /// - `relative_perp_imbalance`: -1 to 1 scale, preserves sign, normalized by max absolute value
 /// - `relative_open_interest`: 0-100 scale, (value - min) / (max - min) * 100
-/// - `relative_premium`: 0-100 scale, (value - min) / (max - min) * 100
+/// - `premium.normalized_score`: -1 to 1, centered on zero and scaled by a robust percentile
 ///
 /// # Important Behaviors
 /// - When pushing data with same candle_open_time, updates in-place instead of creating duplicate
@@ -43,7 +50,13 @@ pub struct RollingWeeklyData {
     #[serde(skip)]
     open_interest_tree: SegmentTree<f64>,
     #[serde(skip)]
-    premium_tree: SegmentTree<f64>,
+    premium_scale_bps: f64,
+    #[serde(skip)]
+    defer_premium_recalculation: bool,
+    #[serde(skip)]
+    pending_premium: BTreeMap<u64, PremiumIndex>,
+    premium_scale_percentile: f64,
+    premium_min_scale_bps: f64,
 }
 
 impl Default for RollingWeeklyData {
@@ -54,6 +67,10 @@ impl Default for RollingWeeklyData {
 
 impl RollingWeeklyData {
     pub fn new() -> Self {
+        Self::with_premium_scale(95.0, 1.0)
+    }
+
+    pub fn with_premium_scale(percentile: f64, min_scale_bps: f64) -> Self {
         let capacity = 10080;
         Self {
             data: vec![None; capacity],
@@ -62,7 +79,11 @@ impl RollingWeeklyData {
             perp_imbalance_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
             tape_speed_tree: SegmentTree::new(capacity, u64::MAX, 0),
             open_interest_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
-            premium_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+            premium_scale_bps: min_scale_bps,
+            defer_premium_recalculation: false,
+            pending_premium: BTreeMap::new(),
+            premium_scale_percentile: percentile,
+            premium_min_scale_bps: min_scale_bps,
         }
     }
 
@@ -76,7 +97,11 @@ impl RollingWeeklyData {
             perp_imbalance_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
             tape_speed_tree: SegmentTree::new(capacity, u64::MAX, 0),
             open_interest_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
-            premium_tree: SegmentTree::new(capacity, f64::INFINITY, -f64::INFINITY),
+            premium_scale_bps: 1.0,
+            defer_premium_recalculation: false,
+            pending_premium: BTreeMap::new(),
+            premium_scale_percentile: 95.0,
+            premium_min_scale_bps: 1.0,
         }
     }
 
@@ -135,16 +160,32 @@ impl RollingWeeklyData {
     }
 
     fn recalc_premium_relative(&mut self) {
-        let (pmin, _) = self.premium_tree.query_min();
-        let (pmax, _) = self.premium_tree.query_max();
-        for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
-            if !item_opt.provenance.premium.is_available() {
-                item_opt.premium.relative_premium = 0.0;
-                continue;
-            }
-            let raw = item_opt.premium.premium;
-            item_opt.premium.relative_premium = if pmax > pmin {
-                (raw - pmin) / (pmax - pmin) * 100.0
+        if self.defer_premium_recalculation {
+            return;
+        }
+
+        let mut absolute_values = self
+            .data
+            .iter()
+            .filter_map(|item| item.as_ref())
+            .filter(|item| !item.price_only && item.provenance.premium.is_available())
+            .map(|item| item.premium.basis_bps.abs())
+            .filter(|value| value.is_finite())
+            .collect::<Vec<_>>();
+        absolute_values.sort_unstable_by(f64::total_cmp);
+
+        let percentile_value = if absolute_values.is_empty() {
+            0.0
+        } else {
+            let rank = ((self.premium_scale_percentile / 100.0) * absolute_values.len() as f64)
+                .ceil() as usize;
+            absolute_values[rank.saturating_sub(1).min(absolute_values.len() - 1)]
+        };
+        self.premium_scale_bps = percentile_value.max(self.premium_min_scale_bps);
+
+        for item in self.data.iter_mut().filter_map(|item| item.as_mut()) {
+            item.premium.normalized_score = if item.provenance.premium.is_available() {
+                normalize_premium(item.premium.basis_bps, self.premium_scale_bps)
             } else {
                 0.0
             };
@@ -158,6 +199,11 @@ impl RollingWeeklyData {
     pub fn push(&mut self, mut item: TotalData) -> bool {
         if item.price_only {
             return self.push_price_only(item);
+        }
+
+        if let Some(premium) = self.pending_premium.remove(&item.candle_open_time) {
+            item.premium = premium;
+            item.provenance.premium = MetricSource::MarkIndexLive;
         }
 
         let mut recalculated = false;
@@ -181,29 +227,17 @@ impl RollingWeeklyData {
             item.cumulative_spot_volume_delta -= old_item.imbalance.spot_volume_delta;
         }
 
-        let perp_price = item.candle.close;
-        let spot_price = item.candle.spot_close;
-        item.premium.premium = if spot_price != 0.0 {
-            perp_price / spot_price
-        } else {
-            0.0
-        };
-
         let (old_perp_max, old_perp_max_idx) = self.perp_imbalance_tree.query_max();
         let (old_tape_min, old_tape_min_idx) = self.tape_speed_tree.query_min();
         let (old_tape_max, old_tape_max_idx) = self.tape_speed_tree.query_max();
         let (old_oi_min, old_oi_min_idx) = self.open_interest_tree.query_min();
         let (old_oi_max, old_oi_max_idx) = self.open_interest_tree.query_max();
-        let (old_premium_min, old_premium_min_idx) = self.premium_tree.query_min();
-        let (old_premium_max, old_premium_max_idx) = self.premium_tree.query_max();
 
         let overwriting = self.len == capacity;
         let old_perp_extreme = overwriting && index == old_perp_max_idx;
         let old_tape_extreme =
             overwriting && (index == old_tape_min_idx || index == old_tape_max_idx);
         let old_oi_extreme = overwriting && (index == old_oi_min_idx || index == old_oi_max_idx);
-        let old_premium_extreme =
-            overwriting && (index == old_premium_min_idx || index == old_premium_max_idx);
 
         let has_perp = item.provenance.perp_imbalance.is_available();
         let has_tape = item.provenance.tape_speed.is_available();
@@ -212,14 +246,11 @@ impl RollingWeeklyData {
         let new_perp_value = item.imbalance.perp_imbalance.abs();
         let new_tape_value = item.tape.number_of_trades;
         let new_oi_value = item.imbalance.open_interest;
-        let new_premium_value = item.premium.premium;
 
         let new_perp_extreme = has_perp && new_perp_value > old_perp_max;
         let new_tape_extreme =
             has_tape && (new_tape_value < old_tape_min || new_tape_value > old_tape_max);
         let new_oi_extreme = has_oi && (new_oi_value < old_oi_min || new_oi_value > old_oi_max);
-        let new_premium_extreme = has_premium
-            && (new_premium_value < old_premium_min || new_premium_value > old_premium_max);
 
         self.data[index] = Some(item.clone());
 
@@ -238,11 +269,6 @@ impl RollingWeeklyData {
         } else {
             self.open_interest_tree.clear(index);
         }
-        if has_premium {
-            self.premium_tree.update(index, new_premium_value);
-        } else {
-            self.premium_tree.clear(index);
-        }
 
         if old_perp_extreme || new_perp_extreme {
             self.recalc_perp_relative();
@@ -256,10 +282,10 @@ impl RollingWeeklyData {
             self.recalc_open_interest_relative();
             recalculated = true;
         }
-        if old_premium_extreme || new_premium_extreme {
-            self.recalc_premium_relative();
-            recalculated = true;
-        }
+        // Premium uses a robust absolute percentile rather than extrema. Refresh once per
+        // completed minute so a single bad tick cannot flatten the entire oscillator.
+        self.recalc_premium_relative();
+        recalculated |= has_premium || overwriting;
 
         if let Some(stored) = self.data[index].as_mut() {
             if has_perp && !old_perp_extreme && !new_perp_extreme {
@@ -288,15 +314,6 @@ impl RollingWeeklyData {
                         * 100.0
                 } else {
                     50.0
-                };
-            }
-            if has_premium && !old_premium_extreme && !new_premium_extreme {
-                let (pmin, _) = self.premium_tree.query_min();
-                let (pmax, _) = self.premium_tree.query_max();
-                stored.premium.relative_premium = if pmax > pmin {
-                    (stored.premium.premium - pmin) / (pmax - pmin) * 100.0
-                } else {
-                    0.0
                 };
             }
         }
@@ -331,7 +348,6 @@ impl RollingWeeklyData {
         self.perp_imbalance_tree.clear(index);
         self.tape_speed_tree.clear(index);
         self.open_interest_tree.clear(index);
-        self.premium_tree.clear(index);
 
         if self.len < capacity {
             self.len += 1;
@@ -354,28 +370,22 @@ impl RollingWeeklyData {
         }
 
         let idx = (self.start_index + self.len - 1) % self.data.len();
-
-        // Calculate premium
-        let perp_price = item.candle.close;
-        let spot_price = item.candle.spot_close;
-        item.premium.premium = if spot_price != 0.0 {
-            perp_price / spot_price
-        } else {
-            0.0
-        };
+        if !item.provenance.premium.is_available() {
+            if let Some(existing) = self.data[idx].as_ref() {
+                item.premium = existing.premium;
+                item.provenance.premium = existing.provenance.premium;
+            }
+        }
 
         let (old_perp_max, old_perp_max_idx) = self.perp_imbalance_tree.query_max();
         let (old_tape_min, old_tape_min_idx) = self.tape_speed_tree.query_min();
         let (old_tape_max, old_tape_max_idx) = self.tape_speed_tree.query_max();
         let (old_oi_min, old_oi_min_idx) = self.open_interest_tree.query_min();
         let (old_oi_max, old_oi_max_idx) = self.open_interest_tree.query_max();
-        let (old_premium_min, old_premium_min_idx) = self.premium_tree.query_min();
-        let (old_premium_max, old_premium_max_idx) = self.premium_tree.query_max();
 
         let old_perp_extreme = idx == old_perp_max_idx;
         let old_tape_extreme = idx == old_tape_min_idx || idx == old_tape_max_idx;
         let old_oi_extreme = idx == old_oi_min_idx || idx == old_oi_max_idx;
-        let old_premium_extreme = idx == old_premium_min_idx || idx == old_premium_max_idx;
 
         let has_perp = item.provenance.perp_imbalance.is_available();
         let has_tape = item.provenance.tape_speed.is_available();
@@ -384,14 +394,15 @@ impl RollingWeeklyData {
         let new_perp_value = item.imbalance.perp_imbalance.abs();
         let new_tape_value = item.tape.number_of_trades;
         let new_oi_value = item.imbalance.open_interest;
-        let new_premium_value = item.premium.premium;
 
         let new_perp_extreme = has_perp && new_perp_value > old_perp_max;
         let new_tape_extreme =
             has_tape && (new_tape_value < old_tape_min || new_tape_value > old_tape_max);
         let new_oi_extreme = has_oi && (new_oi_value < old_oi_min || new_oi_value > old_oi_max);
-        let new_premium_extreme = has_premium
-            && (new_premium_value < old_premium_min || new_premium_value > old_premium_max);
+        if has_premium {
+            item.premium.normalized_score =
+                normalize_premium(item.premium.basis_bps, self.premium_scale_bps);
+        }
 
         // Update the data
         self.data[idx] = Some(item.clone());
@@ -412,11 +423,6 @@ impl RollingWeeklyData {
         } else {
             self.open_interest_tree.clear(idx);
         }
-        if has_premium {
-            self.premium_tree.update(idx, new_premium_value);
-        } else {
-            self.premium_tree.clear(idx);
-        }
 
         if old_perp_extreme || new_perp_extreme {
             self.recalc_perp_relative();
@@ -426,9 +432,6 @@ impl RollingWeeklyData {
         }
         if old_oi_extreme || new_oi_extreme {
             self.recalc_open_interest_relative();
-        }
-        if old_premium_extreme || new_premium_extreme {
-            self.recalc_premium_relative();
         }
 
         if let Some(stored) = self.data[idx].as_mut() {
@@ -460,15 +463,6 @@ impl RollingWeeklyData {
                     50.0
                 };
             }
-            if has_premium && !old_premium_extreme && !new_premium_extreme {
-                let (pmin, _) = self.premium_tree.query_min();
-                let (pmax, _) = self.premium_tree.query_max();
-                stored.premium.relative_premium = if pmax > pmin {
-                    (stored.premium.premium - pmin) / (pmax - pmin) * 100.0
-                } else {
-                    0.0
-                };
-            }
         }
     }
     /// Get current min/max ranges from segment trees for frontend calculation
@@ -478,8 +472,6 @@ impl RollingWeeklyData {
         let (oi_min, _) = self.open_interest_tree.query_min();
         let (oi_max, _) = self.open_interest_tree.query_max();
         let (perp_max, _) = self.perp_imbalance_tree.query_max();
-        let (premium_min, _) = self.premium_tree.query_min();
-        let (premium_max, _) = self.premium_tree.query_max();
 
         CurrentRanges {
             tape_speed_min: 0, // Always 0 for tape speed
@@ -487,16 +479,7 @@ impl RollingWeeklyData {
             oi_min: if oi_min.is_finite() { oi_min } else { 0.0 },
             oi_max: if oi_max.is_finite() { oi_max } else { 0.0 },
             perp_imbalance_max: if perp_max.is_finite() { perp_max } else { 0.0 },
-            premium_min: if premium_min.is_finite() {
-                premium_min
-            } else {
-                0.0
-            },
-            premium_max: if premium_max.is_finite() {
-                premium_max
-            } else {
-                0.0
-            },
+            premium_scale_bps: self.premium_scale_bps,
         }
     }
 
@@ -543,18 +526,8 @@ impl RollingWeeklyData {
 
         // Calculate relative premium
         if item.provenance.premium.is_available() {
-            let (pmin, _) = self.premium_tree.query_min();
-            let (pmax, _) = self.premium_tree.query_max();
-            let effective_pmin = pmin.min(item.premium.premium);
-            let effective_pmax = pmax.max(item.premium.premium);
-
-            if effective_pmax > effective_pmin {
-                item.premium.relative_premium = (item.premium.premium - effective_pmin)
-                    / (effective_pmax - effective_pmin)
-                    * 100.0;
-            } else {
-                item.premium.relative_premium = 50.0;
-            }
+            item.premium.normalized_score =
+                normalize_premium(item.premium.basis_bps, self.premium_scale_bps);
         }
 
         item
@@ -577,17 +550,20 @@ impl RollingWeeklyData {
     pub fn replace_all(&mut self, mut rows: Vec<TotalData>) {
         rows.sort_unstable_by_key(|row| row.candle_open_time);
         rows.dedup_by_key(|row| row.candle_open_time);
-        *self = Self::new();
+        let percentile = self.premium_scale_percentile;
+        let min_scale_bps = self.premium_min_scale_bps;
+        *self = Self::with_premium_scale(percentile, min_scale_bps);
+        self.defer_premium_recalculation = true;
         for row in rows {
             let _ = self.push(row);
         }
+        self.defer_premium_recalculation = false;
+        self.recalc_premium_relative();
     }
 
     /// Get all unique candles from the buffer, deduplicated by candle_open_time.
     /// Used when sending historical data to newly connected frontend clients.
     pub fn get_deduplicated_candles(&self) -> Vec<TotalData> {
-        use std::collections::BTreeMap;
-
         // Use BTreeMap to maintain order and deduplicate by candle_open_time
         let mut candles: BTreeMap<u64, TotalData> = BTreeMap::new();
 
@@ -663,6 +639,54 @@ impl RollingWeeklyData {
         recalculated
     }
 
+    /// Attach a synchronized live mark/index premium observation to an existing candle, or retain
+    /// it briefly until that candle is finalized by the trade builder.
+    pub fn update_premium_for_candle(
+        &mut self,
+        candle_open_time: u64,
+        basis_bps: f64,
+        mark_price: f64,
+        index_price: f64,
+    ) -> Option<PremiumIndex> {
+        if !basis_bps.is_finite() || mark_price <= 0.0 || index_price <= 0.0 {
+            return None;
+        }
+
+        for offset in 0..self.len {
+            let idx = (self.start_index + self.len - 1 - offset) % self.data.len();
+            let Some(item) = self.data[idx].as_mut() else {
+                continue;
+            };
+            if item.candle_open_time == candle_open_time {
+                item.premium = PremiumIndex {
+                    basis_bps,
+                    normalized_score: normalize_premium(basis_bps, self.premium_scale_bps),
+                    mark_price,
+                    index_price,
+                };
+                item.provenance.premium = MetricSource::MarkIndexLive;
+                return Some(item.premium);
+            }
+            if item.candle_open_time < candle_open_time {
+                break;
+            }
+        }
+        let premium = PremiumIndex {
+            basis_bps,
+            normalized_score: normalize_premium(basis_bps, self.premium_scale_bps),
+            mark_price,
+            index_price,
+        };
+        let _ = self.pending_premium.insert(candle_open_time, premium);
+        while self.pending_premium.len() > 4 {
+            let Some(oldest) = self.pending_premium.keys().next().copied() else {
+                break;
+            };
+            let _ = self.pending_premium.remove(&oldest);
+        }
+        Some(premium)
+    }
+
     /// Get the current number of items in the buffer
     pub fn len(&self) -> usize {
         self.len
@@ -676,45 +700,6 @@ impl RollingWeeklyData {
     /// Check if the buffer is empty
     pub fn is_empty(&self) -> bool {
         self.len == 0
-    }
-
-    /// Clean up old data to free memory
-    /// Removes the oldest 10% of data when called
-    pub fn cleanup_old_data(&mut self) {
-        if self.len == 0 {
-            return;
-        }
-
-        // Remove oldest 10% of data
-        let to_remove = std::cmp::max(1, self.len / 10);
-
-        for _ in 0..to_remove {
-            if self.len == 0 {
-                break;
-            }
-
-            // Clear the oldest entry
-            let idx = self.start_index;
-            if self.data[idx].is_some() {
-                // Update segment trees to remove this value
-                self.perp_imbalance_tree.clear(idx);
-                self.tape_speed_tree.clear(idx);
-                self.open_interest_tree.clear(idx);
-                self.premium_tree.clear(idx);
-            }
-
-            self.data[idx] = None;
-            self.start_index = (self.start_index + 1) % self.data.len();
-            self.len -= 1;
-        }
-
-        // Recalculate all relative values after cleanup
-        self.recalc_perp_relative();
-        self.recalc_tape_relative();
-        self.recalc_open_interest_relative();
-        self.recalc_premium_relative();
-
-        tracing::info!("Cleaned up {} old entries from buffer", to_remove);
     }
 }
 
@@ -734,10 +719,12 @@ mod tests {
         tape_trades: u64,
         perp_imbalance: f64,
         open_interest: f64,
-        premium_ratio: f64,
+        premium_basis_bps: f64,
     ) -> TotalData {
         let spot_close = 100.0;
-        let close = premium_ratio * spot_close;
+        let close = spot_close;
+        let mut provenance = DataProvenance::live();
+        provenance.premium = MetricSource::PremiumIndexHistory;
         TotalData {
             candle_open_time,
             current_time: candle_open_time,
@@ -770,15 +757,15 @@ mod tests {
                 spot_volume_delta: 0.0,
             },
             premium: PremiumIndex {
-                premium: 0.0,
-                relative_premium: 0.0,
+                basis_bps: premium_basis_bps,
+                ..PremiumIndex::default()
             },
             spot_pressure: SpotPressure::default(),
             book_balance: BookBalance::default(),
             liquidations: LiquidationDelta::default(),
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
-            provenance: DataProvenance::live(),
+            provenance,
             price_only: false,
         }
     }
@@ -794,8 +781,7 @@ mod tests {
         let mut ts_max = 0u64;
         let mut oi_min = f64::INFINITY;
         let mut oi_max = -f64::INFINITY;
-        let mut premium_min = f64::INFINITY;
-        let mut premium_max = -f64::INFINITY;
+        let mut premium_abs = Vec::new();
 
         for item in &data {
             perp_max = perp_max.max(item.imbalance.perp_imbalance.abs());
@@ -803,9 +789,13 @@ mod tests {
             ts_max = ts_max.max(item.tape.number_of_trades);
             oi_min = oi_min.min(item.imbalance.open_interest);
             oi_max = oi_max.max(item.imbalance.open_interest);
-            premium_min = premium_min.min(item.premium.premium);
-            premium_max = premium_max.max(item.premium.premium);
+            premium_abs.push(item.premium.basis_bps.abs());
         }
+        premium_abs.sort_unstable_by(f64::total_cmp);
+        let rank = ((0.95 * premium_abs.len() as f64).ceil() as usize)
+            .saturating_sub(1)
+            .min(premium_abs.len() - 1);
+        let premium_scale = premium_abs[rank].max(1.0);
 
         for item in &data {
             let expected_perp = if perp_max != 0.0 {
@@ -825,11 +815,7 @@ mod tests {
             } else {
                 50.0
             };
-            let expected_premium = if premium_max > premium_min {
-                (item.premium.premium - premium_min) / (premium_max - premium_min) * 100.0
-            } else {
-                0.0
-            };
+            let expected_premium = normalize_premium(item.premium.basis_bps, premium_scale);
 
             assert!(
                 (item.imbalance.relative_perp_imbalance - expected_perp).abs() <= EPSILON,
@@ -844,7 +830,7 @@ mod tests {
                 "tape speed out of range"
             );
             assert!(
-                (item.premium.relative_premium - expected_premium).abs() <= EPSILON,
+                (item.premium.normalized_score - expected_premium).abs() <= EPSILON,
                 "premium out of range"
             );
         }
@@ -861,14 +847,14 @@ mod tests {
         assert_eq!(empty_ranges.tape_speed_max, 0);
         assert_eq!(empty_ranges.oi_min, 0.0);
         assert_eq!(empty_ranges.perp_imbalance_max, 0.0);
-        assert_eq!(empty_ranges.premium_max, 0.0);
+        assert_eq!(empty_ranges.premium_scale_bps, 1.0);
 
         buffer.push(make_total_data(2, 42, -250.0, 109_000.0, 1.001));
         let live_ranges = buffer.get_current_ranges();
         assert_eq!(live_ranges.tape_speed_max, 42);
         assert_eq!(live_ranges.oi_min, 109_000.0);
         assert_eq!(live_ranges.perp_imbalance_max, 250.0);
-        assert_eq!(live_ranges.premium_max, 1.001);
+        assert_eq!(live_ranges.premium_scale_bps, 1.001);
     }
 
     #[test]
@@ -888,23 +874,44 @@ mod tests {
         assert_eq!(ranges.oi_max, 12_500.0);
     }
 
+    #[test]
+    fn live_premium_is_retained_until_its_candle_is_finalized() {
+        let mut buffer = RollingWeeklyData::new();
+        let time = 1_700_000_000;
+        let observed = buffer
+            .update_premium_for_candle(time, -4.25, 99_957.5, 100_000.0)
+            .expect("valid live observation");
+        assert_eq!(observed.basis_bps, -4.25);
+
+        let mut finalized = make_total_data(time, 100, 50.0, 109_000.0, 0.0);
+        finalized.premium = PremiumIndex::default();
+        finalized.provenance.premium = MetricSource::Unavailable;
+        let _ = buffer.push(finalized);
+
+        let rows = buffer.get_all_data();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].premium.basis_bps, -4.25);
+        assert_eq!(rows[0].premium.mark_price, 99_957.5);
+        assert_eq!(rows[0].provenance.premium, MetricSource::MarkIndexLive);
+    }
+
     proptest! {
         #[test]
         fn prop_relative_values_match_extremes(
             series in prop::collection::vec(
-                (0u64..5000, -10000.0f64..10000.0, 0.0f64..50000.0, 0.5f64..1.5f64),
+                (0u64..5000, -10000.0f64..10000.0, 0.0f64..50000.0, -100.0f64..100.0f64),
                 1..64
             )
         ) {
             let mut buffer = RollingWeeklyData::with_capacity_for_test(8);
             let base_time = 1_700_000_000_000u64;
-            for (idx, (tape, perp, oi, premium_ratio)) in series.iter().enumerate() {
+            for (idx, (tape, perp, oi, premium_basis_bps)) in series.iter().enumerate() {
                 let item = make_total_data(
                     base_time + (idx as u64) * 60_000,
                     *tape,
                     *perp,
                     *oi,
-                    *premium_ratio,
+                    *premium_basis_bps,
                 );
                 let _ = buffer.push(item);
             }
@@ -915,20 +922,20 @@ mod tests {
         #[test]
         fn prop_open_interest_update_recalculates(
             series in prop::collection::vec(
-                (0u64..5000, -10000.0f64..10000.0, 0.0f64..50000.0, 0.5f64..1.5f64),
+                (0u64..5000, -10000.0f64..10000.0, 0.0f64..50000.0, -100.0f64..100.0f64),
                 1..64
             ),
             updated_oi in 0.0f64..50000.0,
         ) {
             let mut buffer = RollingWeeklyData::with_capacity_for_test(8);
             let base_time = 1_700_000_000_000u64;
-            for (idx, (tape, perp, oi, premium_ratio)) in series.iter().enumerate() {
+            for (idx, (tape, perp, oi, premium_basis_bps)) in series.iter().enumerate() {
                 let item = make_total_data(
                     base_time + (idx as u64) * 60_000,
                     *tape,
                     *perp,
                     *oi,
-                    *premium_ratio,
+                    *premium_basis_bps,
                 );
                 let _ = buffer.push(item);
             }

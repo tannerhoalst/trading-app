@@ -13,9 +13,11 @@ import { TimeScaleV2 } from './TimeScaleV2.js';
 import { YAxis } from './YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from './DeviationBands.js';
+import { IndependentAnchoredVwapRenderer } from './IndependentAnchoredVwap.js';
 import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
 import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
+import { VolumeProfileRenderer } from './VolumeProfileRenderer.js';
 
 const isDev = import.meta.env?.DEV && import.meta.env?.VITE_CHART_DEBUG === 'true';
 const debug = (...args) => {
@@ -26,16 +28,16 @@ const debug = (...args) => {
 
 // Panel height configuration
 const PANEL_CONFIG = {
-	price: { ratio: 0.7 },
-	tapeSpeed: { ratio: 0.1 },
-	perpImbalance: { ratio: 0.1 },
-	premium: { ratio: 0.1 }
+	price: { ratio: 0.73 },
+	tapeSpeed: { ratio: 0.09 },
+	perpImbalance: { ratio: 0.09 },
+	premium: { ratio: 0.09 }
 };
 
 const INDICATOR_LABELS = {
 	tapeSpeed: 'Tape Speed',
-	perpImbalance: 'Perpetual–Spot Flow Imbalance  ·  Open Interest',
-	premium: 'Perpetual–Spot Premium'
+	perpImbalance: 'Perp–Spot Flow Imbalance  ·  Open Interest',
+	premium: 'Perp Premium'
 };
 
 export class ChartRendererV2 {
@@ -61,13 +63,6 @@ export class ChartRendererV2 {
 		this.width = config.width || canvas.width / this.dpr;
 		this.height = config.height || canvas.height / this.dpr;
 		this.rightMargin = config.rightMargin || 80;
-		this.candleColors = {
-			up: config.candleUpColor || '#f4f4f5',
-			down: config.candleDownColor || '#737373',
-			wickUp: config.wickUpColor || '#d4d4d8',
-			wickDown: config.wickDownColor || '#737373'
-		};
-
 		// Data management
 		this.dataSeries = new DataSeries();
 
@@ -102,12 +97,21 @@ export class ChartRendererV2 {
 			lineColor: config.bandsLineColor || '#333',
 			lineWidth: config.bandsLineWidth || 1
 		});
+		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer({
+			positiveDistancePct: config.anchoredVwapPositiveDistancePct,
+			negativeDistancePct: config.anchoredVwapNegativeDistancePct,
+			centerVwapEpsilon: config.anchoredVwapCenterEpsilon
+		});
 		this.bandsEnabled = config.bandsEnabled || false;
+		this.volumeProfileRenderer = new VolumeProfileRenderer();
+		this.volumeProfileEnabled = config.volumeProfileEnabled ?? true;
 
 		// Indicators
 		this.indicators = {
 			tapeSpeed: new TapeSpeedIndicator({
 				rightMargin: this.rightMargin,
+				color: config.tapeSpeedColor || '#b59a68',
+				lineWidth: config.tapeSpeedWidth || 1.25,
 				valueBoxColor: config.tapeSpeedValueColor || '#334155'
 			}),
 			perpImbalance: new PerpImbalanceIndicator({
@@ -116,6 +120,7 @@ export class ChartRendererV2 {
 			}),
 			premium: new PremiumIndicator({
 				rightMargin: this.rightMargin,
+				lineColor: config.premiumLineColor || '#5fa36d',
 				valueBoxColor: config.premiumValueColor || '#115e59'
 			})
 		};
@@ -240,6 +245,51 @@ export class ChartRendererV2 {
 		}
 	}
 
+	setRelativeRanges(ranges) {
+		this.indicators.premium.setRange(ranges?.premium);
+		this.render();
+	}
+
+	/** Resolve the numerical Y-axis value under a canvas cursor. */
+	getCursorReadout(x, y) {
+		if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > this.width) return null;
+
+		const entry = Object.entries(this.panels).find(([, panel], index, panels) => {
+			const isLast = index === panels.length - 1;
+			return y >= panel.y && (y < panel.y + panel.height || (isLast && y <= this.height));
+		});
+		if (!entry) return null;
+
+		const [panelName, panel] = entry;
+		const localY = Math.max(0, Math.min(panel.height, y - panel.y));
+		let readout = null;
+		let backgroundColor = '#334155';
+
+		if (panelName === 'price') {
+			if (!this.dataSeries?.bars?.length) return null;
+			const value = this.priceScale.yToPrice(localY);
+			readout = {
+				value,
+				text: this.yAxis.formatValue(value, { isPrice: true })
+			};
+			backgroundColor = this.yAxis.currentPriceBoxColor;
+		} else {
+			readout = this.indicators[panelName]?.getCursorReadout?.(localY, panel.height) ?? null;
+			backgroundColor = this.indicators[panelName]?.valueBoxColor || backgroundColor;
+		}
+
+		if (!readout || !Number.isFinite(readout.value) || !readout.text) return null;
+		return {
+			...readout,
+			panelName,
+			panelTop: panel.y,
+			panelBottom: panel.y + panel.height,
+			axisX: this.width - this.rightMargin,
+			axisWidth: this.rightMargin,
+			backgroundColor
+		};
+	}
+
 	/**
 	 * Force immediate render
 	 */
@@ -252,6 +302,16 @@ export class ChartRendererV2 {
 	 */
 	setBandsEnabled(enabled) {
 		this.bandsEnabled = enabled;
+		this.render();
+	}
+
+	setVolumeProfile(profile) {
+		this.volumeProfileRenderer.setProfile(profile);
+		this.render();
+	}
+
+	setVolumeProfileEnabled(enabled) {
+		this.volumeProfileEnabled = enabled;
 		this.render();
 	}
 
@@ -366,12 +426,30 @@ export class ChartRendererV2 {
 		ctx.clip();
 
 		if (visible.data.length > 0) {
+			// Draw volume at price behind candles so market structure remains legible.
+			if (this.volumeProfileEnabled) {
+				this.volumeProfileRenderer.render(
+					ctx,
+					panel,
+					this.width - this.rightMargin,
+					this.priceScale
+				);
+			}
+
 			// Render candles
 			this.renderCandles(ctx, visible, panel);
 
 			// Render deviation bands if enabled
 			if (this.bandsEnabled) {
 				this.renderDeviationBands(ctx, visible, panel);
+				this.independentVwapRenderer.render(
+					ctx,
+					this.dataSeries.bars,
+					this.timeScale,
+					this.priceScale,
+					panel,
+					this.width - this.rightMargin
+				);
 			}
 
 			// Render volume bars (if needed)
@@ -464,20 +542,11 @@ export class ChartRendererV2 {
 			const yLow = panel.y + this.priceScale.priceToY(bar.low);
 			const yClose = panel.y + this.priceScale.priceToY(bar.close);
 
-			// Determine color and style based on whether it's a placeholder
+			// Neutral candle colors preserve direction without introducing red/green emotional bias.
 			const isPlaceholder =
 				bar.isPlaceholder || (bar.volume === 0 && bar.open === bar.close && bar.high === bar.low);
-			const isBullish = bar.close >= bar.open;
-			const bodyColor = isPlaceholder
-				? '#1a1a1a'
-				: isBullish
-					? this.candleColors.up
-					: this.candleColors.down;
-			const wickColor = isPlaceholder
-				? '#1a1a1a'
-				: isBullish
-					? this.candleColors.wickUp
-					: this.candleColors.wickDown;
+			const candleColor = bar.close >= bar.open ? '#d1d5db' : '#6b7280';
+			const wickColor = bar.close >= bar.open ? '#aeb4bc' : '#59616c';
 
 			// For placeholder candles, just draw a thin line at the close price
 			if (isPlaceholder) {
@@ -501,12 +570,12 @@ export class ChartRendererV2 {
 				const bodyTop = Math.min(yOpen, yClose);
 				const bodyHeight = Math.max(1, Math.abs(yClose - yOpen));
 
-				ctx.fillStyle = bodyColor;
+				ctx.fillStyle = candleColor;
 				ctx.fillRect(x - effectiveBarWidth / 2, bodyTop, effectiveBarWidth, bodyHeight);
 
 				// Draw body border for better visibility
 				if (effectiveBarWidth > 2) {
-					ctx.strokeStyle = bodyColor;
+					ctx.strokeStyle = candleColor;
 					ctx.lineWidth = 1;
 					ctx.strokeRect(x - effectiveBarWidth / 2, bodyTop, effectiveBarWidth, bodyHeight);
 				}
@@ -569,11 +638,12 @@ export class ChartRendererV2 {
 
 		ctx.save();
 		ctx.font = '500 11px Inter, ui-sans-serif, system-ui, sans-serif';
-		const x = 8;
 		const y = panel.y + 5;
 		const horizontalPadding = 5;
 		const labelHeight = 19;
 		const labelWidth = Math.ceil(ctx.measureText(label).width) + horizontalPadding * 2;
+		const plotRight = this.width - this.rightMargin;
+		const x = Math.max(8, plotRight - labelWidth - 8);
 
 		ctx.fillStyle = 'rgba(8, 10, 13, 0.82)';
 		ctx.beginPath();
@@ -591,7 +661,7 @@ export class ChartRendererV2 {
 	 * Render panel separator line
 	 */
 	renderPanelSeparator(ctx, y) {
-		ctx.strokeStyle = '#1a1a1a';
+		ctx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
 		ctx.lineWidth = 1;
 		ctx.beginPath();
 		ctx.moveTo(0, y);
@@ -616,6 +686,7 @@ export class ChartRendererV2 {
 		this.timeScale.resize(width, this.rightMargin);
 
 		// Update price scale
+		this.priceScale.updateDimensions(width, this.panels.price.height);
 		this.updatePriceScale();
 
 		// Force render
@@ -643,6 +714,8 @@ export class ChartRendererV2 {
 		this.timeScale = null;
 		this.priceScale = null;
 		this.yAxis = null;
+		this.independentVwapRenderer = null;
+		this.volumeProfileRenderer = null;
 
 		// Destroy indicators
 		for (const indicator of Object.values(this.indicators)) {

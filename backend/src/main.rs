@@ -34,6 +34,8 @@ use axum::Router;
 use axum_server::tls_rustls::RustlsConfig;
 use axum_server::Handle;
 use chrono::NaiveTime;
+use futures_util::future::join_all;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, watch, Mutex};
@@ -50,17 +52,19 @@ use backend::{
     math::{
         rolling_week::RollingWeeklyData,
         trades::{EnhancedCandlestickBuilder, IndicatorConfig},
+        volume_profile::{VolumeProfile, VolumeProfileSnapshot},
     },
     metric_state,
     metrics::{process_memory_bytes, MetricsCollector},
     rate_limiter::RateLimiterManager,
     router,
     storage::{BookTickerStorage, DataStorage, StorageSettings},
+    volume_profile_state,
     websocket::{
         binance::{
             start_binance_stream, BinanceContext, BinanceContextArgs, DailyReconciliationSettings,
         },
-        outbound::{run_ws_server, AppState},
+        outbound::{run_ws_server, AppState, WebSocketMessage},
     },
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
@@ -115,6 +119,22 @@ fn current_unix_time_ms() -> u64 {
             .as_millis(),
     )
     .unwrap_or(u64::MAX)
+}
+
+#[cfg(unix)]
+async fn wait_for_shutdown_signal() -> Result<()> {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result?,
+        _ = terminate.recv() => {}
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn wait_for_shutdown_signal() -> Result<()> {
+    tokio::signal::ctrl_c().await?;
+    Ok(())
 }
 
 fn create_indicator_builder(config: &Config) -> Result<EnhancedCandlestickBuilder> {
@@ -238,6 +258,7 @@ struct AppContext {
     config: Config,
     metrics: Arc<MetricsCollector>,
     storage: Arc<Mutex<DataStorage>>,
+    futures_storage: Arc<Mutex<DataStorage>>,
     book_ticker_storage: Arc<BookTickerStorage>,
     health_manager: Arc<HealthManager>,
     rate_limiter: Arc<RateLimiterManager>,
@@ -250,6 +271,67 @@ struct AppContext {
     latest_mark_price: Arc<Mutex<f64>>,
     live_tx: broadcast::Sender<String>,
     relative_tx: broadcast::Sender<String>,
+    volume_profile: Arc<Mutex<VolumeProfile>>,
+    volume_profile_checkpoint_path: PathBuf,
+}
+
+struct RestoredProfileState {
+    storage: Arc<Mutex<DataStorage>>,
+    profile: Arc<Mutex<VolumeProfile>>,
+    checkpoint_path: PathBuf,
+}
+
+fn restore_futures_volume_profile(
+    config: &Config,
+    storage_settings: &StorageSettings,
+) -> Result<RestoredProfileState> {
+    let storage_path = config.storage.data_dir.join("futures_trades");
+    let storage = DataStorage::new(&storage_path, storage_settings.clone())?;
+    let session_time = NaiveTime::parse_from_str(&config.trading.vwap_session_start_utc, "%H:%M")
+        .map_err(|_| {
+        error::TradingError::ConfigError(
+            "trading.vwap_session_start_utc must be HH:MM (24h)".to_string(),
+        )
+    })?;
+    let mut profile = VolumeProfile::new(
+        config.trading.volume_profile_bin_size,
+        config.trading.volume_profile_value_area_pct,
+        session_time,
+    );
+    let now_ms = current_unix_time_ms();
+    let session_start_ms = profile.session_start_for(now_ms);
+    let checkpoint_path = volume_profile_state::checkpoint_path(&config.storage.data_dir);
+    let mut replay_start_ms = session_start_ms;
+    if let Some(snapshot) = volume_profile_state::load(&checkpoint_path)? {
+        if snapshot.session_start == session_start_ms {
+            replay_start_ms = snapshot
+                .observed_to
+                .unwrap_or(session_start_ms)
+                .saturating_add(1);
+            if !profile.restore_snapshot(snapshot) {
+                replay_start_ms = session_start_ms;
+            }
+        }
+    }
+    let restored_trades = if replay_start_ms <= now_ms {
+        storage.visit_time_range(replay_start_ms, now_ms, |trade| {
+            let _ = profile.observe_scaled(trade.price, trade.quantity, trade.timestamp);
+        })?
+    } else {
+        0
+    };
+    volume_profile_state::save(&checkpoint_path, &profile.snapshot())?;
+    tracing::info!(
+        restored_trades,
+        session_start_ms,
+        path = %storage_path.display(),
+        "restored BTCUSDT futures volume profile"
+    );
+    Ok(RestoredProfileState {
+        storage: Arc::new(Mutex::new(storage)),
+        profile: Arc::new(Mutex::new(profile)),
+        checkpoint_path,
+    })
 }
 
 impl AppContext {
@@ -264,6 +346,11 @@ impl AppContext {
             DataStorage::new(&config.storage.data_dir, storage_settings.clone())?;
         data_storage.set_metrics(metrics.clone());
         let storage = Arc::new(Mutex::new(data_storage));
+
+        let restored_profile = restore_futures_volume_profile(&config, &storage_settings)?;
+        let futures_storage = restored_profile.storage;
+        let volume_profile = restored_profile.profile;
+        let volume_profile_checkpoint_path = restored_profile.checkpoint_path;
 
         let book_ticker_storage = Arc::new(BookTickerStorage::new(
             &config.storage.data_dir,
@@ -299,7 +386,10 @@ impl AppContext {
         ));
 
         let builder = Arc::new(Mutex::new(create_indicator_builder(&config)?));
-        let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
+        let buffer = Arc::new(Mutex::new(RollingWeeklyData::with_premium_scale(
+            config.trading.premium_scale_percentile,
+            config.trading.premium_min_scale_bps,
+        )));
         let latest_spot_price = Arc::new(Mutex::new(0.0));
         let latest_mark_price = Arc::new(Mutex::new(0.0));
 
@@ -310,6 +400,7 @@ impl AppContext {
             config,
             metrics,
             storage,
+            futures_storage,
             book_ticker_storage,
             health_manager,
             rate_limiter,
@@ -322,8 +413,208 @@ impl AppContext {
             latest_mark_price,
             live_tx,
             relative_tx,
+            volume_profile,
+            volume_profile_checkpoint_path,
         })
     }
+}
+
+async fn wait_for_profile_backfill(mut shutdown_rx: watch::Receiver<bool>) -> bool {
+    let delay = tokio::time::sleep(Duration::from_secs(8));
+    tokio::pin!(delay);
+    tokio::select! {
+        () = &mut delay => true,
+        result = shutdown_rx.changed() => result.is_ok() && !shutdown_triggered(&shutdown_rx),
+    }
+}
+
+async fn profile_backfill_bounds(app: &AppContext) -> Option<(u64, u64)> {
+    let now_ms = current_unix_time_ms();
+    let chart_start = {
+        let buffer = app.buffer.lock().await;
+        let earliest = buffer
+            .get_deduplicated_candles()
+            .first()
+            .map(|row| row.candle_open_time);
+        drop(buffer);
+        earliest.map(|time| {
+            if time < 1_000_000_000_000 {
+                time.saturating_mul(1000)
+            } else {
+                time
+            }
+        })
+    };
+    let (target_start, observed_from) = {
+        let mut profile = app.volume_profile.lock().await;
+        let session_start = profile.session_start_for(now_ms);
+        let target_start = chart_start.unwrap_or(session_start).max(session_start);
+        let observed_from = profile.snapshot().observed_from;
+        if observed_from.is_some_and(|time| time <= target_start.saturating_add(60_000)) {
+            profile.mark_session_backfill_complete();
+            return None;
+        }
+        profile.mark_backfill_in_progress();
+        drop(profile);
+        (target_start, observed_from)
+    };
+
+    let window_end = observed_from
+        .unwrap_or_else(|| now_ms.saturating_sub(2_000))
+        .saturating_sub(1);
+    if window_end < target_start {
+        app.volume_profile
+            .lock()
+            .await
+            .mark_session_backfill_complete();
+        return None;
+    }
+    Some((target_start, window_end))
+}
+
+fn publish_volume_profile(app: &AppContext, profile: VolumeProfileSnapshot) {
+    if let Ok(message) = (WebSocketMessage::VolumeProfileUpdate { profile }).to_json() {
+        let _ = app.live_tx.send(message);
+    }
+}
+
+async fn apply_profile_backfill_window(
+    app: &AppContext,
+    trades: Vec<backend::storage::StoredTrade>,
+) -> usize {
+    let trade_count = trades.len();
+    let snapshot = {
+        let mut profile = app.volume_profile.lock().await;
+        for trade in trades {
+            let _ = profile.observe_scaled(trade.price, trade.quantity, trade.timestamp);
+        }
+        let snapshot = profile.snapshot();
+        drop(profile);
+        snapshot
+    };
+    if let Err(error) = volume_profile_state::save(&app.volume_profile_checkpoint_path, &snapshot) {
+        tracing::warn!(%error, "failed to checkpoint futures volume profile");
+    }
+    publish_volume_profile(app, snapshot);
+    trade_count
+}
+
+async fn finish_profile_backfill(app: &AppContext, total_backfilled: usize) {
+    let snapshot = {
+        let mut profile = app.volume_profile.lock().await;
+        profile.mark_session_backfill_complete();
+        let snapshot = profile.snapshot();
+        drop(profile);
+        snapshot
+    };
+    if let Err(error) = volume_profile_state::save(&app.volume_profile_checkpoint_path, &snapshot) {
+        tracing::warn!(%error, "failed to checkpoint completed futures volume profile");
+    }
+    publish_volume_profile(app, snapshot);
+    tracing::info!(
+        total_backfilled,
+        "BTCUSDT perpetual session-profile backfill complete"
+    );
+}
+
+async fn fetch_profile_backfill_window(
+    app: &AppContext,
+    window_start: u64,
+    window_end: u64,
+) -> Option<Vec<backend::storage::StoredTrade>> {
+    match app
+        .futures_fetcher
+        .fetch_historical_trades(&app.config.binance.symbol, window_start, window_end)
+        .await
+    {
+        Ok(trades) => Some(trades),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                window_start,
+                window_end,
+                "futures session-profile backfill paused"
+            );
+            None
+        }
+    }
+}
+
+async fn fetch_profile_backfill_group(
+    app: &AppContext,
+    target_start: u64,
+    window_end: u64,
+) -> Option<(u64, Vec<backend::storage::StoredTrade>)> {
+    const CONCURRENT_HOURS: usize = 1;
+    let mut windows = Vec::with_capacity(CONCURRENT_HOURS);
+    let mut cursor_end = window_end;
+    for _ in 0..CONCURRENT_HOURS {
+        let start = cursor_end.saturating_sub(3_600_000 - 1).max(target_start);
+        windows.push((start, cursor_end));
+        if start == target_start {
+            break;
+        }
+        cursor_end = start.saturating_sub(1);
+    }
+
+    loop {
+        let results = join_all(
+            windows
+                .iter()
+                .map(|(start, end)| fetch_profile_backfill_window(app, *start, *end)),
+        )
+        .await;
+        if results.iter().all(Option::is_some) {
+            let mut trades = Vec::new();
+            for batch in results.into_iter().flatten() {
+                trades.extend(batch);
+            }
+            let oldest_start = windows.last().map_or(target_start, |(start, _)| *start);
+            return Some((oldest_start, trades));
+        }
+        tracing::warn!("retrying futures profile backfill after rate-limit cooldown");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+async fn backfill_futures_volume_profile(app: AppContext, shutdown_rx: watch::Receiver<bool>) {
+    if !wait_for_profile_backfill(shutdown_rx.clone()).await {
+        return;
+    }
+    let Some((session_start, mut window_end)) = profile_backfill_bounds(&app).await else {
+        return;
+    };
+
+    tracing::info!(
+        session_start,
+        window_end,
+        "starting BTCUSDT perpetual session-profile backfill"
+    );
+    let mut total_backfilled = 0usize;
+
+    loop {
+        if shutdown_triggered(&shutdown_rx) {
+            return;
+        }
+        let Some((window_start, trades)) =
+            fetch_profile_backfill_group(&app, session_start, window_end).await
+        else {
+            return;
+        };
+        total_backfilled += apply_profile_backfill_window(&app, trades).await;
+        tracing::info!(
+            window_start,
+            window_end,
+            total_backfilled,
+            "extended BTCUSDT perpetual session profile"
+        );
+
+        if window_start == session_start {
+            break;
+        }
+        window_end = window_start.saturating_sub(1);
+    }
+    finish_profile_backfill(&app, total_backfilled).await;
 }
 
 async fn metrics_handler(State(state): State<MetricsState>) -> String {
@@ -652,7 +943,7 @@ async fn main() -> Result<()> {
     // Show startup diagnostics
     tracing::info!("System Diagnostics:");
     tracing::info!(
-        "  - Memory limit: {} MB",
+        "  - Memory alert threshold: {} MB",
         config.performance.memory_limit_mb
     );
     tracing::info!(
@@ -691,9 +982,11 @@ async fn main() -> Result<()> {
         latest_spot_price: app.latest_spot_price.clone(),
         latest_mark_price: app.latest_mark_price.clone(),
         storage: app.storage.clone(),
+        futures_storage: app.futures_storage.clone(),
         book_ticker_storage: app.book_ticker_storage.clone(),
         live_tx: app.live_tx.clone(),
         relative_tx: app.relative_tx.clone(),
+        volume_profile: app.volume_profile.clone(),
         metrics: app.metrics.clone(),
         api_breaker: app.binance_api_breaker.clone(),
         rate_limiter: app.rate_limiter.clone(),
@@ -713,6 +1006,7 @@ async fn main() -> Result<()> {
         buffer: app.buffer.clone(),
         tx: app.live_tx.clone(),
         relative_tx: app.relative_tx.clone(),
+        volume_profile: app.volume_profile.clone(),
         shutdown_rx: lifecycle.subscribe(),
         max_lag_events: app.config.server.ws_lag_disconnect_threshold,
     };
@@ -1058,13 +1352,13 @@ async fn main() -> Result<()> {
     let handle = tokio::spawn(run_ws_server(app_state.clone(), ws_host, ws_port, ws_tls));
     lifecycle.spawn(handle);
 
-    // Monitor memory usage and trigger cleanup if needed
+    // Monitor process memory without discarding authoritative market history.
     {
         let memory_limit_mb = app.config.performance.memory_limit_mb;
-        let buffer = app.buffer.clone();
         let mut shutdown_rx = lifecycle.subscribe();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
+            let mut limit_warning_active = false;
             loop {
                 tokio::select! {
                     result = shutdown_rx.changed() => {
@@ -1084,18 +1378,17 @@ async fn main() -> Result<()> {
                         .unwrap_or(u64::MAX)
                         .saturating_mul(1_048_576);
                     if used_bytes > memory_limit_bytes {
-                        let used_mib = used_bytes / 1_048_576;
-                        tracing::warn!(
-                            "Process RSS ({used_mib} MiB) exceeds limit ({memory_limit_mb} MiB)"
-                        );
-                        let mut buffer = buffer.lock().await;
-                        let before = buffer.len();
-                        buffer.cleanup_old_data();
-                        tracing::info!(
-                            before,
-                            after = buffer.len(),
-                            "trimmed rolling buffer after memory limit breach"
-                        );
+                        if !limit_warning_active {
+                            let used_mib = used_bytes / 1_048_576;
+                            tracing::warn!(
+                                "Process RSS ({used_mib} MiB) exceeds configured alert threshold \
+                                 ({memory_limit_mb} MiB); retaining authoritative chart history"
+                            );
+                            limit_warning_active = true;
+                        }
+                    } else if used_bytes < memory_limit_bytes.saturating_mul(9) / 10 {
+                        // Hysteresis allows one new warning after memory has genuinely recovered.
+                        limit_warning_active = false;
                     }
                 }
             }
@@ -1104,6 +1397,14 @@ async fn main() -> Result<()> {
     }
 
     // Start Binance data streams
+    let profile_backfill_app = app.clone();
+    let profile_backfill_shutdown = lifecycle.subscribe();
+    let handle = tokio::spawn(backfill_futures_volume_profile(
+        profile_backfill_app,
+        profile_backfill_shutdown,
+    ));
+    lifecycle.spawn(handle);
+
     let binance_config = app.config.binance.clone();
     let binance_ctx = binance_ctx.clone();
     let mut shutdown_rx = lifecycle.subscribe();
@@ -1153,8 +1454,8 @@ async fn main() -> Result<()> {
     });
     lifecycle.spawn(handle);
 
-    // Keep the main task running
-    tokio::signal::ctrl_c().await?;
+    // Keep the main task running until an interactive or service-manager shutdown request.
+    wait_for_shutdown_signal().await?;
     tracing::info!("Shutting down gracefully...");
     lifecycle.trigger();
     let metric_checkpoint_path = metric_state::checkpoint_path(&app.config.storage.data_dir);
@@ -1191,6 +1492,12 @@ async fn main() -> Result<()> {
         let storage = app.storage.lock().await;
         if let Err(err) = storage.flush() {
             tracing::warn!("Failed to flush trade storage: {}", err);
+        }
+    }
+    {
+        let futures_storage = app.futures_storage.lock().await;
+        if let Err(err) = futures_storage.flush() {
+            tracing::warn!("Failed to flush futures-trade storage: {}", err);
         }
     }
     if let Err(err) = app.book_ticker_storage.flush() {

@@ -648,6 +648,62 @@ impl DataStorage {
         Ok(all_trades)
     }
 
+    /// Stream stored trades in an inclusive timestamp range without retaining the full range.
+    pub fn visit_time_range<F>(&self, start_ms: u64, end_ms: u64, mut visitor: F) -> Result<usize>
+    where
+        F: FnMut(&StoredTrade),
+    {
+        if start_ms > end_ms {
+            return Err(TradingError::InvalidTradeData(
+                "trade time range start must not exceed end".to_string(),
+            ));
+        }
+        let start_date = DateTime::<Utc>::from_timestamp_millis(start_ms as i64)
+            .ok_or_else(|| TradingError::InvalidTradeData("invalid range start".to_string()))?
+            .date_naive();
+        let end_date = DateTime::<Utc>::from_timestamp_millis(end_ms as i64)
+            .ok_or_else(|| TradingError::InvalidTradeData("invalid range end".to_string()))?
+            .date_naive();
+
+        let mut current = start_date;
+        let mut visited = 0usize;
+        while current <= end_date {
+            let dir = self.data_dir.join(current.format("%Y-%m-%d").to_string());
+            if dir.exists() {
+                let mut files = Vec::new();
+                for entry in fs::read_dir(&dir).map_err(TradingError::StorageError)? {
+                    let path = entry.map_err(TradingError::StorageError)?.path();
+                    if path.extension().and_then(|value| value.to_str()) == Some("jsonl") {
+                        files.push(path);
+                    }
+                }
+                files.sort();
+
+                for path in files {
+                    let reader =
+                        BufReader::new(File::open(path).map_err(TradingError::StorageError)?);
+                    for line in reader.lines() {
+                        let line = line.map_err(TradingError::StorageError)?;
+                        let Ok(trade) = serde_json::from_str::<StoredTrade>(&line) else {
+                            continue;
+                        };
+                        if (start_ms..=end_ms).contains(&trade.timestamp) {
+                            visitor(&trade);
+                            visited += 1;
+                        }
+                    }
+                }
+            }
+
+            let Some(next) = current.succ_opt() else {
+                break;
+            };
+            current = next;
+        }
+
+        Ok(visited)
+    }
+
     /// Get storage statistics
     #[inline]
     #[must_use]
@@ -925,5 +981,33 @@ mod tests {
             fsync_on_flush: false,
         };
         assert!(DataStorage::new(dir.path(), bad_settings).is_err());
+    }
+
+    #[test]
+    fn visits_only_trades_inside_timestamp_range() {
+        let dir = tempdir().unwrap();
+        let settings = StorageSettings {
+            buffer_size: 16,
+            flush_interval_secs: 1,
+            fsync_on_flush: false,
+        };
+        let now = Utc::now().timestamp_millis() as u64;
+        {
+            let storage = DataStorage::new(dir.path(), settings.clone()).unwrap();
+            storage
+                .add_trade_blocking(StoredTrade::new(10_000, 100_000_000, false, now - 10))
+                .unwrap();
+            storage
+                .add_trade_blocking(StoredTrade::new(20_000, 100_000_000, false, now))
+                .unwrap();
+        }
+
+        let storage = DataStorage::new(dir.path(), settings).unwrap();
+        let mut prices = Vec::new();
+        let visited = storage
+            .visit_time_range(now - 5, now + 5, |trade| prices.push(trade.price))
+            .unwrap();
+        assert_eq!(visited, 1);
+        assert_eq!(prices, vec![20_000]);
     }
 }

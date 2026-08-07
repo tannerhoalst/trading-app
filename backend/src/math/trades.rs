@@ -1,7 +1,8 @@
 use crate::math::spot_pressure::{SpotPressureCalculator, SpotPressureSnapshot};
 use crate::math::types::{
     BookBalance, Candle, DataProvenance, DeviationBand, HistoricalMinute, HistoricalOpenInterest,
-    LiquidationDelta, MetricSource, PerpImbalance, PremiumIndex, TapeSpeed, TotalData,
+    HistoricalPremium, LiquidationDelta, MetricSource, PerpImbalance, PremiumIndex, TapeSpeed,
+    TotalData,
 };
 use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -54,7 +55,9 @@ fn current_unix_time() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{weekly_session_anchor_ms, EnhancedCandlestickBuilder, TradeType};
-    use crate::math::types::{Candle, HistoricalMinute, HistoricalOpenInterest, MetricSource};
+    use crate::math::types::{
+        Candle, HistoricalMinute, HistoricalOpenInterest, HistoricalPremium, MetricSource,
+    };
 
     #[test]
     fn liquidation_delta_is_signed_quote_notional() {
@@ -233,9 +236,19 @@ mod tests {
             timestamp_ms: start,
             value: 12_345.0,
         }];
+        let premium = vec![
+            HistoricalPremium {
+                timestamp_ms: start,
+                basis_bps: 4.25,
+            },
+            HistoricalPremium {
+                timestamp_ms: start + 60_000,
+                basis_bps: -2.5,
+            },
+        ];
 
         let mut builder = EnhancedCandlestickBuilder::new(60);
-        let rows = builder.enriched_history_snapshot(&futures, &spot, &oi);
+        let rows = builder.enriched_history_snapshot(&futures, &spot, &oi, &premium);
 
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].tape.number_of_trades, 300);
@@ -243,7 +256,7 @@ mod tests {
         assert_eq!(rows[0].imbalance.spot_volume_delta, -200.0);
         assert_eq!(rows[0].imbalance.perp_imbalance, 400.0);
         assert_eq!(rows[1].imbalance.perp_imbalance, -400.0);
-        assert!((rows[0].premium.premium - 1.01).abs() < 1e-12);
+        assert!((rows[0].premium.basis_bps - 4.25).abs() < 1e-12);
         assert_eq!(rows[0].imbalance.open_interest, 12_345.0);
         assert_eq!(
             rows[0].provenance.perp_imbalance,
@@ -252,6 +265,10 @@ mod tests {
         assert_eq!(
             rows[0].provenance.open_interest,
             MetricSource::OpenInterestHistory
+        );
+        assert_eq!(
+            rows[0].provenance.premium,
+            MetricSource::PremiumIndexHistory
         );
     }
 
@@ -268,7 +285,7 @@ mod tests {
     }
 }
 
-fn weekly_session_anchor_ms(timestamp_ms: u64, session_start: NaiveTime) -> u64 {
+pub(crate) fn weekly_session_anchor_ms(timestamp_ms: u64, session_start: NaiveTime) -> u64 {
     let timestamp = i64::try_from(timestamp_ms).unwrap_or(i64::MAX);
     let current = DateTime::<Utc>::from_timestamp_millis(timestamp).unwrap_or(DateTime::UNIX_EPOCH);
     let monday = current
@@ -481,10 +498,7 @@ impl EnhancedCandlestickBuilder {
                         perp_volume_delta: 0.0,
                         spot_volume_delta: 0.0,
                     },
-                    premium: PremiumIndex {
-                        premium: 0.0,
-                        relative_premium: 0.0,
-                    },
+                    premium: PremiumIndex::default(),
                     spot_pressure: Default::default(),
                     book_balance: Default::default(),
                     liquidations: Default::default(),
@@ -509,6 +523,7 @@ impl EnhancedCandlestickBuilder {
         futures: &[HistoricalMinute],
         spot: &[HistoricalMinute],
         open_interest: &[HistoricalOpenInterest],
+        premium_index: &[HistoricalPremium],
     ) -> Vec<TotalData> {
         use std::collections::BTreeMap;
 
@@ -519,6 +534,10 @@ impl EnhancedCandlestickBuilder {
         let spot_by_time: BTreeMap<u64, &HistoricalMinute> = spot
             .iter()
             .map(|minute| (minute.open_time_ms, minute))
+            .collect();
+        let premium_by_time: BTreeMap<u64, &HistoricalPremium> = premium_index
+            .iter()
+            .map(|sample| (sample.timestamp_ms, sample))
             .collect();
         let mut oi_samples = open_interest.to_vec();
         oi_samples.sort_unstable_by_key(|sample| sample.timestamp_ms);
@@ -564,6 +583,15 @@ impl EnhancedCandlestickBuilder {
             };
 
             let close_time_ms = futures_minute.open_time_ms.saturating_add(59_999);
+            let premium_observation = premium_by_time.get(&futures_minute.open_time_ms);
+            let premium =
+                premium_observation.map_or_else(PremiumIndex::default, |sample| PremiumIndex {
+                    basis_bps: sample.basis_bps,
+                    ..PremiumIndex::default()
+                });
+            let premium_source = premium_observation.map_or(MetricSource::Unavailable, |_| {
+                MetricSource::PremiumIndexHistory
+            });
             while oi_index < oi_samples.len() && oi_samples[oi_index].timestamp_ms <= close_time_ms
             {
                 latest_oi = Some(oi_samples[oi_index].value);
@@ -588,10 +616,7 @@ impl EnhancedCandlestickBuilder {
                         perp_volume_delta: 0.0,
                         spot_volume_delta: 0.0,
                     },
-                    premium: PremiumIndex {
-                        premium: 0.0,
-                        relative_premium: 0.0,
-                    },
+                    premium,
                     spot_pressure: Default::default(),
                     book_balance: Default::default(),
                     liquidations: Default::default(),
@@ -601,6 +626,7 @@ impl EnhancedCandlestickBuilder {
                         candle: MetricSource::FuturesKline,
                         bands: MetricSource::FuturesKline,
                         tape_speed: MetricSource::FuturesKline,
+                        premium: premium_source,
                         open_interest: latest_oi.map_or(MetricSource::Unavailable, |_| {
                             MetricSource::OpenInterestHistory
                         }),
@@ -636,10 +662,7 @@ impl EnhancedCandlestickBuilder {
                     perp_volume_delta: perp_delta,
                     spot_volume_delta: spot_delta,
                 },
-                premium: PremiumIndex {
-                    premium: candle.close / spot_close,
-                    relative_premium: 0.0,
-                },
+                premium,
                 spot_pressure: Default::default(),
                 book_balance: Default::default(),
                 liquidations: Default::default(),
@@ -650,7 +673,7 @@ impl EnhancedCandlestickBuilder {
                     bands: MetricSource::FuturesKline,
                     tape_speed: MetricSource::FuturesKline,
                     perp_imbalance: MetricSource::PairedKlines,
-                    premium: MetricSource::PairedKlines,
+                    premium: premium_source,
                     open_interest: latest_oi.map_or(MetricSource::Unavailable, |_| {
                         MetricSource::OpenInterestHistory
                     }),
@@ -676,35 +699,6 @@ impl EnhancedCandlestickBuilder {
         self.latest_open_interest = latest.imbalance.open_interest;
         self.cumulative_perp_volume_delta = latest.cumulative_perp_volume_delta;
         self.cumulative_spot_volume_delta = latest.cumulative_spot_volume_delta;
-    }
-
-    /// Observe a spot trade without fabricating a futures candle or volume imbalance history.
-    pub fn process_spot_pressure_only(
-        &mut self,
-        price: f64,
-        quantity: f64,
-        is_buy: bool,
-        trade_time_ms: u64,
-        update_spot_pressure: bool,
-    ) {
-        if price <= 0.0 || quantity <= 0.0 {
-            return;
-        }
-        self.latest_spot_price = price;
-        if !update_spot_pressure {
-            return;
-        }
-        let is_current_flow_session = self.ensure_flow_session(trade_time_ms);
-        if is_current_flow_session && self.latest_bid > 0.0 && self.latest_ask > 0.0 {
-            let _ = self.spot_pressure_calc.process_trade(
-                price,
-                quantity,
-                is_buy,
-                self.latest_bid,
-                self.latest_ask,
-            );
-            self.last_spot_update_ms = Some(trade_time_ms);
-        }
     }
 
     fn ensure_flow_session(&mut self, event_time_ms: u64) -> bool {
@@ -851,11 +845,8 @@ impl EnhancedCandlestickBuilder {
             bands: MetricSource::LiveStream,
             tape_speed: MetricSource::LiveStream,
             perp_imbalance: MetricSource::LiveStream,
-            premium: if self.latest_spot_price > 0.0 {
-                MetricSource::LiveStream
-            } else {
-                MetricSource::Unavailable
-            },
+            // Premium is attached independently by the synchronized mark/index pipeline.
+            premium: MetricSource::Unavailable,
             open_interest: if self.latest_open_interest > 0.0 {
                 MetricSource::LiveStream
             } else {
@@ -898,14 +889,7 @@ impl EnhancedCandlestickBuilder {
                     perp_volume_delta: self.current_perp_volume_delta,
                     spot_volume_delta: self.current_spot_volume_delta,
                 },
-                premium: PremiumIndex {
-                    premium: if self.latest_spot_price != 0.0 {
-                        candle.close / self.latest_spot_price
-                    } else {
-                        0.0 // Use 0.0 to indicate no valid premium data yet
-                    },
-                    relative_premium: 0.0,
-                },
+                premium: PremiumIndex::default(),
                 spot_pressure: self.spot_pressure_calc.current_pressure(),
                 book_balance: self.current_book_balance.clone(),
                 liquidations: LiquidationDelta {
@@ -1101,9 +1085,6 @@ impl EnhancedCandlestickBuilder {
                     self.deviation_band_multiplier,
                 );
 
-                // Store the close price before moving finalized
-                let finalized_close = finalized.close;
-
                 let provenance = self.current_live_provenance();
                 let total_data = TotalData {
                     candle_open_time,
@@ -1123,14 +1104,7 @@ impl EnhancedCandlestickBuilder {
                         perp_volume_delta: self.current_perp_volume_delta,
                         spot_volume_delta: self.current_spot_volume_delta,
                     },
-                    premium: PremiumIndex {
-                        premium: if self.latest_spot_price != 0.0 {
-                            finalized_close / self.latest_spot_price
-                        } else {
-                            0.0 // Use 0.0 to indicate no valid premium data yet
-                        },
-                        relative_premium: 0.0,
-                    },
+                    premium: PremiumIndex::default(),
                     spot_pressure: self.spot_pressure_calc.current_pressure(),
                     book_balance: self.current_book_balance.clone(),
                     liquidations: LiquidationDelta {

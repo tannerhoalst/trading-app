@@ -1,6 +1,8 @@
 # Strategy implementation status
 
 Source specification: `backend/pecker_dashboard.pdf`.
+The active formulas, units, axes, and interpretation are documented in
+[`indicators.md`](indicators.md).
 
 The PDF combines several venues (Bitstamp spot, Bybit perpetuals, and Binance open interest).
 This repository currently uses Binance for both spot and perpetual data. The resulting metrics
@@ -10,10 +12,10 @@ cross-venue dashboard.
 | Metric | Backend | Frontend | Important caveat / next step |
 | --- | --- | --- | --- |
 | One-minute OHLCV | Implemented | Implemented | PDF calls for five-minute display; UI can aggregate to 5m |
-| Tape speed | Underlying perpetual trade count per candle | Implemented with weekly history | Live aggregate messages use first/last trade IDs; history uses futures kline trade count |
+| Tape speed | Underlying perpetual trade count per candle | Implemented with weekly history | The configured trade stream counts each print; aggregate payload support derives the underlying count from first/last trade IDs |
 | Perp/spot imbalance | Cumulative quote-volume delta difference | Implemented with weekly history | Uses Binance for both legs, not Bybit minus Bitstamp |
-| Premium | Perp price divided by spot price | Implemented with weekly history | Confirm ratio versus spread presentation |
-| Open interest | Live OI plus five-minute historical samples | Implemented with provenance | Historical values are five-minute observations held forward |
+| Perp premium | Live mark/index basis plus direct one-minute premium-index history, in basis points | Implemented with weekly history | Historical and live methods retain distinct provenance |
+| Open interest | Absolute live OI plus five-minute historical samples | Implemented with provenance | Historical values are five-minute observations held forward; this is not the PDF's OI-delta display |
 | Spot pressure | Implemented and broadcast as USDT notional | Dedicated visualization pending | Weekly state and completed live minutes are persisted |
 | Book balance | Sequenced Binance spot depth plus REST snapshot | Dedicated visualization pending | Uses configured depth band (5% by default); resyncs on sequence gaps |
 | Liquidation delta | Forced-order filled quantity × price, signed by side | Dedicated visualization pending | BUY is positive and SELL is negative; cumulative within the weekly dashboard session |
@@ -25,7 +27,7 @@ cross-venue dashboard.
 
 1. Add recorded replay fixtures for spot depth and liquidation events, including forced resync.
 2. Finish open-interest health and expose stale/source status for every decision metric.
-3. Measure depth memory, bandwidth, and CPU usage on the target Pi.
+3. Measure depth memory, bandwidth, and CPU usage under a recorded peak-load fixture.
 4. Add a headless screenshot worker with a stable viewport and explicit readiness signal.
 5. Deliver images through a provider adapter (for example, a private bot or push service) with
    credentials supplied only through environment variables.
@@ -54,10 +56,11 @@ dashboard deterministic; they are not additional claims about Pecker's original 
 - Startup does not replay spot-only storage into synchronized futures/spot analytics. Instead it
   pairs closed one-minute Binance futures and spot klines for the weekly session. Exchange trade
   count initializes tape speed; taker-buy and total quote volume initialize both CVD legs and perp
-  imbalance; paired closes initialize premium; five-minute history initializes OI. Each field has
-  explicit provenance. Completed live minute rows are appended locally and enrich the corresponding
-  exchange row after restart, while unavailable event-only history stays blank. Checkpoint schema v2
-  intentionally rejects state created under the former asymmetric replay semantics.
+  imbalance; direct premium-index klines initialize historical premium; five-minute history
+  initializes absolute OI. Each field has explicit provenance. Completed live minute rows are
+  appended locally and enrich the corresponding exchange row after restart, while unavailable
+  event-only history stays blank. Checkpoint schema v2 intentionally rejects state created under
+  the former asymmetric replay semantics.
 - Spot pressure updates only after a valid spot trade when a valid best bid and ask are available.
   The UI marks it stale after 15 seconds without an update, and disconnected whenever the market
   WebSocket is disconnected. The last value remains visible but dimmed; it is never silently

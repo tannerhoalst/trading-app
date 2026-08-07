@@ -18,6 +18,7 @@ reconnect_reset_after_secs = 600
 connection_timeout_secs = 30
 pong_timeout_secs = 10
 max_backfill_window_ms = 3600000
+premium_poll_interval_secs = 3
 
 [storage]
 data_dir = "trade_data"
@@ -27,7 +28,7 @@ fsync_on_flush = false
 
 [performance]
 channel_buffer_size = 1000
-memory_limit_mb = 200
+memory_limit_mb = 512
 
 [monitoring]
 metrics_enabled = true
@@ -46,6 +47,10 @@ vwap_session_start_utc = "13:30"
 deviation_band_multiplier = 2.5
 book_balance_range_pct = 5.0
 spot_pressure_constant = 1.0
+volume_profile_bin_size = 50.0
+volume_profile_value_area_pct = 70.0
+premium_scale_percentile = 95.0
+premium_min_scale_bps = 1.0
 
 [data_management]
 enable_daily_reconciliation = true

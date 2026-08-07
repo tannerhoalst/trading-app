@@ -5,3 +5,4 @@ pub mod rolling_week;
 pub mod spot_pressure;
 pub mod trades;
 pub mod types;
+pub mod volume_profile;

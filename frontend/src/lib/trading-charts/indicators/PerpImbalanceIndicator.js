@@ -5,6 +5,8 @@
 
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
 import { formatGroupedInteger } from '../../utils/numberFormat.js';
+import { generateInteriorTicks } from '../../utils/axisTicks.js';
+import { getImbalanceRegimeFill } from '../../utils/imbalanceRegime.js';
 
 export class PerpImbalanceIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
@@ -20,61 +22,37 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 		this.oiField = 'openInterest';
 		this.valueBoxColor = options.valueBoxColor || '#3730a3';
 		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
+		this.regimeOptions = {
+			neutralThreshold: options.neutralThreshold ?? 0.6,
+			exponent: options.regimeExponent ?? 2,
+			maximumOpacity: options.maximumRegimeOpacity ?? 0.78
+		};
+		this.visibleOiRange = null;
+	}
+
+	getCursorReadout(localY, height) {
+		const range = this.visibleOiRange;
+		if (!range || !Number.isFinite(localY) || !Number.isFinite(height) || height <= 0) return null;
+		const clampedY = Math.max(0, Math.min(height, localY));
+		const value = range.min + (1 - clampedY / height) * (range.max - range.min);
+		return {
+			value,
+			text: formatGroupedInteger(value)
+		};
 	}
 
 	/**
 	 * Generate "nice" round numbers for the axis
 	 */
 	generateNiceNumbers(min, max, targetCount = 5) {
-		const range = max - min;
-		if (range <= 0) return [min];
-
-		// Calculate raw step size
-		const rawStep = range / (targetCount - 1);
-
-		// Find the order of magnitude
-		const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
-
-		// Calculate normalized step (between 1 and 10)
-		const normalizedStep = rawStep / magnitude;
-
-		// Round to nice values (1, 2, 2.5, 5, 10)
-		let niceStep;
-		if (normalizedStep <= 1) niceStep = 1;
-		else if (normalizedStep <= 2) niceStep = 2;
-		else if (normalizedStep <= 2.5) niceStep = 2.5;
-		else if (normalizedStep <= 5) niceStep = 5;
-		else niceStep = 10;
-
-		niceStep *= magnitude;
-
-		// Calculate nice min and max
-		const niceMin = Math.floor(min / niceStep) * niceStep;
-		const niceMax = Math.ceil(max / niceStep) * niceStep;
-
-		// Generate tick values
-		const ticks = [];
-		for (let value = niceMin; value <= niceMax; value += niceStep) {
-			if (value >= min && value <= max) {
-				ticks.push(value);
-			}
-		}
-
-		// Ensure we have at least min and max
-		if (ticks.length === 0 || ticks[0] > min) {
-			ticks.unshift(min);
-		}
-		if (ticks[ticks.length - 1] < max) {
-			ticks.push(max);
-		}
-
-		return ticks;
+		return generateInteriorTicks(min, max, targetCount);
 	}
 
 	/**
 	 * Custom render for imbalance background and OI line
 	 */
 	render(ctx, x, y, width, height) {
+		this.visibleOiRange = null;
 		// Always clear the background first
 		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
@@ -144,6 +122,10 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 			oiMin = Math.max(0, oiMin - padding);
 			oiMax = oiMax + padding;
 		}
+		this.visibleOiRange =
+			Number.isFinite(oiMin) && Number.isFinite(oiMax) && oiMin < oiMax
+				? { min: oiMin, max: oiMax }
+				: null;
 
 		// Handle case where no data
 		if (imbMin === Infinity || imbMax === -Infinity) {
@@ -152,41 +134,23 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 		}
 		// Don't use defaults for OI - only render if we have actual data
 
-		// Render imbalance as background colors for ALL visible bars
-		// First, render a default background for bars without data
+		// Render only statistically strong imbalance regimes. Neutral and unavailable bars inherit the
+		// black pane background so ordinary fluctuations cannot masquerade as a signal.
 		for (let i = 0; i < data.length; i++) {
 			const bar = data[i];
 			const actualIndex = startIndex + i;
 			const xPos = this.timeScale.indexToX(actualIndex);
 			if (xPos === null || xPos === undefined) continue;
 
-			// Check if this bar has imbalance data
-			if (
-				bar.perpImbalance === null ||
-				bar.perpImbalance === undefined ||
-				isNaN(bar.perpImbalance)
-			) {
-				// Render neutral background for bars without data
-				ctx.fillStyle = 'rgba(128, 128, 128, 0.05)';
-				ctx.fillRect(xPos - barWidth / 2, y, barWidth, height);
-			} else {
-				// Use relative imbalance value from backend (already normalized to -1 to 1)
-				const relativeImbalance = bar.relativePerpImbalance || 0;
-				const rawImbalance = bar.perpImbalance;
+			const regime = getImbalanceRegimeFill(
+				bar.relativePerpImbalance,
+				bar.perpImbalance,
+				this.regimeOptions
+			);
+			if (!regime.fillStyle) continue;
 
-				// Calculate opacity - use absolute value and square for better visibility
-				const absNormalized = Math.abs(relativeImbalance);
-				const opacity = Math.min(0.8, absNormalized * absNormalized * 0.8 + 0.1); // Min 0.1, max 0.8
-
-				// Color based on sign of raw imbalance, opacity based on relative value
-				const color =
-					rawImbalance >= 0
-						? `rgba(255, 0, 0, ${opacity})` // Pure red for positive (perps overbought)
-						: `rgba(0, 255, 255, ${opacity})`; // Pure cyan for negative (perps oversold)
-
-				ctx.fillStyle = color;
-				ctx.fillRect(xPos - barWidth / 2, y, barWidth, height);
-			}
+			ctx.fillStyle = regime.fillStyle;
+			ctx.fillRect(xPos - barWidth / 2, y, barWidth, height);
 		}
 
 		// Only render OI line if we have valid data range

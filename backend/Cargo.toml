@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish = false
 description = "Self-hosted Bitcoin market-data collection and analytics service"
 repository = "https://github.com/tannerhoalst/trading-app"
-keywords = ["bitcoin", "market-data", "raspberry-pi", "trading"]
+keywords = ["bitcoin", "market-data", "trading", "websocket"]
 categories = ["finance", "web-programming::websocket"]
 
 [dependencies]

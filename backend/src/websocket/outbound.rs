@@ -1,6 +1,7 @@
 use crate::config::TlsPaths;
 use crate::math::rolling_week::RollingWeeklyData;
 use crate::math::trades::EnhancedCandlestickBuilder;
+use crate::math::volume_profile::{VolumeProfile, VolumeProfileSnapshot};
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     extract::State,
@@ -32,7 +33,7 @@ pub struct RelativeRanges {
     pub tape_speed: RangeValues,
     pub open_interest: RangeValues,
     pub perp_imbalance: AbsoluteRange,
-    pub premium: RangeValues,
+    pub premium: PremiumScale,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,6 +45,11 @@ pub struct RangeValues {
 #[derive(Debug, Serialize)]
 pub struct AbsoluteRange {
     pub max: f64, // For perp imbalance, we only need the max absolute value
+}
+
+#[derive(Debug, Serialize)]
+pub struct PremiumScale {
+    pub scale_bps: f64,
 }
 
 /// Event-driven message types for efficient broadcasting
@@ -69,11 +75,14 @@ pub enum WebSocketMessage {
         value: f64, // Actual BTC value
     },
 
-    /// Sent when premium changes (raw value only)
+    /// Sent for a synchronized mark/index basis observation.
     #[serde(rename = "premium")]
     PremiumUpdate {
         time: u64,
-        value: f64, // Actual premium ratio
+        basis_bps: f64,
+        normalized_score: f64,
+        mark_price: f64,
+        index_price: f64,
     },
 
     /// Cumulative signed spot-trade pressure in quote currency.
@@ -126,10 +135,18 @@ pub enum WebSocketMessage {
     BandsUpdate {
         time: u64,
         vwap: f64,
+        std: f64,
         outer_upper: f64,
         outer_lower: f64,
         inner_upper: f64,
         inner_lower: f64,
+    },
+
+    /// Exact locally observed BTCUSDT perpetual-futures volume at price.
+    #[serde(rename = "volume_profile")]
+    VolumeProfileUpdate {
+        #[serde(flatten)]
+        profile: VolumeProfileSnapshot,
     },
 
     #[serde(rename = "system")]
@@ -143,7 +160,7 @@ pub enum WebSocketMessage {
     },
 }
 
-pub const WS_SCHEMA_VERSION: u16 = 2;
+pub const WS_SCHEMA_VERSION: u16 = 3;
 
 #[derive(Serialize)]
 struct VersionedMessage<'a> {
@@ -176,6 +193,7 @@ pub struct AppState {
     pub buffer: Arc<Mutex<RollingWeeklyData>>,
     pub tx: broadcast::Sender<String>,
     pub relative_tx: broadcast::Sender<String>,
+    pub volume_profile: Arc<Mutex<VolumeProfile>>,
     pub shutdown_rx: watch::Receiver<bool>,
     pub max_lag_events: u32,
 }
@@ -333,6 +351,21 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
         if let Ok(json) = serde_json::to_string(&historical_payload) {
             if let Err(e) = socket.send(Message::Text(json.into())).await {
                 error!("Failed to send historical data: {}", e);
+            }
+        }
+    }
+
+    let profile_snapshot = {
+        let profile = state.volume_profile.lock().await;
+        profile.snapshot()
+    };
+    if !profile_snapshot.bins.is_empty() {
+        let message = WebSocketMessage::VolumeProfileUpdate {
+            profile: profile_snapshot,
+        };
+        if let Ok(json) = message.to_json() {
+            if socket.send(Message::Text(json.into())).await.is_err() {
+                return;
             }
         }
     }
@@ -528,7 +561,10 @@ mod tests {
             },
             WebSocketMessage::PremiumUpdate {
                 time: 1700000060000,
-                value: 0.99,
+                basis_bps: -5.25,
+                normalized_score: -0.75,
+                mark_price: 99.9475,
+                index_price: 100.0,
             },
             WebSocketMessage::SpotPressureUpdate {
                 time: 1700000060000,
@@ -563,10 +599,31 @@ mod tests {
             WebSocketMessage::BandsUpdate {
                 time: 1700000060000,
                 vwap: 100.0,
+                std: 8.0,
                 outer_upper: 120.0,
                 outer_lower: 80.0,
                 inner_upper: 110.0,
                 inner_lower: 90.0,
+            },
+            WebSocketMessage::VolumeProfileUpdate {
+                profile: VolumeProfileSnapshot {
+                    session_start: 1_699_999_000_000,
+                    observed_from: Some(1_700_000_000_000),
+                    observed_to: Some(1_700_000_060_000),
+                    bin_size: 50.0,
+                    value_area_pct: 70.0,
+                    total_quote_volume: 3_500_000.0,
+                    point_of_control: Some(100_025.0),
+                    value_area_low: Some(99_900.0),
+                    value_area_high: Some(100_200.0),
+                    source: "binance_btcusdt_perpetual_trades".to_string(),
+                    coverage: "locally_observed".to_string(),
+                    bins: vec![crate::math::volume_profile::VolumeProfileBin {
+                        price: 100_025.0,
+                        quote_volume: 3_500_000.0,
+                        in_value_area: true,
+                    }],
+                },
             },
             WebSocketMessage::SystemEvent {
                 event: "daily_backfill".to_string(),
@@ -589,10 +646,7 @@ mod tests {
                     max: 1500.0,
                 },
                 perp_imbalance: AbsoluteRange { max: 2.5 },
-                premium: RangeValues {
-                    min: 0.95,
-                    max: 1.05,
-                },
+                premium: PremiumScale { scale_bps: 7.0 },
             },
         };
 

@@ -20,13 +20,22 @@ impl MarketKind {
             Self::Futures => "/fapi/v1/aggTrades",
         }
     }
+
+    fn pagination_delay(self) -> Duration {
+        match self {
+            Self::Spot => Duration::from_millis(60),
+            // USD-M aggregate-trade requests carry substantial request weight. Keep the profile
+            // bootstrap below the shared-IP minute budget used by live REST polling.
+            Self::Futures => Duration::from_millis(550),
+        }
+    }
 }
 
 /// Binance historical trade response
 #[derive(Debug, Deserialize)]
 struct BinanceHistoricalTrade {
     #[serde(rename = "a")]
-    _aggregate_id: u64,
+    aggregate_id: u64,
     #[serde(rename = "p")]
     price: String,
     #[serde(rename = "q")]
@@ -75,53 +84,77 @@ impl HistoricalDataFetcher {
         let timer = PerfTimer::new("fetch_historical_trades");
 
         let mut all_trades = Vec::new();
-        let mut current_start = start_time;
+        let mut window_start = start_time;
 
-        while current_start <= end_time {
-            let batch = self
+        // Binance permits at most a one-hour time range. Aggregate-ID pagination avoids dropping
+        // trades when more than 1,000 aggregates share the final millisecond in a page.
+        while window_start <= end_time {
+            let window_end = window_start.saturating_add(3_600_000 - 1).min(end_time);
+            let mut batch = self
                 .circuit_breaker
                 .call(|| async {
-                    self.fetch_trades_batch(symbol, current_start, end_time)
+                    self.fetch_trades_batch(symbol, window_start, window_end)
                         .await
                 })
                 .await?;
 
-            if batch.is_empty() {
-                break;
-            }
-
-            let last_timestamp = batch.last().map(|t| t.timestamp).unwrap_or(current_start);
-
-            // Convert to StoredTrade format and filter to requested window
-            for trade in batch {
-                if trade.timestamp > end_time {
+            loop {
+                if batch.is_empty() {
                     break;
                 }
 
-                let price = trade.price.parse::<f64>().unwrap_or(0.0);
-                let quantity = trade.quantity.parse::<f64>().unwrap_or(0.0);
+                let batch_len = batch.len();
+                let last_id = batch.last().map(|trade| trade.aggregate_id);
+                let mut crossed_window_end = false;
+                for trade in batch {
+                    if trade.timestamp > window_end {
+                        crossed_window_end = true;
+                        break;
+                    }
+                    if trade.timestamp < window_start {
+                        continue;
+                    }
+                    if let Some(stored) = Self::to_stored_trade(trade) {
+                        all_trades.push(stored);
+                    }
+                }
 
-                all_trades.push(StoredTrade::new(
-                    (price * 100.0) as u64,
-                    (quantity * 100000000.0) as u64,
-                    trade.is_buyer_maker,
-                    trade.timestamp,
-                ));
+                if crossed_window_end || batch_len < 1000 {
+                    break;
+                }
+                let Some(next_id) = last_id.and_then(|id| id.checked_add(1)) else {
+                    break;
+                };
+
+                tokio::time::sleep(self.market.pagination_delay()).await;
+                batch = self
+                    .circuit_breaker
+                    .call(|| async { self.fetch_trades_from_id(symbol, next_id).await })
+                    .await?;
             }
 
-            if last_timestamp >= end_time {
+            let Some(next_window) = window_end.checked_add(1) else {
                 break;
-            }
-
-            // Advance start time to avoid duplicate results
-            current_start = last_timestamp.saturating_add(1);
-
-            // Respect Binance API rate limits
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            window_start = next_window;
         }
 
         timer.record_histogram("historical_fetch_duration");
         Ok(all_trades)
+    }
+
+    fn to_stored_trade(trade: BinanceHistoricalTrade) -> Option<StoredTrade> {
+        let price = trade.price.parse::<f64>().ok()?;
+        let quantity = trade.quantity.parse::<f64>().ok()?;
+        if !price.is_finite() || !quantity.is_finite() || price <= 0.0 || quantity <= 0.0 {
+            return None;
+        }
+        Some(StoredTrade::new(
+            (price * 100.0) as u64,
+            (quantity * 100_000_000.0) as u64,
+            trade.is_buyer_maker,
+            trade.timestamp,
+        ))
     }
 
     /// Fetch a range of trades (alias for fetch_historical_trades)
@@ -262,6 +295,53 @@ impl HistoricalDataFetcher {
         );
 
         Ok(binance_trades)
+    }
+
+    async fn fetch_trades_from_id(
+        &self,
+        symbol: &str,
+        from_id: u64,
+    ) -> Result<Vec<BinanceHistoricalTrade>> {
+        let url = format!(
+            "{}{}?symbol={}&fromId={}&limit=1000",
+            self.api_base_url.trim_end_matches('/'),
+            self.market.agg_trades_path(),
+            symbol,
+            from_id
+        );
+        self.fetch_trades_url(&url).await
+    }
+
+    async fn fetch_trades_url(&self, url: &str) -> Result<Vec<BinanceHistoricalTrade>> {
+        let start = std::time::Instant::now();
+        let response = reqwest::Client::new()
+            .get(url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|error| TradingError::ApiError(format!("Request failed: {error}")))?;
+        let status = response.status().as_u16();
+        self.metrics.record_api_request(
+            self.market.agg_trades_path(),
+            "GET",
+            start.elapsed().as_millis() as f64,
+            status,
+        );
+        if !response.status().is_success() {
+            if status == 429 {
+                return Err(TradingError::RateLimitExceeded(
+                    "Binance aggregate-trade rate limit exceeded".to_string(),
+                ));
+            }
+            return Err(TradingError::ApiError(format!(
+                "Failed to fetch historical data from Binance: {}",
+                response.status()
+            )));
+        }
+        response
+            .json()
+            .await
+            .map_err(|error| TradingError::ApiError(format!("Invalid Binance response: {error}")))
     }
 
     /// Fill data gap with historical trades

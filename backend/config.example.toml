@@ -21,6 +21,7 @@ reconnect_reset_after_secs = 600
 connection_timeout_secs = 30
 pong_timeout_secs = 10
 max_backfill_window_ms = 3600000
+premium_poll_interval_secs = 3  # REST fallback for synchronized live mark/index observations
 
 [storage]
 data_dir = "trade_data"
@@ -30,7 +31,7 @@ fsync_on_flush = false  # Ensure durability by fsync-ing each flush
 
 [performance]
 channel_buffer_size = 1000
-memory_limit_mb = 200  # Raspberry Pi constraint
+memory_limit_mb = 512  # Soft process-RSS alert threshold; collected chart history is never discarded
 
 [monitoring]
 metrics_enabled = true
@@ -57,6 +58,10 @@ vwap_session_start_utc = "13:30"  # New York opening time
 deviation_band_multiplier = 2.5
 book_balance_range_pct = 5.0  # Order book depth percentage
 spot_pressure_constant = 1.0  # 'c' value in k = c/σ formula
+volume_profile_bin_size = 50.0  # USDT price width per futures volume-at-price bin
+volume_profile_value_area_pct = 70.0
+premium_scale_percentile = 95.0  # Absolute-premium percentile mapped to full pane height
+premium_min_scale_bps = 1.0  # Avoid visually amplifying sub-basis-point noise
 
 [data_management]
 enable_daily_reconciliation = true

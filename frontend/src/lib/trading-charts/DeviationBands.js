@@ -3,11 +3,11 @@
 export class DeviationBands {
 	/**
 	 * @param {Object} options - Configuration options.
-	 * @param {string} [options.lineColor='#FF0000'] - The color for the lines.
-	 * @param {number} [options.lineWidth=2] - The width of the lines.
+	 * @param {string} [options.lineColor='#333'] - The color for the lines.
+	 * @param {number} [options.lineWidth=1] - The width of the lines.
 	 */
 	constructor(options = {}) {
-		this.lineColor = options.lineColor || '#FF0000';
+		this.lineColor = options.lineColor || '#333';
 		this.lineWidth = options.lineWidth || 1;
 	}
 
@@ -20,6 +20,8 @@ export class DeviationBands {
 		ctx.save();
 		ctx.strokeStyle = this.lineColor;
 		ctx.lineWidth = this.lineWidth;
+		ctx.lineJoin = 'round';
+		ctx.lineCap = 'round';
 		ctx.beginPath();
 
 		ctx.moveTo(points[0].x, points[0].y);
@@ -68,7 +70,8 @@ export class DeviationBands {
 				y: yMapper(p.value)
 			}));
 
-		// Only render if we have valid points
+		// All deviation-band lines remain structurally neutral. Signal colors belong to a separate
+		// condition layer and must not be inferred from ordinary upper/lower band position.
 		if (vwapPoints.length > 0) this.renderLine(ctx, convertPoints(vwapPoints));
 		if (outerUpperPoints.length > 0) this.renderLine(ctx, convertPoints(outerUpperPoints));
 		if (outerLowerPoints.length > 0) this.renderLine(ctx, convertPoints(outerLowerPoints));

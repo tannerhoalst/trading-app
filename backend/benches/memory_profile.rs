@@ -38,10 +38,7 @@ fn make_total_data(timestamp: u64) -> TotalData {
             perp_volume_delta: 0.0,
             spot_volume_delta: 0.0,
         },
-        premium: PremiumIndex {
-            premium: 1.0,
-            relative_premium: 0.0,
-        },
+        premium: PremiumIndex::default(),
         spot_pressure: SpotPressure::default(),
         book_balance: BookBalance::default(),
         liquidations: LiquidationDelta::default(),

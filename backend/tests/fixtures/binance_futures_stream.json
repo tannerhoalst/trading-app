@@ -22,6 +22,7 @@
     "stream": "btcusdt@markPrice",
     "data": {
       "markPrice": "20000.1",
+      "indexPrice": "20000.0",
       "E": 1700000000200
     }
   },

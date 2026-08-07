@@ -1,6 +1,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import { DEFAULT_TIMEFRAME } from '$lib/utils/timeframeAggregator.js';
+	import { getTradingSessionColorForUtcHour } from '$lib/utils/tradingSessions.js';
 	import HeaderButton from './HeaderButton.svelte';
 	import ConnectionStatus from './ConnectionStatus.svelte';
 
@@ -11,10 +12,12 @@
 	export let onCrosshairToggle = () => {};
 	export let deviationBandsEnabled = true;
 	export let onDeviationBandsToggle = () => {};
+	export let volumeProfileEnabled = true;
+	export let onVolumeProfileToggle = () => {};
 	export let selectedTimeframe = DEFAULT_TIMEFRAME;
 	export let onTimeframeChange = () => {};
 
-	const timeframes = ['1m', '5m', '15m', '30m', '1h'];
+	const timeframes = ['1m', '5m', '15m', '30m'];
 
 	let selectedPair = 'BTC';
 	let showPairMenu = false;
@@ -30,19 +33,6 @@
 	const canvasHeight = 17;
 	let timeBarCanvas;
 	let dpr = 1;
-
-	function getSessionColor(hour) {
-		const inAsia = hour >= 0 && hour < 9;
-		const inLondon = hour >= 8 && hour < 17;
-		const inNY = hour >= 13 && hour < 22;
-
-		if (inAsia && inLondon) return '#FF00FF';
-		else if (inLondon && inNY) return '#00FFFF';
-		else if (inAsia) return '#FF0000';
-		else if (inLondon) return '#0000FF';
-		else if (inNY) return '#00FF00';
-		else return 'transparent';
-	}
 
 	function drawTimeBar() {
 		if (!timeBarCanvas) return;
@@ -66,11 +56,8 @@
 
 		for (let hr = 0; hr < 24; hr++) {
 			const x = hr * blockWidth;
-			const color = getSessionColor(hr);
-			if (color !== 'transparent') {
-				ctx.fillStyle = color;
-				ctx.fillRect(x, sessionY, blockWidth, sessionBarHeight * dpr);
-			}
+			ctx.fillStyle = getTradingSessionColorForUtcHour(hr);
+			ctx.fillRect(x, sessionY, blockWidth, sessionBarHeight * dpr);
 		}
 
 		// Horizontal line through session bar
@@ -120,6 +107,11 @@
 	function handleDeviationBandsToggle() {
 		deviationBandsEnabled = !deviationBandsEnabled;
 		onDeviationBandsToggle(deviationBandsEnabled);
+	}
+
+	function handleVolumeProfileToggle() {
+		volumeProfileEnabled = !volumeProfileEnabled;
+		onVolumeProfileToggle(volumeProfileEnabled);
 	}
 </script>
 
@@ -175,6 +167,10 @@
 			<button class="menu-item" on:click={handleDeviationBandsToggle}>
 				<span class="checkbox">{deviationBandsEnabled ? '[x]' : '[ ]'}</span>
 				<span>Deviation Bands</span>
+			</button>
+			<button class="menu-item" on:click={handleVolumeProfileToggle}>
+				<span class="checkbox">{volumeProfileEnabled ? '[x]' : '[ ]'}</span>
+				<span>BTCUSDT Perpetual Volume Profile</span>
 			</button>
 		</div>
 	</HeaderButton>

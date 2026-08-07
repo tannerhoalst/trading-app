@@ -10,7 +10,7 @@ npm test
 npm run dev
 ```
 
-`npm run build` writes a static production site to `build/`, suitable for nginx on the Pi.
+`npm run build` writes a static production site to `build/`, suitable for any static web server.
 
 By default, the client connects to WebSocket port `3001` on the same hostname that served the
 page. Override that behavior with `VITE_WS_URL`; see `.env.example`.
