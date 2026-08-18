@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 1;
+pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 3;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct PersistedMinuteRow {
@@ -145,6 +145,7 @@ fn merge_live_fields(remote: &mut TotalData, live: &TotalData) {
     }
     if !remote.provenance.perp_imbalance.is_available() {
         remote.imbalance.perp_imbalance = live.imbalance.perp_imbalance;
+        remote.imbalance.relative_perp_imbalance = live.imbalance.relative_perp_imbalance;
         remote.imbalance.perp_volume_delta = live.imbalance.perp_volume_delta;
         remote.imbalance.spot_volume_delta = live.imbalance.spot_volume_delta;
         remote.cumulative_perp_volume_delta = live.cumulative_perp_volume_delta;

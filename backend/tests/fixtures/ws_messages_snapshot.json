@@ -1,7 +1,7 @@
 {
   "live": [
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "candle",
       "time": 1700000000000,
       "open": 100.0,
@@ -12,13 +12,13 @@
       "tape_speed": 42
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "oi",
       "time": 1700000060000,
       "value": 1234.5
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "premium",
       "time": 1700000060000,
       "basis_bps": -5.25,
@@ -27,7 +27,7 @@
       "usd_spot_price": 100.0
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "spot_pressure",
       "time": 1700000060000,
       "value": 250000.0,
@@ -35,7 +35,7 @@
       "mid_price": 100.5
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "book_balance",
       "time": 1700000060000,
       "balance_pct": 12.5,
@@ -44,7 +44,7 @@
       "mid_price": 100.5
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "liquidation_delta",
       "time": 1700000060000,
       "cumulative_delta": -500000.0,
@@ -53,21 +53,22 @@
       "last_delta": -100000.0
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "tape_speed",
       "time": 1700000060000,
       "value": 87
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "imbalance",
       "time": 1700000060000,
-      "value": 1.25,
+      "value": 12.5,
+      "normalized_score": 0.625,
       "perp_delta": 0.5,
       "spot_delta": -0.25
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "bands",
       "time": 1700000060000,
       "vwap": 100.0,
@@ -78,7 +79,7 @@
       "inner_lower": 90.0
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "volume_profile",
       "session_start": 1699999000000,
       "observed_from": 1700000000000,
@@ -100,7 +101,7 @@
       ]
     },
     {
-      "schema_version": 4,
+      "schema_version": 7,
       "type": "system",
       "event": "daily_backfill",
       "status": "starting",
@@ -111,7 +112,7 @@
     }
   ],
   "relative": {
-    "schema_version": 4,
+    "schema_version": 7,
     "type": "relative_ranges",
     "ranges": {
       "tape_speed": {
@@ -123,7 +124,7 @@
         "max": 1500.0
       },
       "perp_imbalance": {
-        "max": 2.5
+        "max": 1.0
       },
       "premium": {
         "window_minutes": 7200,

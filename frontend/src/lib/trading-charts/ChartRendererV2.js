@@ -16,7 +16,7 @@ import { DeviationBands } from './DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from './IndependentAnchoredVwap.js';
 import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
 import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
-import { PremiumIndicator } from './indicators/PremiumIndicator.js';
+import { LeverageExhaustionIndicator } from './indicators/LeverageExhaustionIndicator.js';
 import { VolumeProfileRenderer } from './VolumeProfileRenderer.js';
 import { UsSessionRangeRenderer } from './UsSessionRangeRenderer.js';
 
@@ -32,13 +32,13 @@ const PANEL_CONFIG = {
 	price: { ratio: 0.73 },
 	tapeSpeed: { ratio: 0.09 },
 	perpImbalance: { ratio: 0.09 },
-	premium: { ratio: 0.09 }
+	leverageExhaustion: { ratio: 0.09 }
 };
 
 const INDICATOR_LABELS = {
 	tapeSpeed: 'Tape Speed',
-	perpImbalance: 'Perp–Spot Flow Imbalance  ·  Open Interest',
-	premium: 'USD Premium'
+	perpImbalance: 'Perp–Spot Reversal (3h / 5d)  ·  Open Interest',
+	leverageExhaustion: 'Leverage Exhaustion (15m / 5d)'
 };
 
 export class ChartRendererV2 {
@@ -117,10 +117,9 @@ export class ChartRendererV2 {
 				rightMargin: this.rightMargin,
 				valueBoxColor: config.perpImbalanceValueColor || '#3730a3'
 			}),
-			premium: new PremiumIndicator({
+			leverageExhaustion: new LeverageExhaustionIndicator({
 				rightMargin: this.rightMargin,
-				lineColor: config.premiumLineColor || '#5fa36d',
-				valueBoxColor: config.premiumValueColor || '#115e59'
+				valueBoxColor: config.leverageExhaustionValueColor || '#1e3a8a'
 			})
 		};
 
@@ -179,14 +178,14 @@ export class ChartRendererV2 {
 				y: Math.floor(this.height * (PANEL_CONFIG.price.ratio + PANEL_CONFIG.tapeSpeed.ratio)),
 				height: Math.floor(this.height * PANEL_CONFIG.perpImbalance.ratio)
 			},
-			premium: {
+			leverageExhaustion: {
 				y: Math.floor(
 					this.height *
 						(PANEL_CONFIG.price.ratio +
 							PANEL_CONFIG.tapeSpeed.ratio +
 							PANEL_CONFIG.perpImbalance.ratio)
 				),
-				height: Math.floor(this.height * PANEL_CONFIG.premium.ratio)
+				height: Math.floor(this.height * PANEL_CONFIG.leverageExhaustion.ratio)
 			}
 		};
 	}
@@ -244,8 +243,7 @@ export class ChartRendererV2 {
 		}
 	}
 
-	setRelativeRanges(ranges) {
-		this.indicators.premium.setRange(ranges?.premium);
+	setRelativeRanges() {
 		this.render();
 	}
 
@@ -405,7 +403,7 @@ export class ChartRendererV2 {
 		this.renderPricePanel(ctx);
 		this.renderIndicatorPanel(ctx, 'tapeSpeed');
 		this.renderIndicatorPanel(ctx, 'perpImbalance');
-		this.renderIndicatorPanel(ctx, 'premium');
+		this.renderIndicatorPanel(ctx, 'leverageExhaustion');
 
 		// Copy to main canvas (atomic operation prevents flicker)
 		this.ctx.clearRect(0, 0, this.width, this.height);

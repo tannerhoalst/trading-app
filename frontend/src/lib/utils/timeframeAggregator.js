@@ -66,6 +66,10 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				relativePerpImbalance: candle.relativePerpImbalance ?? null,
 				premium: candle.premium ?? null,
 				premiumScore: candle.premiumScore ?? null,
+				buyLiquidations: candle.buyLiquidations ?? null,
+				sellLiquidations: candle.sellLiquidations ?? null,
+				buyLiquidationEvent: candle.buyLiquidationEvent ?? null,
+				sellLiquidationEvent: candle.sellLiquidationEvent ?? null,
 
 				// Deviation bands - take last values
 				vwap: candle.vwap,
@@ -100,12 +104,12 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				agg.openInterest = candle.openInterest;
 			}
 
-			// Perp imbalance is cumulative, so the last available value is authoritative.
+			// Flow heat is a rolling state observation, so the last available value is authoritative.
 			if (candle.perpImbalance !== undefined && candle.perpImbalance !== null) {
 				agg.perpImbalance = candle.perpImbalance;
 			}
 
-			// Relative imbalance follows the same last-observation rule.
+			// The bounded render score follows the same last-observation rule.
 			if (candle.relativePerpImbalance !== undefined && candle.relativePerpImbalance !== null) {
 				agg.relativePerpImbalance = candle.relativePerpImbalance;
 			}
@@ -116,6 +120,20 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			}
 			if (candle.premiumScore !== undefined && candle.premiumScore !== null) {
 				agg.premiumScore = candle.premiumScore;
+			}
+
+			// Liquidation totals are cumulative session state, so the closing observation is used.
+			if (candle.buyLiquidations !== undefined && candle.buyLiquidations !== null) {
+				agg.buyLiquidations = candle.buyLiquidations;
+			}
+			if (candle.sellLiquidations !== undefined && candle.sellLiquidations !== null) {
+				agg.sellLiquidations = candle.sellLiquidations;
+			}
+			if (candle.buyLiquidationEvent !== undefined && candle.buyLiquidationEvent !== null) {
+				agg.buyLiquidationEvent = (agg.buyLiquidationEvent ?? 0) + candle.buyLiquidationEvent;
+			}
+			if (candle.sellLiquidationEvent !== undefined && candle.sellLiquidationEvent !== null) {
+				agg.sellLiquidationEvent = (agg.sellLiquidationEvent ?? 0) + candle.sellLiquidationEvent;
 			}
 
 			// Deviation bands - take last values

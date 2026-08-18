@@ -7,6 +7,10 @@ use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
 
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_REQUEST_ATTEMPTS: usize = 3;
+const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone, Copy)]
 pub enum MarketKind {
     Spot,
@@ -50,6 +54,7 @@ struct BinanceHistoricalTrade {
 pub struct HistoricalDataFetcher {
     circuit_breaker: Arc<CircuitBreaker>,
     metrics: Arc<MetricsCollector>,
+    client: reqwest::Client,
     api_base_url: String,
     market: MarketKind,
 }
@@ -61,9 +66,34 @@ impl HistoricalDataFetcher {
         metrics: Arc<MetricsCollector>,
         api_base_url: String,
     ) -> Self {
+        Self::with_request_timeout(
+            market,
+            circuit_breaker,
+            metrics,
+            api_base_url,
+            DEFAULT_REQUEST_TIMEOUT,
+        )
+    }
+
+    pub fn with_request_timeout(
+        market: MarketKind,
+        circuit_breaker: Arc<CircuitBreaker>,
+        metrics: Arc<MetricsCollector>,
+        api_base_url: String,
+        request_timeout: Duration,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(request_timeout)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "failed to configure Binance HTTP client; using defaults");
+                reqwest::Client::new()
+            });
         Self {
             circuit_breaker,
             metrics,
+            client,
             api_base_url,
             market,
         }
@@ -72,6 +102,11 @@ impl HistoricalDataFetcher {
     #[must_use]
     pub fn api_base_url(&self) -> &str {
         &self.api_base_url
+    }
+
+    #[must_use]
+    pub(crate) fn http_client(&self) -> &reqwest::Client {
+        &self.client
     }
 
     /// Fetch historical trades for a given time range
@@ -180,39 +215,7 @@ impl HistoricalDataFetcher {
             limit
         );
 
-        let start = std::time::Instant::now();
-        let client = reqwest::Client::new();
-
-        let response = client
-            .get(&url)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-
-        let status = response.status().as_u16();
-        let duration_ms = start.elapsed().as_millis() as f64;
-
-        self.metrics
-            .record_api_request(self.market.agg_trades_path(), "GET", duration_ms, status);
-
-        if !response.status().is_success() {
-            if status == 429 {
-                return Err(TradingError::RateLimitExceeded(
-                    "Binance API rate limit exceeded (1200/60s)".to_string(),
-                ));
-            }
-
-            return Err(TradingError::ApiError(format!(
-                "Failed to fetch recent trades from Binance: {}",
-                response.status()
-            )));
-        }
-
-        let binance_trades: Vec<BinanceHistoricalTrade> = response
-            .json()
-            .await
-            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+        let binance_trades = self.fetch_trades_url(&url).await?;
 
         let mut trades = Vec::with_capacity(binance_trades.len());
         for trade in binance_trades {
@@ -247,41 +250,7 @@ impl HistoricalDataFetcher {
             end_time
         );
 
-        let start = std::time::Instant::now();
-        let client = reqwest::Client::new();
-
-        let response = client
-            .get(&url)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
-
-        let status = response.status().as_u16();
-        let duration_ms = start.elapsed().as_millis() as f64;
-
-        // Record metrics
-        self.metrics
-            .record_api_request(self.market.agg_trades_path(), "GET", duration_ms, status);
-
-        if !response.status().is_success() {
-            // Check for rate limiting
-            if status == 429 {
-                return Err(TradingError::RateLimitExceeded(
-                    "Binance API rate limit exceeded (1200/60s)".to_string(),
-                ));
-            }
-
-            return Err(TradingError::ApiError(format!(
-                "Failed to fetch historical data from Binance: {}",
-                response.status()
-            )));
-        }
-
-        let binance_trades: Vec<BinanceHistoricalTrade> = response
-            .json()
-            .await
-            .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
+        let binance_trades = self.fetch_trades_url(&url).await?;
 
         tracing::debug!(
             "Fetched {} historical trades from {} to {}",
@@ -313,35 +282,64 @@ impl HistoricalDataFetcher {
     }
 
     async fn fetch_trades_url(&self, url: &str) -> Result<Vec<BinanceHistoricalTrade>> {
-        let start = std::time::Instant::now();
-        let response = reqwest::Client::new()
-            .get(url)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|error| TradingError::ApiError(format!("Request failed: {error}")))?;
-        let status = response.status().as_u16();
-        self.metrics.record_api_request(
-            self.market.agg_trades_path(),
-            "GET",
-            start.elapsed().as_millis() as f64,
-            status,
-        );
-        if !response.status().is_success() {
-            if status == 429 {
+        let mut retry_delay = INITIAL_RETRY_DELAY;
+        for attempt in 1..=MAX_REQUEST_ATTEMPTS {
+            let start = std::time::Instant::now();
+            let response = match self.client.get(url).send().await {
+                Ok(response) => response,
+                Err(error)
+                    if attempt < MAX_REQUEST_ATTEMPTS
+                        && (error.is_timeout() || error.is_connect()) =>
+                {
+                    tracing::debug!(
+                        attempt,
+                        max_attempts = MAX_REQUEST_ATTEMPTS,
+                        retry_delay_ms = retry_delay.as_millis(),
+                        %error,
+                        "transient Binance aggregate-trade request failure; retrying"
+                    );
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = retry_delay.saturating_mul(2);
+                    continue;
+                }
+                Err(error) => {
+                    return Err(TradingError::ApiError(format!("Request failed: {error}")));
+                }
+            };
+            let status = response.status();
+            self.metrics.record_api_request(
+                self.market.agg_trades_path(),
+                "GET",
+                start.elapsed().as_millis() as f64,
+                status.as_u16(),
+            );
+            if status.as_u16() == 429 {
                 return Err(TradingError::RateLimitExceeded(
                     "Binance aggregate-trade rate limit exceeded".to_string(),
                 ));
             }
-            return Err(TradingError::ApiError(format!(
-                "Failed to fetch historical data from Binance: {}",
-                response.status()
-            )));
+            if status.is_server_error() && attempt < MAX_REQUEST_ATTEMPTS {
+                tracing::debug!(
+                    attempt,
+                    max_attempts = MAX_REQUEST_ATTEMPTS,
+                    retry_delay_ms = retry_delay.as_millis(),
+                    %status,
+                    "transient Binance aggregate-trade response; retrying"
+                );
+                tokio::time::sleep(retry_delay).await;
+                retry_delay = retry_delay.saturating_mul(2);
+                continue;
+            }
+            if !status.is_success() {
+                return Err(TradingError::ApiError(format!(
+                    "Failed to fetch historical data from Binance: {status}"
+                )));
+            }
+            return response.json().await.map_err(|error| {
+                TradingError::ApiError(format!("Invalid Binance response: {error}"))
+            });
         }
-        response
-            .json()
-            .await
-            .map_err(|error| TradingError::ApiError(format!("Invalid Binance response: {error}")))
+        unreachable!("request retry loop always returns on its final attempt")
     }
 
     /// Fill data gap with historical trades
@@ -432,6 +430,20 @@ impl HistoricalDataFetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn read_request(stream: &mut tokio::net::TcpStream) {
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 512];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+    }
 
     #[tokio::test]
     async fn test_gap_detection() {
@@ -452,5 +464,42 @@ mod tests {
         // Large gap should return error
         let result = fetcher.fill_gap("BTCUSDT", 1000, 3700000).await;
         assert!(matches!(result, Err(TradingError::DataGap(_, _))));
+    }
+
+    #[tokio::test]
+    async fn retries_transient_server_errors_without_restarting_the_fetch() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            read_request(&mut first).await;
+            first
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+
+            let (mut second, _) = listener.accept().await.unwrap();
+            read_request(&mut second).await;
+            let body = br#"[{"a":1,"p":"100.00","q":"0.01","T":1234,"m":false}]"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            second.write_all(response.as_bytes()).await.unwrap();
+            second.write_all(body).await.unwrap();
+        });
+
+        let fetcher = HistoricalDataFetcher::with_request_timeout(
+            MarketKind::Spot,
+            Arc::new(CircuitBreaker::new("retry-test")),
+            Arc::new(MetricsCollector::new()),
+            format!("http://{address}"),
+            Duration::from_secs(1),
+        );
+        let trades = fetcher.fetch_recent_trades("BTCUSDT", 1).await.unwrap();
+
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].timestamp, 1234);
+        server.await.unwrap();
     }
 }

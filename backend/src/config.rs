@@ -4,6 +4,22 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::path::PathBuf;
 
+fn default_flow_imbalance_bar_minutes() -> usize {
+    5
+}
+
+fn default_flow_imbalance_lookback_bars() -> usize {
+    1_440
+}
+
+fn default_flow_imbalance_fast_bars() -> usize {
+    36
+}
+
+fn default_binance_rest_request_timeout_secs() -> u64 {
+    30
+}
+
 /// Main configuration for the trading backend
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +58,8 @@ pub struct BinanceConfig {
     pub reconnect_backoff_factor: f64,
     pub reconnect_reset_after_secs: u64,
     pub connection_timeout_secs: u64,
+    #[serde(default = "default_binance_rest_request_timeout_secs")]
+    pub rest_request_timeout_secs: u64,
     pub pong_timeout_secs: u64,
     pub max_backfill_window_ms: u64,
 }
@@ -137,6 +155,12 @@ pub struct TradingConfig {
     pub volume_profile_value_area_pct: f64,
     pub usd_premium_window_minutes: usize,
     pub usd_premium_min_samples: usize,
+    #[serde(default = "default_flow_imbalance_bar_minutes")]
+    pub flow_imbalance_bar_minutes: usize,
+    #[serde(default = "default_flow_imbalance_lookback_bars")]
+    pub flow_imbalance_lookback_bars: usize,
+    #[serde(default = "default_flow_imbalance_fast_bars")]
+    pub flow_imbalance_fast_bars: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +202,7 @@ impl Default for Config {
                 reconnect_backoff_factor: 2.0,
                 reconnect_reset_after_secs: 600,
                 connection_timeout_secs: 30,
+                rest_request_timeout_secs: default_binance_rest_request_timeout_secs(),
                 pong_timeout_secs: 10,
                 max_backfill_window_ms: 3_600_000,
             },
@@ -222,6 +247,9 @@ impl Default for Config {
                 volume_profile_value_area_pct: 70.0,
                 usd_premium_window_minutes: 5 * 24 * 60,
                 usd_premium_min_samples: 20,
+                flow_imbalance_bar_minutes: default_flow_imbalance_bar_minutes(),
+                flow_imbalance_lookback_bars: default_flow_imbalance_lookback_bars(),
+                flow_imbalance_fast_bars: default_flow_imbalance_fast_bars(),
             },
             data_management: DataManagementConfig {
                 enable_daily_reconciliation: true,
@@ -451,6 +479,7 @@ impl Config {
             || self.binance.reconnect_backoff_factor < 1.0
             || self.binance.heartbeat_interval_secs == 0
             || self.binance.connection_timeout_secs == 0
+            || self.binance.rest_request_timeout_secs == 0
             || self.binance.pong_timeout_secs == 0
             || self.binance.max_backfill_window_ms == 0
         {
@@ -538,6 +567,18 @@ impl Config {
         {
             return Err(TradingError::ConfigError(
                 "trading.usd_premium_window_minutes must be between 60 and 10080, and usd_premium_min_samples must be between 2 and that window"
+                    .to_string(),
+            ));
+        }
+        if self.trading.flow_imbalance_bar_minutes == 0
+            || self.trading.flow_imbalance_bar_minutes > 60
+            || self.trading.flow_imbalance_lookback_bars < 12
+            || self.trading.flow_imbalance_lookback_bars > 10_080
+            || self.trading.flow_imbalance_fast_bars == 0
+            || self.trading.flow_imbalance_fast_bars > self.trading.flow_imbalance_lookback_bars
+        {
+            return Err(TradingError::ConfigError(
+                "flow-imbalance bars must be 1-60 minutes with a 12-10080 bar lookback and a fast window between 1 and the lookback"
                     .to_string(),
             ));
         }

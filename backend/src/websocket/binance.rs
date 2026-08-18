@@ -1018,9 +1018,10 @@ async fn fetch_spot_depth_snapshot(ctx: &BinanceContext) -> Result<DepthSnapshot
     ctx.api_breaker
         .call(|| async {
             let started = Instant::now();
-            let response = reqwest::Client::new()
+            let response = ctx
+                .spot_fetcher
+                .http_client()
                 .get(&url)
-                .timeout(Duration::from_secs(10))
                 .send()
                 .await
                 .map_err(|err| TradingError::ApiError(format!("Depth snapshot failed: {err}")))?;
@@ -1865,8 +1866,8 @@ async fn trigger_previous_day_reconciliation(
                 *marker = Some(previous_day);
             }
             Err(e) => {
-                error!(
-                    "Failed to reconcile previous day {} trades: {}",
+                warn!(
+                    "Previous-day trade reconciliation attempt for {} failed; the next schedule or spot reconnect will retry: {}",
                     previous_day, e
                 );
                 send_system_event(
@@ -2134,6 +2135,7 @@ async fn broadcast_all_updates(ctx: &BinanceContext, total_data: &TotalData) {
     let imbalance_msg = WebSocketMessage::ImbalanceUpdate {
         time,
         value: total_data.imbalance.perp_imbalance,
+        normalized_score: total_data.imbalance.relative_perp_imbalance,
         perp_delta: total_data.imbalance.perp_volume_delta,
         spot_delta: total_data.imbalance.spot_volume_delta,
     };
@@ -2250,10 +2252,10 @@ async fn fetch_current_open_interest(ctx: &BinanceContext) -> Result<f64> {
             let timer = PerfTimer::new("binance_api_open_interest");
             let start = Instant::now();
 
-            let client = reqwest::Client::new();
-            let response = client
+            let response = ctx
+                .futures_fetcher
+                .http_client()
                 .get(&url)
-                .timeout(Duration::from_secs(ctx.binance.connection_timeout_secs))
                 .send()
                 .await
                 .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
@@ -2330,10 +2332,10 @@ async fn fetch_open_interest_history(
             .call(|| async {
                 let timer = PerfTimer::new("binance_api_open_interest_hist");
                 let start = Instant::now();
-                let client = reqwest::Client::new();
-                let response = client
+                let response = ctx
+                    .futures_fetcher
+                    .http_client()
                     .get(&url)
-                    .timeout(Duration::from_secs(ctx.binance.connection_timeout_secs))
                     .send()
                     .await
                     .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
@@ -2558,9 +2560,10 @@ async fn fetch_futures_price_klines(
             .api_breaker
             .call(|| async {
                 let started = Instant::now();
-                let response = reqwest::Client::new()
+                let response = ctx
+                    .futures_fetcher
+                    .http_client()
                     .get(&url)
-                    .timeout(Duration::from_secs(10))
                     .send()
                     .await
                     .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
@@ -2684,9 +2687,10 @@ async fn fetch_spot_price_klines(
             .api_breaker
             .call(|| async {
                 let started = Instant::now();
-                let response = reqwest::Client::new()
+                let response = ctx
+                    .spot_fetcher
+                    .http_client()
                     .get(&url)
-                    .timeout(Duration::from_secs(10))
                     .send()
                     .await
                     .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
@@ -2792,15 +2796,19 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
     let end_time = (now / MINUTE_MS)
         .saturating_mul(MINUTE_MS)
         .saturating_sub(1);
-    let start_time = {
+    let (chart_start_time, flow_history_start_time) = {
         let builder = ctx.builder.lock().await;
-        builder.session_start_for(end_time)
+        let chart_start = builder.session_start_for(end_time);
+        (
+            chart_start,
+            chart_start.saturating_sub(builder.flow_warmup_millis()),
+        )
     };
     let (futures_result, spot_result, oi_result, usd_spot_result) = tokio::join!(
-        fetch_futures_price_klines(ctx, start_time, end_time),
-        fetch_spot_price_klines(ctx, start_time, end_time),
-        fetch_open_interest_history(ctx, start_time, end_time),
-        fetch_bitstamp_usd_spot_history(ctx, start_time, end_time),
+        fetch_futures_price_klines(ctx, flow_history_start_time, end_time),
+        fetch_spot_price_klines(ctx, flow_history_start_time, end_time),
+        fetch_open_interest_history(ctx, chart_start_time, end_time),
+        fetch_bitstamp_usd_spot_history(ctx, chart_start_time, end_time),
     );
     let futures = futures_result?;
     if futures.is_empty() {
@@ -2836,17 +2844,24 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
     let latest_spot_close = spot.last().map(|minute| minute.candle.close).unwrap_or(0.0);
     let remote_rows = {
         let mut builder = ctx.builder.lock().await;
-        builder.enriched_history_snapshot(&futures, &spot, &open_interest, &usd_premium)
+        builder.enriched_history_snapshot_since(
+            &futures,
+            &spot,
+            &open_interest,
+            &usd_premium,
+            chart_start_time,
+        )
     };
     let data_dir = {
         let storage = ctx.storage.lock().await;
         storage.data_dir()
     };
-    let path = crate::history_state::minute_rows_path(&data_dir, start_time);
-    let mut persisted = crate::history_state::load(&path, start_time).unwrap_or_else(|error| {
-        warn!(%error, path = %path.display(), "persisted minute history unavailable");
-        Vec::new()
-    });
+    let path = crate::history_state::minute_rows_path(&data_dir, chart_start_time);
+    let mut persisted =
+        crate::history_state::load(&path, chart_start_time).unwrap_or_else(|error| {
+            warn!(%error, path = %path.display(), "persisted minute history unavailable");
+            Vec::new()
+        });
     let in_memory_live = {
         let buffer = ctx.buffer.lock().await;
         buffer
@@ -2902,10 +2917,10 @@ async fn fetch_spot_book_ticker(ctx: &BinanceContext) -> Result<BookTickerUpdate
         .call(|| async {
             let timer = PerfTimer::new("binance_api_spot_book_ticker");
             let start = Instant::now();
-            let client = reqwest::Client::new();
-            let response = client
+            let response = ctx
+                .spot_fetcher
+                .http_client()
                 .get(&url)
-                .timeout(Duration::from_secs(5))
                 .send()
                 .await
                 .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
@@ -2983,10 +2998,10 @@ async fn fetch_futures_book_ticker(ctx: &BinanceContext) -> Result<BookTickerUpd
         .call(|| async {
             let timer = PerfTimer::new("binance_api_futures_book_ticker");
             let start = Instant::now();
-            let client = reqwest::Client::new();
-            let response = client
+            let response = ctx
+                .futures_fetcher
+                .http_client()
                 .get(&url)
-                .timeout(Duration::from_secs(5))
                 .send()
                 .await
                 .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))?;
@@ -3153,7 +3168,10 @@ async fn seed_spot_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mpsc::S
                 }
             }
         }
-        Err(e) => warn!("[SPOT] Failed to seed book ticker: {}", e),
+        Err(e) => info!(
+            "[SPOT] REST book-ticker seed unavailable; continuing with the live stream: {}",
+            e
+        ),
     }
 }
 
@@ -3206,7 +3224,10 @@ async fn seed_futures_book_ticker(ctx: Arc<BinanceContext>, book_ticker_tx: mpsc
                 }
             }
         }
-        Err(e) => warn!("[FUTURES] Failed to seed book ticker: {}", e),
+        Err(e) => info!(
+            "[FUTURES] REST book-ticker seed unavailable; continuing with the live stream: {}",
+            e
+        ),
     }
 }
 

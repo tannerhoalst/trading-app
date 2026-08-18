@@ -23,7 +23,6 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 		this.valueBoxColor = options.valueBoxColor || '#3730a3';
 		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
 		this.regimeOptions = {
-			neutralThreshold: options.neutralThreshold ?? 0.6,
 			exponent: options.regimeExponent ?? 2,
 			maximumOpacity: options.maximumRegimeOpacity ?? 0.78
 		};
@@ -134,8 +133,7 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 		}
 		// Don't use defaults for OI - only render if we have actual data
 
-		// Render only statistically strong imbalance regimes. Neutral and unavailable bars inherit the
-		// black pane background so ordinary fluctuations cannot masquerade as a signal.
+		// Render the robust five-day relative-flow spectrum as a continuous background heat map.
 		for (let i = 0; i < data.length; i++) {
 			const bar = data[i];
 			const actualIndex = startIndex + i;
@@ -193,19 +191,6 @@ export class PerpImbalanceIndicator extends IndicatorRenderer {
 			}
 		}
 
-		ctx.restore();
-
-		// Draw midline (zero line for imbalance)
-		const midY = y + height / 2;
-		ctx.save();
-		ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-		ctx.lineWidth = 1;
-		ctx.setLineDash([2, 2]);
-		ctx.beginPath();
-		ctx.moveTo(x, midY);
-		ctx.lineTo(x + chartWidth, midY);
-		ctx.stroke();
-		ctx.setLineDash([]);
 		ctx.restore();
 
 		// Render Y-axis

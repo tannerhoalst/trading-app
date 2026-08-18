@@ -151,6 +151,12 @@ export class DataSeries {
 				targetBar.relativePerpImbalance = bar.relativePerpImbalance;
 			if (bar.premium !== undefined) targetBar.premium = bar.premium;
 			if (bar.premiumScore !== undefined) targetBar.premiumScore = bar.premiumScore;
+			if (bar.buyLiquidations !== undefined) targetBar.buyLiquidations = bar.buyLiquidations;
+			if (bar.sellLiquidations !== undefined) targetBar.sellLiquidations = bar.sellLiquidations;
+			if (bar.buyLiquidationEvent !== undefined)
+				targetBar.buyLiquidationEvent = bar.buyLiquidationEvent;
+			if (bar.sellLiquidationEvent !== undefined)
+				targetBar.sellLiquidationEvent = bar.sellLiquidationEvent;
 
 			this.notifyUpdate('updateBar', targetIndex);
 			return targetIndex;
@@ -188,6 +194,12 @@ export class DataSeries {
 				existingBar.relativePerpImbalance = bar.relativePerpImbalance;
 			if (bar.premium !== undefined) existingBar.premium = bar.premium;
 			if (bar.premiumScore !== undefined) existingBar.premiumScore = bar.premiumScore;
+			if (bar.buyLiquidations !== undefined) existingBar.buyLiquidations = bar.buyLiquidations;
+			if (bar.sellLiquidations !== undefined) existingBar.sellLiquidations = bar.sellLiquidations;
+			if (bar.buyLiquidationEvent !== undefined)
+				existingBar.buyLiquidationEvent = bar.buyLiquidationEvent;
+			if (bar.sellLiquidationEvent !== undefined)
+				existingBar.sellLiquidationEvent = bar.sellLiquidationEvent;
 			if (bar.vwap !== undefined) existingBar.vwap = bar.vwap;
 			if (bar.bandStd !== undefined) existingBar.bandStd = bar.bandStd;
 			if (bar.upperBand !== undefined) existingBar.upperBand = bar.upperBand;
@@ -215,6 +227,11 @@ export class DataSeries {
 				bar.relativePerpImbalance !== undefined ? bar.relativePerpImbalance : null,
 			premium: bar.premium !== undefined ? bar.premium : null,
 			premiumScore: bar.premiumScore !== undefined ? bar.premiumScore : null,
+			buyLiquidations: bar.buyLiquidations !== undefined ? bar.buyLiquidations : null,
+			sellLiquidations: bar.sellLiquidations !== undefined ? bar.sellLiquidations : null,
+			buyLiquidationEvent: bar.buyLiquidationEvent !== undefined ? bar.buyLiquidationEvent : null,
+			sellLiquidationEvent:
+				bar.sellLiquidationEvent !== undefined ? bar.sellLiquidationEvent : null,
 			vwap: bar.vwap !== undefined ? bar.vwap : null,
 			bandStd: bar.bandStd !== undefined ? bar.bandStd : null,
 			upperBand: bar.upperBand !== undefined ? bar.upperBand : null,
@@ -365,6 +382,10 @@ export class DataSeries {
 				perpImbalance: bar.imbalance?.perp_imbalance || bar.perp_imbalance || null,
 				premium: bar.premium?.basis_bps ?? bar.premium ?? null,
 				premiumScore: bar.premium?.normalized_score ?? bar.premiumScore ?? null,
+				buyLiquidations: bar.liquidations?.buy_liquidations ?? bar.buyLiquidations ?? null,
+				sellLiquidations: bar.liquidations?.sell_liquidations ?? bar.sellLiquidations ?? null,
+				buyLiquidationEvent: bar.buyLiquidationEvent ?? null,
+				sellLiquidationEvent: bar.sellLiquidationEvent ?? null,
 				// Bands
 				vwap: bar.bands?.vwap || null,
 				bandStd: bar.bands?.std ?? null,
@@ -458,6 +479,10 @@ export class DataSeries {
 						relativePerpImbalance: null,
 						premium: lastBar.premium, // Carry forward premium
 						premiumScore: lastBar.premiumScore,
+						buyLiquidations: lastBar.buyLiquidations,
+						sellLiquidations: lastBar.sellLiquidations,
+						buyLiquidationEvent: null,
+						sellLiquidationEvent: null,
 						vwap: lastBar.vwap,
 						bandStd: lastBar.bandStd,
 						upperBand: lastBar.upperBand,

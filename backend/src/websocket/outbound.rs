@@ -122,13 +122,14 @@ pub enum WebSocketMessage {
         value: u64, // Raw trade count
     },
 
-    /// Sent when perp imbalance changes (raw values only)
+    /// Sent when the continuous perp/spot reversal confidence changes.
     #[serde(rename = "imbalance")]
     ImbalanceUpdate {
         time: u64,
-        value: f64,      // Actual imbalance value
-        perp_delta: f64, // Current candle perp volume delta
-        spot_delta: f64, // Current candle spot volume delta
+        value: f64,            // Raw fast-window opposing-flow state
+        normalized_score: f64, // Continuous signed reversal confidence in [-1, 1]
+        perp_delta: f64,       // Current candle perp volume delta
+        spot_delta: f64,       // Current candle spot volume delta
     },
 
     /// Sent when deviation bands update (on candle close)
@@ -161,7 +162,7 @@ pub enum WebSocketMessage {
     },
 }
 
-pub const WS_SCHEMA_VERSION: u16 = 4;
+pub const WS_SCHEMA_VERSION: u16 = 7;
 
 #[derive(Serialize)]
 struct VersionedMessage<'a> {
@@ -593,7 +594,8 @@ mod tests {
             },
             WebSocketMessage::ImbalanceUpdate {
                 time: 1700000060000,
-                value: 1.25,
+                value: 12.5,
+                normalized_score: 0.625,
                 perp_delta: 0.5,
                 spot_delta: -0.25,
             },
@@ -646,7 +648,7 @@ mod tests {
                     min: 900.0,
                     max: 1500.0,
                 },
-                perp_imbalance: AbsoluteRange { max: 2.5 },
+                perp_imbalance: AbsoluteRange { max: 1.0 },
                 premium: UsdPremiumWindow {
                     window_minutes: 7200,
                     minimum_samples: 20,

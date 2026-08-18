@@ -48,7 +48,7 @@ pub struct CurrentRanges {
 ///
 /// # Relative Value Calculations
 /// - `relative_tape_speed`: 0-100 scale, (value - min) / (max - min) * 100
-/// - `relative_perp_imbalance`: -1 to 1 scale, preserves sign, normalized by max absolute value
+/// - `relative_perp_imbalance`: the flow engine's robust five-day relative score in [-1, 1]
 /// - `relative_open_interest`: 0-100 scale, (value - min) / (max - min) * 100
 /// - `premium.normalized_score`: -1 to 1 causal rank in the trailing USD-premium window
 ///
@@ -121,18 +121,13 @@ impl RollingWeeklyData {
     }
 
     fn recalc_perp_relative(&mut self) {
-        let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
         for item_opt in self.data.iter_mut().filter_map(|opt| opt.as_mut()) {
             if !item_opt.provenance.perp_imbalance.is_available() {
                 item_opt.imbalance.relative_perp_imbalance = 0.0;
                 continue;
             }
-            item_opt.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
-                // Preserve sign, normalize to -1 to 1 range
-                item_opt.imbalance.perp_imbalance / global_perp_max
-            } else {
-                0.0
-            };
+            item_opt.imbalance.relative_perp_imbalance =
+                item_opt.imbalance.relative_perp_imbalance.clamp(-1.0, 1.0);
         }
     }
 
@@ -344,12 +339,8 @@ impl RollingWeeklyData {
 
         if let Some(stored) = self.data[index].as_mut() {
             if has_perp && !old_perp_extreme && !new_perp_extreme {
-                let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
-                stored.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
-                    stored.imbalance.perp_imbalance / global_perp_max
-                } else {
-                    0.0
-                };
+                stored.imbalance.relative_perp_imbalance =
+                    stored.imbalance.relative_perp_imbalance.clamp(-1.0, 1.0);
             }
             if has_oi && !old_oi_extreme && !new_oi_extreme {
                 let (oi_min, _) = self.open_interest_tree.query_min();
@@ -485,12 +476,8 @@ impl RollingWeeklyData {
 
         if let Some(stored) = self.data[idx].as_mut() {
             if has_perp && !old_perp_extreme && !new_perp_extreme {
-                let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
-                stored.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
-                    stored.imbalance.perp_imbalance / global_perp_max
-                } else {
-                    0.0
-                };
+                stored.imbalance.relative_perp_imbalance =
+                    stored.imbalance.relative_perp_imbalance.clamp(-1.0, 1.0);
             }
             if has_oi && !old_oi_extreme && !new_oi_extreme {
                 let (oi_min, _) = self.open_interest_tree.query_min();
@@ -527,7 +514,7 @@ impl RollingWeeklyData {
             tape_speed_max: ts_max,
             oi_min: if oi_min.is_finite() { oi_min } else { 0.0 },
             oi_max: if oi_max.is_finite() { oi_max } else { 0.0 },
-            perp_imbalance_max: if perp_max.is_finite() { perp_max } else { 0.0 },
+            perp_imbalance_max: if perp_max.is_finite() { 1.0 } else { 0.0 },
             usd_premium_window_minutes: self.usd_premium_window_minutes,
             usd_premium_min_samples: self.usd_premium_min_samples,
         }
@@ -535,14 +522,10 @@ impl RollingWeeklyData {
 
     /// Calculate relative values for a given TotalData without modifying the buffer
     pub fn calculate_relative_values(&self, mut item: TotalData) -> TotalData {
-        // Calculate relative perp imbalance
+        // Preserve the causal score produced by the flow engine; only enforce its wire bounds.
         if item.provenance.perp_imbalance.is_available() {
-            let (global_perp_max, _) = self.perp_imbalance_tree.query_max();
-            item.imbalance.relative_perp_imbalance = if global_perp_max != 0.0 {
-                item.imbalance.perp_imbalance / global_perp_max
-            } else {
-                0.0
-            };
+            item.imbalance.relative_perp_imbalance =
+                item.imbalance.relative_perp_imbalance.clamp(-1.0, 1.0);
         }
 
         // Calculate relative open interest
@@ -802,7 +785,7 @@ mod tests {
             },
             imbalance: PerpImbalance {
                 perp_imbalance,
-                relative_perp_imbalance: 0.0,
+                relative_perp_imbalance: perp_imbalance.clamp(-1.0, 1.0),
                 open_interest,
                 relative_open_interest: 0.0,
                 perp_volume_delta: 0.0,
@@ -830,14 +813,12 @@ mod tests {
             return;
         }
 
-        let mut perp_max = 0.0f64;
         let mut ts_min = u64::MAX;
         let mut ts_max = 0u64;
         let mut oi_min = f64::INFINITY;
         let mut oi_max = -f64::INFINITY;
 
         for item in &data {
-            perp_max = perp_max.max(item.imbalance.perp_imbalance.abs());
             ts_min = ts_min.min(item.tape.number_of_trades);
             ts_max = ts_max.max(item.tape.number_of_trades);
             oi_min = oi_min.min(item.imbalance.open_interest);
@@ -845,11 +826,7 @@ mod tests {
         }
 
         for (index, item) in data.iter().enumerate() {
-            let expected_perp = if perp_max != 0.0 {
-                item.imbalance.perp_imbalance / perp_max
-            } else {
-                0.0
-            };
+            let expected_perp = item.imbalance.perp_imbalance.clamp(-1.0, 1.0);
             let expected_open_interest = if oi_max > oi_min {
                 (item.imbalance.open_interest - oi_min) / (oi_max - oi_min) * 100.0
             } else {
@@ -906,8 +883,20 @@ mod tests {
         let live_ranges = buffer.get_current_ranges();
         assert_eq!(live_ranges.tape_speed_max, 42);
         assert_eq!(live_ranges.oi_min, 109_000.0);
-        assert_eq!(live_ranges.perp_imbalance_max, 250.0);
+        assert_eq!(live_ranges.perp_imbalance_max, 1.0);
         assert_eq!(live_ranges.usd_premium_window_minutes, 5 * 24 * 60);
+    }
+
+    #[test]
+    fn flow_engine_relative_score_is_preserved_independently_of_raw_state() {
+        let mut buffer = RollingWeeklyData::new();
+        let mut row = make_total_data(1, 10, 25.0, 100_000.0, 1.0);
+        row.imbalance.relative_perp_imbalance = -0.35;
+        buffer.push(row);
+
+        let stored = buffer.get_all_data();
+        assert_eq!(stored[0].imbalance.perp_imbalance, 25.0);
+        assert_eq!(stored[0].imbalance.relative_perp_imbalance, -0.35);
     }
 
     #[test]

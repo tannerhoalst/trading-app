@@ -6,10 +6,20 @@ use crate::math::types::{
 };
 use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
 const FLOW_CHECKPOINT_SCHEMA_VERSION: u16 = 2;
+const DEFAULT_FLOW_IMBALANCE_BAR_MINUTES: usize = 5;
+const DEFAULT_FLOW_IMBALANCE_LOOKBACK_BARS: usize = 1_440;
+const DEFAULT_FLOW_IMBALANCE_FAST_BARS: usize = 36;
+const MIN_FLOW_BASELINE_SAMPLES: usize = 288;
+const REVERSAL_VELOCITY_LAG_BARS: usize = 3;
+const EXTREMITY_WEIGHT: f64 = 0.40;
+const OPPOSITION_WEIGHT: f64 = 0.25;
+const REVERSAL_WEIGHT: f64 = 0.25;
+const ACTIVITY_WEIGHT: f64 = 0.10;
 
 #[derive(Debug, Clone)]
 pub struct IndicatorConfig {
@@ -17,6 +27,9 @@ pub struct IndicatorConfig {
     pub spot_pressure_constant: f64,
     pub weekly_session_start_utc: NaiveTime,
     pub deviation_band_multiplier: f64,
+    pub flow_imbalance_bar_minutes: usize,
+    pub flow_imbalance_lookback_bars: usize,
+    pub flow_imbalance_fast_bars: usize,
 }
 
 impl Default for IndicatorConfig {
@@ -26,7 +39,383 @@ impl Default for IndicatorConfig {
             spot_pressure_constant: 1.0,
             weekly_session_start_utc: NaiveTime::from_hms_opt(13, 30, 0).unwrap_or_default(),
             deviation_band_multiplier: 2.5,
+            flow_imbalance_bar_minutes: DEFAULT_FLOW_IMBALANCE_BAR_MINUTES,
+            flow_imbalance_lookback_bars: DEFAULT_FLOW_IMBALANCE_LOOKBACK_BARS,
+            flow_imbalance_fast_bars: DEFAULT_FLOW_IMBALANCE_FAST_BARS,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FlowSample {
+    open_time: u64,
+    perp_delta: f64,
+    spot_delta: f64,
+    perp_quote_volume: f64,
+    spot_quote_volume: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FlowBar {
+    open_time: u64,
+    perp_delta: f64,
+    spot_delta: f64,
+    perp_quote_volume: f64,
+    spot_quote_volume: f64,
+}
+
+impl FlowBar {
+    fn add(&mut self, sample: FlowSample) {
+        self.perp_delta += sample.perp_delta;
+        self.spot_delta += sample.spot_delta;
+        self.perp_quote_volume += sample.perp_quote_volume;
+        self.spot_quote_volume += sample.spot_quote_volume;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FlowContribution {
+    open_time: u64,
+    increment: f64,
+    opposition_quality: f64,
+    activity_quality: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FlowImbalanceSnapshot {
+    raw: f64,
+    relative: f64,
+}
+
+/// Continuous perp/spot reversal confidence against a causal five-day baseline.
+///
+/// Each closed bar's signed flow is divided by that venue's trailing median activity. The two
+/// normalized legs are differenced, continuously weighted by genuine opposing pressure, and
+/// accumulated over the fast window. A causal 5th/50th/95th-percentile transform positions that
+/// fast state against the long baseline. Extremity, rolling opposition quality, rolling activity,
+/// and multi-bar reversal velocity form the public signed confidence spectrum in [-1, 1].
+#[derive(Debug, Clone)]
+struct FlowImbalanceWindow {
+    bar_seconds: u64,
+    baseline_seconds: u64,
+    fast_window_seconds: u64,
+    current_bar: Option<FlowBar>,
+    activity_bars: VecDeque<FlowBar>,
+    increments: VecDeque<FlowContribution>,
+    relative_history: VecDeque<(u64, f64)>,
+    fast_flow: f64,
+    confidence_score: f64,
+}
+
+impl FlowImbalanceWindow {
+    fn new(bar_minutes: usize, fast_bars: usize, lookback_bars: usize) -> Self {
+        let bar_seconds = (bar_minutes.max(1) as u64).saturating_mul(60);
+        Self {
+            bar_seconds,
+            baseline_seconds: bar_seconds.saturating_mul(lookback_bars.max(1) as u64),
+            fast_window_seconds: bar_seconds.saturating_mul(fast_bars.max(1) as u64),
+            current_bar: None,
+            activity_bars: VecDeque::with_capacity(lookback_bars.max(1)),
+            increments: VecDeque::with_capacity(fast_bars.max(1)),
+            relative_history: VecDeque::with_capacity(lookback_bars.max(1)),
+            fast_flow: 0.0,
+            confidence_score: 0.0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.current_bar = None;
+        self.activity_bars.clear();
+        self.increments.clear();
+        self.relative_history.clear();
+        self.fast_flow = 0.0;
+        self.confidence_score = 0.0;
+    }
+
+    fn advance_to(&mut self, open_time: u64) {
+        let next_bar_open = open_time - (open_time % self.bar_seconds);
+        if self
+            .current_bar
+            .is_some_and(|bar| bar.open_time < next_bar_open)
+        {
+            self.finalize_current_bar();
+        }
+        self.expire_before(next_bar_open);
+    }
+
+    fn push(&mut self, sample: FlowSample) {
+        self.advance_to(sample.open_time);
+        let bar_open = sample.open_time - (sample.open_time % self.bar_seconds);
+        let bar = self.current_bar.get_or_insert(FlowBar {
+            open_time: bar_open,
+            ..FlowBar::default()
+        });
+        if bar.open_time != bar_open {
+            return;
+        }
+        bar.add(sample);
+
+        if sample.open_time.saturating_add(60) >= bar_open.saturating_add(self.bar_seconds) {
+            self.finalize_current_bar();
+        }
+    }
+
+    fn snapshot(&self) -> FlowImbalanceSnapshot {
+        FlowImbalanceSnapshot {
+            raw: self.fast_flow,
+            relative: self.confidence_score,
+        }
+    }
+
+    fn finalize_current_bar(&mut self) {
+        let Some(bar) = self.current_bar.take() else {
+            return;
+        };
+        self.expire_before(bar.open_time);
+        if bar.perp_quote_volume <= 0.0 || bar.spot_quote_volume <= 0.0 {
+            self.confidence_score = 0.0;
+            return;
+        }
+
+        let perp_scale = Self::median_activity(&self.activity_bars, true)
+            .unwrap_or(bar.perp_quote_volume)
+            .max(f64::EPSILON);
+        let spot_scale = Self::median_activity(&self.activity_bars, false)
+            .unwrap_or(bar.spot_quote_volume)
+            .max(f64::EPSILON);
+        let contribution = Self::normalized_contribution(bar, perp_scale, spot_scale);
+
+        self.activity_bars.push_back(bar);
+        self.increments.push_back(contribution);
+        self.fast_flow += contribution.increment;
+        self.expire_before(bar.open_time);
+        self.confidence_score = self.continuous_confidence(self.fast_flow);
+        self.relative_history
+            .push_back((bar.open_time, self.fast_flow));
+    }
+
+    fn normalized_contribution(bar: FlowBar, perp_scale: f64, spot_scale: f64) -> FlowContribution {
+        if bar.perp_quote_volume <= 0.0
+            || bar.spot_quote_volume <= 0.0
+            || perp_scale <= 0.0
+            || spot_scale <= 0.0
+        {
+            return FlowContribution {
+                open_time: bar.open_time,
+                ..FlowContribution::default()
+            };
+        }
+        let perp_pressure = bar.perp_delta / bar.perp_quote_volume;
+        let spot_pressure = bar.spot_delta / bar.spot_quote_volume;
+        let pressure_energy = perp_pressure.powi(2) + spot_pressure.powi(2);
+        let opposition = if pressure_energy > f64::EPSILON {
+            (-2.0 * perp_pressure * spot_pressure / pressure_energy).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let activity_ratio = (bar.perp_quote_volume / perp_scale)
+            .min(bar.spot_quote_volume / spot_scale)
+            .clamp(0.0, 1.0);
+        FlowContribution {
+            open_time: bar.open_time,
+            increment: ((bar.perp_delta / perp_scale) - (bar.spot_delta / spot_scale)) * opposition
+                / 2.0,
+            opposition_quality: opposition,
+            activity_quality: activity_ratio,
+        }
+    }
+
+    fn median_activity(bars: &VecDeque<FlowBar>, perp: bool) -> Option<f64> {
+        let mut values = bars
+            .iter()
+            .map(|bar| {
+                if perp {
+                    bar.perp_quote_volume
+                } else {
+                    bar.spot_quote_volume
+                }
+            })
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .collect::<Vec<_>>();
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_unstable_by(f64::total_cmp);
+        Some(Self::quantile_sorted(&values, 0.5))
+    }
+
+    fn expire_before(&mut self, open_time: u64) {
+        let baseline_cutoff = open_time.saturating_sub(self.baseline_seconds);
+        while self
+            .activity_bars
+            .front()
+            .is_some_and(|bar| bar.open_time <= baseline_cutoff)
+        {
+            let _ = self.activity_bars.pop_front();
+        }
+        while self
+            .relative_history
+            .front()
+            .is_some_and(|(time, _)| *time <= baseline_cutoff)
+        {
+            let _ = self.relative_history.pop_front();
+        }
+
+        let fast_cutoff = open_time.saturating_sub(self.fast_window_seconds);
+        while self
+            .increments
+            .front()
+            .is_some_and(|contribution| contribution.open_time <= fast_cutoff)
+        {
+            if let Some(expired) = self.increments.pop_front() {
+                self.fast_flow -= expired.increment;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn relative_position(&self, value: f64) -> f64 {
+        let Some((low, median, high)) = self.baseline_quantiles() else {
+            return 0.0;
+        };
+        let denominator = if value >= median {
+            high - median
+        } else {
+            median - low
+        };
+        if denominator <= f64::EPSILON {
+            0.0
+        } else {
+            ((value - median) / denominator).clamp(-1.0, 1.0)
+        }
+    }
+
+    fn continuous_confidence(&self, value: f64) -> f64 {
+        let Some((low, median, high)) = self.baseline_quantiles() else {
+            return 0.0;
+        };
+        if high - low <= f64::EPSILON {
+            return 0.0;
+        }
+        let setup = Self::relative_position_from_quantiles(value, low, median, high);
+        let zero_scale = low.abs().max(high.abs()).max(f64::EPSILON);
+        let direction = (2.0 * value / zero_scale).tanh();
+        if direction.abs() <= f64::EPSILON {
+            return 0.0;
+        }
+
+        let aligned_extremity = setup * direction;
+        let extremity = Self::logistic(10.0 * (aligned_extremity - 0.65));
+        let opposition = Self::mean_quality(&self.increments, true);
+        let activity = Self::mean_quality(&self.increments, false);
+        let reversal = self.reversal_quality(value, direction);
+        let confidence = extremity.powf(EXTREMITY_WEIGHT)
+            * opposition.powf(OPPOSITION_WEIGHT)
+            * reversal.powf(REVERSAL_WEIGHT)
+            * activity.powf(ACTIVITY_WEIGHT);
+        direction * confidence.clamp(0.0, 1.0)
+    }
+
+    fn baseline_quantiles(&self) -> Option<(f64, f64, f64)> {
+        if self.relative_history.len() < MIN_FLOW_BASELINE_SAMPLES {
+            return None;
+        }
+        let mut values = self
+            .relative_history
+            .iter()
+            .map(|(_, value)| *value)
+            .filter(|value| value.is_finite())
+            .collect::<Vec<_>>();
+        if values.len() < MIN_FLOW_BASELINE_SAMPLES {
+            return None;
+        }
+        values.sort_unstable_by(f64::total_cmp);
+        Some((
+            Self::quantile_sorted(&values, 0.05),
+            Self::quantile_sorted(&values, 0.5),
+            Self::quantile_sorted(&values, 0.95),
+        ))
+    }
+
+    fn relative_position_from_quantiles(value: f64, low: f64, median: f64, high: f64) -> f64 {
+        let denominator = if value >= median {
+            high - median
+        } else {
+            median - low
+        };
+        if denominator <= f64::EPSILON {
+            0.0
+        } else {
+            ((value - median) / denominator).clamp(-1.0, 1.0)
+        }
+    }
+
+    fn mean_quality(contributions: &VecDeque<FlowContribution>, opposition: bool) -> f64 {
+        if contributions.is_empty() {
+            return 0.0;
+        }
+        let total = contributions
+            .iter()
+            .map(|contribution| {
+                if opposition {
+                    contribution.opposition_quality
+                } else {
+                    contribution.activity_quality
+                }
+            })
+            .sum::<f64>();
+        (total / contributions.len() as f64).clamp(0.0, 1.0)
+    }
+
+    fn reversal_quality(&self, value: f64, direction: f64) -> f64 {
+        let Some((_, reference)) = self
+            .relative_history
+            .iter()
+            .rev()
+            .nth(REVERSAL_VELOCITY_LAG_BARS.saturating_sub(1))
+        else {
+            return 0.0;
+        };
+        let change = value - *reference;
+        let history = self
+            .relative_history
+            .iter()
+            .map(|(_, historical)| *historical)
+            .filter(|historical| historical.is_finite())
+            .collect::<Vec<_>>();
+        let mut changes = history
+            .windows(REVERSAL_VELOCITY_LAG_BARS + 1)
+            .map(|window| (window[REVERSAL_VELOCITY_LAG_BARS] - window[0]).abs())
+            .filter(|delta| delta.is_finite() && *delta > f64::EPSILON)
+            .collect::<Vec<_>>();
+        let scale = if changes.is_empty() {
+            change.abs()
+        } else {
+            changes.sort_unstable_by(f64::total_cmp);
+            Self::quantile_sorted(&changes, 0.95)
+        };
+        if scale <= f64::EPSILON {
+            return 0.5;
+        }
+        let toward_neutral_velocity = -direction * change / scale;
+        Self::logistic(5.0 * toward_neutral_velocity)
+    }
+
+    fn logistic(value: f64) -> f64 {
+        if value >= 0.0 {
+            1.0 / (1.0 + (-value).exp())
+        } else {
+            let exp = value.exp();
+            exp / (1.0 + exp)
+        }
+    }
+
+    fn quantile_sorted(values: &[f64], quantile: f64) -> f64 {
+        let position = quantile.clamp(0.0, 1.0) * (values.len().saturating_sub(1) as f64);
+        let lower = position.floor() as usize;
+        let upper = position.ceil() as usize;
+        let weight = position - lower as f64;
+        values[lower] * (1.0 - weight) + values[upper] * weight
     }
 }
 
@@ -54,7 +443,10 @@ fn current_unix_time() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{weekly_session_anchor_ms, EnhancedCandlestickBuilder, TradeType};
+    use super::{
+        weekly_session_anchor_ms, EnhancedCandlestickBuilder, FlowBar, FlowContribution,
+        FlowImbalanceWindow, FlowSample, TradeType,
+    };
     use crate::math::types::{
         Candle, HistoricalMinute, HistoricalOpenInterest, HistoricalUsdPremium, MetricSource,
     };
@@ -88,6 +480,148 @@ mod tests {
 
         let late_previous_session = builder.process_liquidation(1_000.0, true, before);
         assert_eq!(late_previous_session.cumulative_delta, -25.0);
+    }
+
+    #[test]
+    fn relative_flow_increment_requires_genuine_opposition() {
+        let opposing = FlowImbalanceWindow::normalized_contribution(
+            FlowBar {
+                open_time: 0,
+                perp_delta: 200.0,
+                spot_delta: -20.0,
+                perp_quote_volume: 1_000.0,
+                spot_quote_volume: 100.0,
+            },
+            1_000.0,
+            100.0,
+        );
+        assert!((opposing.increment - 0.2).abs() < 1e-12);
+        assert_eq!(opposing.opposition_quality, 1.0);
+        assert_eq!(opposing.activity_quality, 1.0);
+
+        let unbalanced_opposition = FlowImbalanceWindow::normalized_contribution(
+            FlowBar {
+                open_time: 0,
+                perp_delta: 200.0,
+                spot_delta: -2.0,
+                perp_quote_volume: 1_000.0,
+                spot_quote_volume: 100.0,
+            },
+            1_000.0,
+            100.0,
+        );
+        assert!(unbalanced_opposition.increment > 0.0);
+        assert!(unbalanced_opposition.increment < opposing.increment * 0.2);
+        assert!(unbalanced_opposition.opposition_quality < 0.2);
+
+        let same_direction = FlowImbalanceWindow::normalized_contribution(
+            FlowBar {
+                open_time: 0,
+                perp_delta: -100.0,
+                spot_delta: -30.0,
+                perp_quote_volume: 1_000.0,
+                spot_quote_volume: 100.0,
+            },
+            1_000.0,
+            100.0,
+        );
+        assert!(same_direction.increment.abs() < 1e-12);
+        assert_eq!(same_direction.opposition_quality, 0.0);
+    }
+
+    #[test]
+    fn five_minute_relative_flow_accumulates_and_expires_by_time() {
+        let mut window = FlowImbalanceWindow::new(5, 2, 10);
+        window.push(FlowSample {
+            open_time: 9_240,
+            perp_delta: 200.0,
+            spot_delta: -200.0,
+            perp_quote_volume: 200.0,
+            spot_quote_volume: 200.0,
+        });
+        assert!((window.snapshot().raw - 1.0).abs() < 1e-12);
+
+        window.push(FlowSample {
+            open_time: 9_540,
+            perp_delta: -200.0,
+            spot_delta: 200.0,
+            perp_quote_volume: 200.0,
+            spot_quote_volume: 200.0,
+        });
+        assert!(window.snapshot().raw.abs() < 1e-12);
+
+        window.push(FlowSample {
+            open_time: 9_840,
+            perp_delta: -200.0,
+            spot_delta: 200.0,
+            perp_quote_volume: 200.0,
+            spot_quote_volume: 200.0,
+        });
+        assert!((window.snapshot().raw + 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn robust_relative_scale_uses_asymmetric_tail_percentiles() {
+        let mut window = FlowImbalanceWindow::new(5, 36, 1_440);
+        window.relative_history = (-150..=150)
+            .map(|value| ((value + 150) as u64, value as f64))
+            .collect();
+        let positive = window.relative_position(75.0);
+        assert!(positive > 0.5 && positive < 0.6);
+
+        let negative = window.relative_position(-75.0);
+        assert!(negative < -0.5 && negative > -0.6);
+
+        assert_eq!(window.relative_position(1_000.0), 1.0);
+    }
+
+    #[test]
+    fn continuous_confidence_rewards_opposing_flow_that_is_reversing() {
+        let mut window = FlowImbalanceWindow::new(5, 36, 1_440);
+        window.relative_history = (-150..=150)
+            .map(|value| ((value + 150) as u64, value as f64))
+            .chain([(400, -150.0), (401, -140.0), (402, -130.0)])
+            .collect();
+        window.increments = (0..36)
+            .map(|open_time| FlowContribution {
+                open_time,
+                increment: 0.0,
+                opposition_quality: 1.0,
+                activity_quality: 1.0,
+            })
+            .collect();
+
+        let blue_reversal = window.continuous_confidence(-100.0);
+        let continuing_selloff = window.continuous_confidence(-200.0);
+        assert!(blue_reversal < 0.0);
+        assert!(blue_reversal.abs() > continuing_selloff.abs() * 5.0);
+
+        for contribution in &mut window.increments {
+            contribution.opposition_quality = 0.0;
+        }
+        assert_eq!(window.continuous_confidence(-100.0), 0.0);
+    }
+
+    #[test]
+    fn trade_cvd_resets_after_finalizing_the_week_boundary_candle() {
+        let before = 1_704_115_799_000;
+        let after = 1_704_115_800_000;
+        let mut builder = EnhancedCandlestickBuilder::new(60);
+        let _ = builder.process_trade(100.0, 1.0, true, before, TradeType::Perp);
+        let _ = builder.process_trade(100.0, 1.0, false, before, TradeType::Spot);
+
+        let previous = builder
+            .process_trade(100.0, 2.0, true, after, TradeType::Perp)
+            .expect("previous-session candle");
+        assert_eq!(previous.cumulative_perp_volume_delta, 100.0);
+        assert_eq!(previous.cumulative_spot_volume_delta, -100.0);
+
+        let _ = builder.process_trade(100.0, 0.5, false, after + 1_000, TradeType::Spot);
+        let current = builder
+            .process_trade(100.0, 1.0, true, after + 60_000, TradeType::Perp)
+            .expect("current-session candle");
+        assert_eq!(current.cumulative_perp_volume_delta, 200.0);
+        assert_eq!(current.cumulative_spot_volume_delta, -50.0);
     }
 
     #[test]
@@ -258,8 +792,8 @@ mod tests {
         assert_eq!(rows[0].tape.number_of_trades, 300);
         assert_eq!(rows[0].imbalance.perp_volume_delta, 200.0);
         assert_eq!(rows[0].imbalance.spot_volume_delta, -200.0);
-        assert_eq!(rows[0].imbalance.perp_imbalance, 400.0);
-        assert_eq!(rows[1].imbalance.perp_imbalance, -400.0);
+        assert_eq!(rows[0].imbalance.perp_imbalance, 0.0);
+        assert_eq!(rows[1].imbalance.perp_imbalance, 0.0);
         assert!((rows[0].premium.basis_bps - 4.25).abs() < 1e-12);
         assert_eq!(rows[0].imbalance.open_interest, 12_345.0);
         assert_eq!(
@@ -317,8 +851,11 @@ pub struct EnhancedCandlestickBuilder {
     current_trade_count: u64,
     current_perp_volume_delta: f64,
     current_spot_volume_delta: f64,
+    current_perp_quote_volume: f64,
+    current_spot_quote_volume: f64,
     cumulative_perp_volume_delta: f64,
     cumulative_spot_volume_delta: f64,
+    flow_imbalance_window: FlowImbalanceWindow,
 
     // Price tracking
     latest_spot_price: f64,
@@ -379,8 +916,15 @@ impl EnhancedCandlestickBuilder {
             current_trade_count: 0,
             current_perp_volume_delta: 0.0,
             current_spot_volume_delta: 0.0,
+            current_perp_quote_volume: 0.0,
+            current_spot_quote_volume: 0.0,
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
+            flow_imbalance_window: FlowImbalanceWindow::new(
+                config.flow_imbalance_bar_minutes,
+                config.flow_imbalance_fast_bars,
+                config.flow_imbalance_lookback_bars,
+            ),
             latest_spot_price: 0.0,
             latest_perp_price: 0.0,
             latest_bid: 0.0,
@@ -526,6 +1070,26 @@ impl EnhancedCandlestickBuilder {
         open_interest: &[HistoricalOpenInterest],
         usd_premium: &[HistoricalUsdPremium],
     ) -> Vec<TotalData> {
+        let output_start_ms = futures.first().map_or(0, |minute| minute.open_time_ms);
+        self.enriched_history_snapshot_since(
+            futures,
+            spot,
+            open_interest,
+            usd_premium,
+            output_start_ms,
+        )
+    }
+
+    /// Reconstruct flow from the full input while emitting chart rows only from `output_start_ms`.
+    /// This lets startup warm the five-day flow state without extending the weekly chart itself.
+    pub fn enriched_history_snapshot_since(
+        &mut self,
+        futures: &[HistoricalMinute],
+        spot: &[HistoricalMinute],
+        open_interest: &[HistoricalOpenInterest],
+        usd_premium: &[HistoricalUsdPremium],
+        output_start_ms: u64,
+    ) -> Vec<TotalData> {
         use std::collections::BTreeMap;
 
         let candle_values: Vec<Candle> =
@@ -550,8 +1114,28 @@ impl EnhancedCandlestickBuilder {
         let mut sum_weighted_price = 0.0;
         let mut sum_weighted_squared = 0.0;
         let mut rows = Vec::with_capacity(futures.len());
+        self.flow_imbalance_window.clear();
 
         for futures_minute in futures {
+            if futures_minute.open_time_ms < output_start_ms {
+                if let Some(spot_minute) = spot_by_time.get(&futures_minute.open_time_ms) {
+                    let perp_delta =
+                        2.0 * futures_minute.taker_buy_quote_volume - futures_minute.candle.volume;
+                    let spot_delta =
+                        2.0 * spot_minute.taker_buy_quote_volume - spot_minute.candle.volume;
+                    self.flow_imbalance_window.push(FlowSample {
+                        open_time: futures_minute.open_time_ms / 1000,
+                        perp_delta,
+                        spot_delta,
+                        perp_quote_volume: futures_minute.candle.volume,
+                        spot_quote_volume: spot_minute.candle.volume,
+                    });
+                } else {
+                    self.flow_imbalance_window
+                        .advance_to(futures_minute.open_time_ms / 1000);
+                }
+                continue;
+            }
             let candle = &futures_minute.candle;
             let typical_price = (candle.high + candle.low + candle.close) / 3.0;
             let weight = candle.volume.max(0.0);
@@ -602,6 +1186,8 @@ impl EnhancedCandlestickBuilder {
             }
 
             let Some(spot_minute) = spot_by_time.get(&futures_minute.open_time_ms) else {
+                self.flow_imbalance_window
+                    .advance_to(futures_minute.open_time_ms / 1000);
                 rows.push(TotalData {
                     candle_open_time: futures_minute.open_time_ms / 1000,
                     current_time: close_time_ms,
@@ -644,6 +1230,14 @@ impl EnhancedCandlestickBuilder {
             let spot_delta = 2.0 * spot_minute.taker_buy_quote_volume - spot_minute.candle.volume;
             cumulative_perp += perp_delta;
             cumulative_spot += spot_delta;
+            self.flow_imbalance_window.push(FlowSample {
+                open_time: futures_minute.open_time_ms / 1000,
+                perp_delta,
+                spot_delta,
+                perp_quote_volume: candle.volume,
+                spot_quote_volume: spot_minute.candle.volume,
+            });
+            let flow_imbalance = self.flow_imbalance_window.snapshot();
             let spot_close = spot_minute.candle.close;
             let mut enriched_candle = candle.clone();
             enriched_candle.spot_close = spot_close;
@@ -658,8 +1252,8 @@ impl EnhancedCandlestickBuilder {
                     relative_tape_speed: 0.0,
                 },
                 imbalance: PerpImbalance {
-                    perp_imbalance: cumulative_perp - cumulative_spot,
-                    relative_perp_imbalance: 0.0,
+                    perp_imbalance: flow_imbalance.raw,
+                    relative_perp_imbalance: flow_imbalance.relative,
                     open_interest: latest_oi.unwrap_or(0.0),
                     relative_open_interest: 0.0,
                     perp_volume_delta: perp_delta,
@@ -690,6 +1284,14 @@ impl EnhancedCandlestickBuilder {
         rows
     }
 
+    #[must_use]
+    pub fn flow_warmup_millis(&self) -> u64 {
+        self.flow_imbalance_window
+            .baseline_seconds
+            .saturating_add(self.flow_imbalance_window.fast_window_seconds)
+            .saturating_mul(1000)
+    }
+
     /// Continue live cumulative indicators from the last authoritative historical row.
     pub fn seed_enriched_history(&mut self, rows: &[TotalData]) {
         let Some(latest) = rows.last() else {
@@ -702,6 +1304,30 @@ impl EnhancedCandlestickBuilder {
         self.latest_open_interest = latest.imbalance.open_interest;
         self.cumulative_perp_volume_delta = latest.cumulative_perp_volume_delta;
         self.cumulative_spot_volume_delta = latest.cumulative_spot_volume_delta;
+    }
+
+    fn current_flow_sample(&self, open_time: u64) -> FlowSample {
+        FlowSample {
+            open_time,
+            perp_delta: self.current_perp_volume_delta,
+            spot_delta: self.current_spot_volume_delta,
+            perp_quote_volume: self.current_perp_quote_volume,
+            spot_quote_volume: self.current_spot_quote_volume,
+        }
+    }
+
+    fn current_flow_imbalance(&self) -> FlowImbalanceSnapshot {
+        self.flow_imbalance_window.snapshot()
+    }
+
+    fn commit_current_flow(&mut self, open_time: u64) {
+        self.flow_imbalance_window
+            .push(self.current_flow_sample(open_time));
+    }
+
+    fn reset_cumulative_trade_flow(&mut self) {
+        self.cumulative_perp_volume_delta = 0.0;
+        self.cumulative_spot_volume_delta = 0.0;
     }
 
     fn ensure_flow_session(&mut self, event_time_ms: u64) -> bool {
@@ -874,6 +1500,7 @@ impl EnhancedCandlestickBuilder {
         if let (Some(candle), Some(interval_time)) =
             (&self.current_candle, self.current_interval_time)
         {
+            let flow_imbalance = self.current_flow_imbalance();
             Some(TotalData {
                 candle_open_time: interval_time,
                 current_time: current_unix_time(),
@@ -884,9 +1511,8 @@ impl EnhancedCandlestickBuilder {
                     relative_tape_speed: 0.0, // Will be calculated by buffer
                 },
                 imbalance: PerpImbalance {
-                    perp_imbalance: self.cumulative_perp_volume_delta
-                        - self.cumulative_spot_volume_delta,
-                    relative_perp_imbalance: 0.0,
+                    perp_imbalance: flow_imbalance.raw,
+                    relative_perp_imbalance: flow_imbalance.relative,
                     open_interest: self.latest_open_interest,
                     relative_open_interest: 0.0,
                     perp_volume_delta: self.current_perp_volume_delta,
@@ -983,7 +1609,13 @@ impl EnhancedCandlestickBuilder {
             return None;
         }
 
+        let previous_flow_session = self.flow_session_start;
         let is_current_flow_session = self.ensure_flow_session(trade_time_ms);
+        if !is_current_flow_session {
+            return None;
+        }
+        let advanced_flow_session =
+            previous_flow_session != 0 && self.flow_session_start > previous_flow_session;
 
         if matches!(trade_type, TradeType::Spot) {
             self.latest_spot_price = price;
@@ -1033,6 +1665,7 @@ impl EnhancedCandlestickBuilder {
                                 -price * quantity
                             };
                             self.current_perp_volume_delta += delta;
+                            self.current_perp_quote_volume += price * quantity;
                             self.cumulative_perp_volume_delta += delta;
                             self.current_trade_count = self
                                 .current_trade_count
@@ -1049,6 +1682,7 @@ impl EnhancedCandlestickBuilder {
                                 -price * quantity
                             };
                             self.current_spot_volume_delta += delta;
+                            self.current_spot_quote_volume += price * quantity;
                             self.cumulative_spot_volume_delta += delta;
                         }
                     }
@@ -1088,7 +1722,10 @@ impl EnhancedCandlestickBuilder {
                     self.deviation_band_multiplier,
                 );
 
+                self.commit_current_flow(candle_open_time);
+                self.flow_imbalance_window.advance_to(interval_start);
                 let provenance = self.current_live_provenance();
+                let flow_imbalance = self.current_flow_imbalance();
                 let total_data = TotalData {
                     candle_open_time,
                     current_time: now,
@@ -1099,9 +1736,8 @@ impl EnhancedCandlestickBuilder {
                         relative_tape_speed: 0.0,
                     },
                     imbalance: PerpImbalance {
-                        perp_imbalance: self.cumulative_perp_volume_delta
-                            - self.cumulative_spot_volume_delta,
-                        relative_perp_imbalance: 0.0,
+                        perp_imbalance: flow_imbalance.raw,
+                        relative_perp_imbalance: flow_imbalance.relative,
                         open_interest: self.latest_open_interest,
                         relative_open_interest: 0.0,
                         perp_volume_delta: self.current_perp_volume_delta,
@@ -1123,6 +1759,11 @@ impl EnhancedCandlestickBuilder {
                     price_only: false,
                 };
 
+                if advanced_flow_session {
+                    // Finalize the previous session's candle before resetting its cumulative CVD.
+                    self.reset_cumulative_trade_flow();
+                }
+
                 // Start new candle
                 self.start_new_candle(
                     interval_start,
@@ -1137,6 +1778,10 @@ impl EnhancedCandlestickBuilder {
             }
             // First trade ever: initialize candle
             None => {
+                if advanced_flow_session {
+                    self.reset_cumulative_trade_flow();
+                }
+                self.flow_imbalance_window.advance_to(interval_start);
                 self.start_new_candle(
                     interval_start,
                     price,
@@ -1194,6 +1839,16 @@ impl EnhancedCandlestickBuilder {
 
         self.current_perp_volume_delta = perp_delta;
         self.current_spot_volume_delta = spot_delta;
+        self.current_perp_quote_volume = if matches!(trade_type, TradeType::Perp) {
+            price * quantity
+        } else {
+            0.0
+        };
+        self.current_spot_quote_volume = if matches!(trade_type, TradeType::Spot) {
+            price * quantity
+        } else {
+            0.0
+        };
         self.cumulative_perp_volume_delta += perp_delta;
         self.cumulative_spot_volume_delta += spot_delta;
 

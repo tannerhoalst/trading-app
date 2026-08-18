@@ -151,6 +151,9 @@ fn create_indicator_builder(config: &Config) -> Result<EnhancedCandlestickBuilde
         spot_pressure_constant: config.trading.spot_pressure_constant,
         weekly_session_start_utc,
         deviation_band_multiplier: config.trading.deviation_band_multiplier,
+        flow_imbalance_bar_minutes: config.trading.flow_imbalance_bar_minutes,
+        flow_imbalance_lookback_bars: config.trading.flow_imbalance_lookback_bars,
+        flow_imbalance_fast_bars: config.trading.flow_imbalance_fast_bars,
     };
     let mut builder = EnhancedCandlestickBuilder::with_config(
         config.trading.candle_interval_secs,
@@ -372,17 +375,20 @@ impl AppContext {
         ));
         health_manager.register_circuit_breaker(binance_api_breaker.clone());
 
-        let spot_fetcher = Arc::new(HistoricalDataFetcher::new(
+        let rest_request_timeout = Duration::from_secs(config.binance.rest_request_timeout_secs);
+        let spot_fetcher = Arc::new(HistoricalDataFetcher::with_request_timeout(
             MarketKind::Spot,
             binance_api_breaker.clone(),
             metrics.clone(),
             config.binance.spot_api_base_url.clone(),
+            rest_request_timeout,
         ));
-        let futures_fetcher = Arc::new(HistoricalDataFetcher::new(
+        let futures_fetcher = Arc::new(HistoricalDataFetcher::with_request_timeout(
             MarketKind::Futures,
             binance_api_breaker.clone(),
             metrics.clone(),
             config.binance.api_base_url.clone(),
+            rest_request_timeout,
         ));
 
         let builder = Arc::new(Mutex::new(create_indicator_builder(&config)?));
@@ -533,7 +539,7 @@ async fn fetch_profile_backfill_window(
                 %error,
                 window_start,
                 window_end,
-                "futures session-profile backfill paused"
+                "futures session-profile backfill request failed; retry scheduled"
             );
             None
         }
@@ -572,7 +578,10 @@ async fn fetch_profile_backfill_group(
             let oldest_start = windows.last().map_or(target_start, |(start, _)| *start);
             return Some((oldest_start, trades));
         }
-        tracing::warn!("retrying futures profile backfill after rate-limit cooldown");
+        tracing::info!(
+            retry_delay_secs = 60,
+            "retrying futures profile backfill after cooldown"
+        );
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }

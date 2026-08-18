@@ -19,6 +19,7 @@ heartbeat_interval_secs = 60
 reconnect_backoff_factor = 2.0
 reconnect_reset_after_secs = 600
 connection_timeout_secs = 30
+rest_request_timeout_secs = 30
 pong_timeout_secs = 10
 max_backfill_window_ms = 3600000
 
@@ -67,6 +68,9 @@ volume_profile_bin_size = 50.0  # USDT price width per futures volume-at-price b
 volume_profile_value_area_pct = 70.0
 usd_premium_window_minutes = 7200  # Five-day causal percentile window
 usd_premium_min_samples = 20  # Keep the oscillator neutral until enough paired observations exist
+flow_imbalance_bar_minutes = 5  # Match the reference dashboard's five-minute flow buckets
+flow_imbalance_lookback_bars = 1440  # Five rolling days used as the causal baseline
+flow_imbalance_fast_bars = 36  # Three-hour opposing-flow state used for reversal setups
 
 [data_management]
 enable_daily_reconciliation = true

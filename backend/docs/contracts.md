@@ -45,10 +45,10 @@ Invariants:
 ## WebSocket contracts
 
 ### Live channel (/ws)
-The current contract is schema version 4. Every server message includes `schema_version: 4` and a
+The current contract is schema version 7. Every server message includes `schema_version: 7` and a
 `type` discriminator. The first message on a connection is:
 
-`{ "schema_version": 4, "type": "protocol", "symbol": "BTCUSDT", "timestamp_unit": "milliseconds" }`
+`{ "schema_version": 7, "type": "protocol", "symbol": "BTCUSDT", "timestamp_unit": "milliseconds" }`
 
 All `time`, `candle_open_time`, and `current_time` fields on the wire are UNIX epoch milliseconds.
 Internal candle state may continue to use seconds; conversion happens at the outbound boundary.
@@ -65,7 +65,10 @@ Supported message types:
 - `book_balance`: `{ time, balance_pct, total_bid_value, total_ask_value, mid_price }`
 - `liquidation_delta`: `{ time, cumulative_delta, buy_liquidations, sell_liquidations, last_delta }`
 - `tape_speed`: `{ time, value }`
-- `imbalance`: `{ time, value, perp_delta, spot_delta }`
+- `imbalance`: `{ time, value, normalized_score, perp_delta, spot_delta }`, where `value` is the raw
+  three-hour opposing-flow state, `normalized_score` is its continuously recomputed signed reversal
+  confidence in `[-1, 1]`, and both deltas are current-candle USDT quote notional. Schema v7
+  replaced the schema-v6 attack/decay envelope with current-evidence spectrum semantics.
 - `bands`: `{ time, vwap, std, outer_upper, outer_lower, inner_upper, inner_lower }`
 - `volume_profile`: `{ session_start, observed_from, observed_to, bin_size, value_area_pct,
   total_quote_volume, point_of_control, value_area_low, value_area_high, source, coverage, bins }`.
@@ -93,7 +96,7 @@ Invariants:
   for all maintained spot levels inside the configured percentage band around mid-price.
 - A Binance forced order with side `BUY` contributes positive liquidation delta; `SELL` contributes
   negative delta. Notional is filled quantity times average price (falling back to order price).
-- Consumers must reject any schema version they do not support. Additive fields within v4 are
+- Consumers must reject any schema version they do not support. Additive fields within v7 are
   permitted; renames, removals, unit changes, or semantic changes require a new schema version.
 - Stored spot trades are not replayed into synchronized futures/spot indicators. Startup pairs
   closed one-minute Binance futures and spot klines for the current weekly session. Tape speed is
@@ -103,8 +106,15 @@ Invariants:
   \Delta_t = 2Q_t^{\mathrm{taker\ buy}} - Q_t^{\mathrm{total}}
   $$
 
-  perp imbalance is cumulative futures flow minus cumulative spot flow. Five-minute OI samples are
-  held forward and marked `open_interest_history`.
+  Paired minutes are consolidated into five-minute bars. Each venue's signed flow is scaled by its
+  own trailing median five-minute activity. The opposition coefficient is zero for same-direction
+  pressure and approaches one for balanced opposing pressure. Weighted increments accumulate over
+  36 bars (three hours) as raw `perp_imbalance`, which is positioned against a trailing 1,440-bar
+  (five-day) 5th/50th/95th-percentile baseline. `relative_perp_imbalance` continuously combines
+  aligned extremity (40%), rolling opposition quality (25%), 15-minute reversal quality (25%), and
+  rolling activity quality (10%) using a weighted geometric score. At least 288 prior baseline
+  samples are required. No display value is carried or decayed between closed flow bars. Five-minute
+  OI samples are held forward and marked `open_interest_history`.
 - Historical USD premium pairs closed one-minute Binance BTCUSDT perpetual and Bitstamp BTC/USD
   spot candles with identical open timestamps:
 
@@ -139,7 +149,7 @@ Invariants:
 
 ### Relative ranges channel
 Payload schema:
-- `schema_version`: `4`
+- `schema_version`: `7`
 - `type`: `"relative_ranges"`
 - `ranges`:
   - `tape_speed`: `{ min, max }`

@@ -13,10 +13,10 @@ important changes:
 
 - The original specification combines Bitstamp spot, Bybit perpetuals, and Binance open interest.
   This application uses Binance BTCUSDT spot and perpetual data for its flow metrics, Bitstamp
-  BTC/USD spot as the USD reference for USD Premium, and Binance open interest.
+  BTC/USD spot as a retained USD-premium diagnostic, and Binance open interest.
 - The original specification describes an open-interest delta. The current chart plots the
-  absolute Binance open-interest level. It must therefore be interpreted as a level, not as OI
-  delta.
+  absolute Binance open-interest level in the perp/spot pane and derives a separate 15-minute OI
+  contraction in the Leverage Exhaustion pane.
 
 No indicator is a trade instruction by itself. Each describes a different part of market state:
 price location, executed activity, aggressive flow, positioning, or derivatives basis.
@@ -34,9 +34,10 @@ the frontend displays a larger interval:
 | Quote volume             | Sum                                              |
 | Tape speed               | Sum of the constituent one-minute trade counts   |
 | Deviation bands          | Last observation in the interval                 |
-| Perp/spot flow imbalance | Last observation, because it is cumulative       |
+| Perp/spot flow imbalance | Last closed five-minute reversal signal          |
 | Open interest            | Last available observation                       |
 | USD premium              | Last available observation                       |
+| Leverage exhaustion      | Recomputed from the displayed bars               |
 
 An unavailable observation remains missing. The application does not turn missing history into a
 zero, because zero is a valid and materially different market value.
@@ -52,14 +53,15 @@ it does not automatically move with New York daylight-saving time.
 Historical values are filled only when Binance publishes enough information to calculate them
 without estimation:
 
-| Metric                    | Historical source                           |
-| ------------------------- | ------------------------------------------- |
-| Price and deviation bands | One-minute BTCUSDT perpetual klines         |
-| Tape speed                | Perpetual kline trade count                 |
-| Perp/spot flow imbalance  | Paired one-minute perpetual and spot klines |
-| Open interest             | Binance five-minute open-interest history   |
-| USD premium               | Paired Binance perpetual and Bitstamp BTC/USD closes |
-| Volume profile            | Executed BTCUSDT perpetual aggregate trades |
+| Metric                    | Historical source                                     |
+| ------------------------- | ----------------------------------------------------- |
+| Price and deviation bands | One-minute BTCUSDT perpetual klines                   |
+| Tape speed                | Perpetual kline trade count                           |
+| Perp/spot flow imbalance  | Paired one-minute perpetual and spot klines           |
+| Open interest             | Binance five-minute open-interest history             |
+| USD premium               | Paired Binance perpetual and Bitstamp BTC/USD closes  |
+| Forced liquidations       | Locally observed Binance perpetual forced orders only |
+| Volume profile            | Executed BTCUSDT perpetual aggregate trades           |
 
 Locally persisted live observations can enrich those exchange records after a restart. Every
 historical row carries per-field provenance so that unavailable data can remain blank.
@@ -346,95 +348,169 @@ visual scale is viewport-relative, while its axis remains in raw trade counts.
 
 ### What it measures
 
-The colored background in the `Perp Imbalance / OI` pane compares cumulative aggressive quote flow
-in Binance BTCUSDT perpetual futures with cumulative aggressive quote flow in Binance BTCUSDT spot.
+The colored background in the `Perp–Spot Reversal / OI` pane is a sparse contrarian-flow signal.
+It looks for aggressive Binance BTCUSDT perpetual flow opposing Binance BTCUSDT spot flow, measures
+the recent state against a causal five-day baseline, and emits color only when a genuine tail state
+begins unwinding. It is intentionally not a continuously colored trend or regime display.
 
-For venue $v$ and minute $t$, let $Q_{v,t}^{\mathrm{total}}$ be total quote volume and
-$Q_{v,t}^{\mathrm{buy}}$ be taker-buy quote volume. Taker-sell quote volume is
-$Q_{v,t}^{\mathrm{total}} - Q_{v,t}^{\mathrm{buy}}$, so signed aggressive flow is:
+One-minute paired observations are consolidated into configured five-minute bars. For venue $v$
+and bar $t$, let $Q_{v,t}$ be total quote volume and $Q_{v,t}^{\mathrm{buy}}$ be taker-buy quote
+volume. Signed aggressive flow and pressure are:
 
 $$
 \begin{aligned}
 \Delta_{v,t}
-&= Q_{v,t}^{\mathrm{buy}} - Q_{v,t}^{\mathrm{sell}} \\
-&= 2Q_{v,t}^{\mathrm{buy}} - Q_{v,t}^{\mathrm{total}}
+&= 2Q_{v,t}^{\mathrm{buy}} - Q_{v,t}, \\
+P_{v,t} &= \frac{\Delta_{v,t}}{Q_{v,t}}.
 \end{aligned}
 $$
 
-The application accumulates both legs:
+Each venue has its own causal activity scale $A_{v,t}$: the median positive five-minute quote volume
+over the preceding 1,440 bars, or five days by default. This prevents the structurally larger
+perpetual venue from dominating merely because it trades more notional.
+
+The genuine-opposition weight is:
+
+$$
+O_t = \max\!\left(
+0,
+\frac{-2P_{\mathrm{perp},t}P_{\mathrm{spot},t}}
+     {P_{\mathrm{perp},t}^{2}+P_{\mathrm{spot},t}^{2}}
+\right),
+$$
+
+with $O_t=0$ when the denominator is zero. It is zero whenever both venues lean in the same
+direction, approaches one for balanced opposing pressure, and becomes small when one opposing leg
+is weak. Unequal selling on both venues can therefore no longer create a blue reversal setup.
+
+The activity-scaled opposing-flow increment and fast state are:
 
 $$
 \begin{aligned}
-\operatorname{CVD}_{\mathrm{perp},t}
-&= \sum_{i=1}^{t} \Delta_{\mathrm{perp},i} \\
-\operatorname{CVD}_{\mathrm{spot},t}
-&= \sum_{i=1}^{t} \Delta_{\mathrm{spot},i} \\
-I_t
-&= \operatorname{CVD}_{\mathrm{perp},t}
- - \operatorname{CVD}_{\mathrm{spot},t}
+X_t &= \frac{O_t}{2}
+\left(
+\frac{\Delta_{\mathrm{perp},t}}{A_{\mathrm{perp},t}}
+-\frac{\Delta_{\mathrm{spot},t}}{A_{\mathrm{spot},t}}
+\right), \\
+F_t &= \sum_{i=t-35}^{t}X_i.
 \end{aligned}
 $$
 
-The raw unit is USDT quote notional. For display intensity, the backend uses:
+The default fast window is 36 five-minute bars, or three hours. Because the scale is based on
+typical venue activity, quiet bars contribute less without a separate volume gate.
+`perp_imbalance` and live `value` carry $F_t$.
+
+The backend positions $F_t$ against its prior causal five-day history. Let $q_{05,t}$, $q_{50,t}$,
+and $q_{95,t}$ be the trailing 5th percentile, median, and 95th percentile of the fast state:
+
+$$
+I_t = \operatorname{clamp}\!\left(
+\begin{cases}
+\dfrac{F_t-q_{50,t}}{q_{95,t}-q_{50,t}}, & F_t \ge q_{50,t}, \\
+\dfrac{F_t-q_{50,t}}{q_{50,t}-q_{05,t}}, & F_t < q_{50,t},
+\end{cases}
+ -1,1\right).
+$$
+
+At least 288 prior fast-state observations, or one day of five-minute bars, are required. The
+applicable percentile range must also be non-zero. The five-day startup warmup normally satisfies
+this requirement before the active chart session begins.
+
+There are no binary tail, turn, or persistence triggers and no time-decay envelope. Every closed
+bar receives four continuously valued evidence components. First, actual flow direction is kept
+separate from percentile direction:
+
+$$
+D_t = \tanh\!\left(\frac{2F_t}{\max(|q_{05,t}|,|q_{95,t}|)}\right).
+$$
+
+The signed product $I_tD_t$ is large only when relative extremity agrees with the actual sign of
+the fast opposing-flow state. Its fuzzy extremity membership is
+
+$$
+E_t = \sigma\!\left(10(I_tD_t-0.65)\right),
+\qquad \sigma(x)=\frac{1}{1+e^{-x}}.
+$$
+
+For each fast-window bar, activity quality is
+
+$$
+a_i=\operatorname{clamp}\!\left(
+\min\!\left(\frac{Q_{\mathrm{perp},i}}{A_{\mathrm{perp},i}},
+           \frac{Q_{\mathrm{spot},i}}{A_{\mathrm{spot},i}}\right),0,1\right).
+$$
+
+$\bar O_t$ and $\bar A_t$ are the simple means of opposition $O_i$ and activity quality $a_i$
+over the current three-hour fast window. Thus one noisy bar cannot create full confidence, while
+same-direction bars progressively reduce opposition quality.
+
+Reversal quality uses the current three-bar, or 15-minute, movement of $F_t$. Let $M_{95,t}$ be the
+trailing 95th percentile of absolute three-bar fast-state changes:
+
+$$
+R_t=\sigma\!\left(
+5\frac{-D_t(F_t-F_{t-3})}{M_{95,t}}
+\right).
+$$
+
+Moving toward neutral raises $R_t$, a flat state maps near `0.5`, and renewed extension lowers it.
+The final signed confidence spectrum is the weighted geometric combination
+
+$$
+S_t=D_t
+E_t^{0.40}
+\bar O_t^{0.25}
+R_t^{0.25}
+\bar A_t^{0.10}.
+$$
+
+`relative_perp_imbalance` and live `normalized_score` carry $S_t$. It is recomputed entirely from
+current causal evidence on every bar; no previous display opacity is carried forward.
+
+The frontend renders reversal confidence with maximum opacity $\alpha_{\max}=0.78$:
 
 $$
 \begin{aligned}
-M_t &= \max_{i\,\in\,\mathcal{W}_t} \lvert I_i \rvert \\
-I_t^{\mathrm{rel}}
-&= \operatorname{clamp}\!\left(\frac{I_t}{M_t}, -1, 1\right)
+u_t &= \lvert S_t\rvert^2, \\
+\alpha_t &= \alpha_{\max}u_t.
 \end{aligned}
 $$
 
-Here $\mathcal{W}_t$ is the set of available rows in the active rolling-week dataset.
-
-The frontend then applies an extreme-only transfer function. With neutral threshold
-$\tau=0.60$ and maximum opacity $\alpha_{\max}=0.78$:
-
-$$
-\begin{aligned}
-u_t &= \max\!\left(0, \frac{\lvert I_t^{\mathrm{rel}}\rvert-\tau}{1-\tau}\right), \\
-\alpha_t &= \alpha_{\max}u_t^2.
-\end{aligned}
-$$
-
-Therefore all observations with $\lvert I_t^{\mathrm{rel}}\rvert\le 0.60$ leave the pane completely
-black. The remaining tail is squared, so only values near the rolling-week extreme become visually
-strong.
+Weak or contradictory evidence stays near black. The region brightens when the current flow state
+becomes more extreme, more genuinely opposed, more active, or more strongly reversing. It fades
+only because those inputs weaken—not because a timer expires.
 
 ### Pane and axis
 
-- Red background means positive raw imbalance: cumulative aggressive flow is more buy-dominant in
-  perps than in spot, or less sell-dominant in perps than in spot.
-- Teal background means negative raw imbalance: spot has the stronger cumulative buy-flow balance,
-  or perps have the stronger sell-flow balance.
-- Color intensity represents magnitude relative to the largest absolute imbalance in the active
-  weekly dataset.
+- Blue is continuous confidence in a negative three-hour opposing-flow reversal—perp selling
+  against spot buying. It is a potential long-reversal region.
+- Red is continuous confidence in a positive reversal—perp buying against spot selling. It is a
+  potential short-reversal region.
+- Saturation represents the current four-component evidence spectrum, not elapsed episode time.
 
 This background does not use the pane's right-hand numerical axis. That axis belongs to the white
 open-interest line.
 
 ### Interpretation
 
-Positive does not automatically mean price is overbought, and negative does not automatically mean
-price is oversold. The useful information is the divergence between the two venues of expression:
-
-- Perp-dominant flow can indicate that leveraged participants are leading the move.
-- Spot-dominant flow can indicate that unleveraged demand or supply is leading the move.
-- A persistent divergence matters more when confirmed by price, tape speed, premium, and open
-  interest.
+Blue and red are reversal candidates, not guarantees. The spectrum can remain faint while a setup
+develops and strengthen as flow turns, but it does not require price confirmation. Trend
+continuation remains possible; price structure, tape speed, premium, and open interest should be
+used for confirmation.
 
 ### Lifecycle and limitations
 
-- Five-minute and larger bars use the final cumulative observation; they do not sum cumulative
-  values again.
+- The backend state changes on closed configured flow bars. Five-minute and larger frontend bars
+  use the final observation; they do not sum raw states or normalized scores.
 - Historical reconstruction requires a spot and perpetual kline with the same minute. If the pair
   is unavailable, the imbalance is unavailable rather than fabricated.
 - This is a same-exchange Binance proxy. Pecker's original specification used Bybit perpetual flow
-  minus Bitstamp spot flow and min/max normalization over 1,440 five-minute bars, so the numerical
-  values are not equivalent.
-- Startup reconstructs the current weekly session from zero using paired klines. A continuous
-  weekly rollover still needs a dedicated acceptance test before its exact reset behavior should be
-  considered guaranteed.
+  minus Bitstamp spot flow and literal min/max normalization over 1,440 five-minute bars. This
+  implementation intentionally adds activity normalization, true-opposition weighting, a fast
+  window, robust tails, and reversal confirmation.
+- Startup fetches the five-day baseline plus the three-hour fast window before the active weekly
+  chart boundary, warms the state causally, and emits only rows belonging to the chart session.
+  State does not reset at the weekly dashboard boundary; observations expire by time.
 
 ## Open interest
 
@@ -491,11 +567,104 @@ $$
 
 That distinction should remain explicit unless the pane is later changed to plot delta.
 
-## USD premium
+## Leverage exhaustion
 
 ### What it measures
 
-The `USD Premium` pane compares Binance BTCUSDT perpetual price with Bitstamp BTC/USD spot price.
+The bottom `Leverage Exhaustion (15m / 5d)` pane looks for price displacement occurring while
+Binance BTCUSDT perpetual open interest contracts. This separates position closing from the
+new-exposure cases in which price and OI expand together. Direction-matched forced liquidations
+raise confidence when locally observed event history is available.
+
+For each displayed bar $t$, use the most recent bar $j$ at least 15 minutes earlier:
+
+$$
+\begin{aligned}
+r_t &= \log\left(\frac{P_t}{P_j}\right), \\
+o_t &= \log\left(\frac{OI_t}{OI_j}\right), \\
+d_t &= \max(0,-o_t).
+\end{aligned}
+$$
+
+$|r_t|$ is the 15-minute price displacement and $d_t$ is OI contraction. Expanding or unchanged
+OI has $d_t=0$ and does not create a leverage-exhaustion signal, even during a large price move.
+
+### Causal normalization
+
+Price displacement and OI contraction are ranked separately against observations strictly before
+$t$ in a trailing five-day window. Both percentile gates begin opening at the 65th percentile and
+reach one at the trailing maximum using a smoothstep curve. Absolute-magnitude gates prevent a
+quiet regime from making trivial changes look extreme:
+
+- price displacement begins at 8 basis points and reaches full magnitude at 35 basis points;
+- OI contraction begins at `0.01%` and reaches full magnitude at `0.12%`.
+
+The base evidence is the geometric mean of the price and OI gates:
+
+$$
+B_t = \sqrt{E_{price,t}E_{OI,t}}.
+$$
+
+The score remains unavailable until at least 20 prior observations exist. All ranks are causal;
+the current observation is inserted into the baseline only after its own score is calculated.
+
+### Liquidation confirmation and sign
+
+The indicator reads the cumulative forced-order totals over the same 15-minute interval:
+
+- an advance uses BUY forced orders, which are consistent with short positions being closed;
+- a decline uses SELL forced orders, which are consistent with long positions being closed.
+
+Direction-matched liquidation notional is divided by interval perpetual quote volume and ranked
+against its causal five-day history. An absolute smoothstep from `0.05%` to `2%` of interval
+volume also lets the first locally observed event register before enough liquidation samples exist.
+Without historical liquidation coverage, OI-plus-price evidence can reach 72% of maximum. An
+observed interval with no forced order caps it at 62%. An unusually large matching liquidation
+raises the confirmation multiplier toward one. This prevents missing event history from being
+silently interpreted as a real zero while reserving maximum saturation for directly observed
+forced flow.
+
+A small continuous turning multiplier rises from `0.82` toward `1.0` when the same-direction base
+impulse has begun fading. It is a confidence weight, not a binary trigger or a timer. The final
+signed score is:
+
+$$
+L_t = \operatorname{sign}(r_t) B_t C_{liq,t} C_{turn,t}, \qquad L_t\in[-1,1].
+$$
+
+### Pane and interpretation
+
+- Blue/negative means price fell while OI contracted: a potential long-deleveraging exhaustion
+  and bullish mean-reversion candidate.
+- Red/positive means price rose while OI contracted: a potential short-covering exhaustion and
+  bearish mean-reversion candidate.
+- Near black means the move is ordinary, OI is not contracting, or the evidence is contradictory.
+- The white line is the continuous score. Colored columns extend from zero with opacity increasing
+  quadratically with score magnitude.
+- The current-value box reports color, score magnitude, 15-minute OI change, and `LIQ` when a
+  direction-matched liquidation is unusually large.
+
+The strongest reversal context is agreement between this pane and the perp/spot reversal
+background. Disagreement is useful information and should reduce confidence. Falling OI does not
+prove liquidation, and short covering or long deleveraging can continue farther than expected, so
+the pane remains a reversal candidate rather than a trade instruction.
+
+### Lifecycle and limitations
+
+- The calculation is frontend-derived from protocol fields already carried by historical and live
+  rows; it does not add a synthetic backend metric or change WebSocket schema v7.
+- Historical OI is sampled every five minutes and held forward between real observations.
+- Forced-order data begins when the application observes a Binance futures stream and is persisted
+  in completed local minute rows. Exchange-reconstructed history without those events remains
+  explicitly unavailable.
+- At timeframes larger than 15 minutes, the preceding displayed bar becomes the effective price/OI
+  comparison point. The default and intended view is five-minute candles.
+
+## USD premium (retained diagnostic, not charted)
+
+### What it measures
+
+The retained USD Premium series compares Binance BTCUSDT perpetual price with Bitstamp BTC/USD spot price.
 It is a cross-venue, cross-quote dislocation measure intended to approximate the “USD prem” concept
 in the source dashboard. It is not Binance mark price minus index price, and it is not a pure
 measurement of the USD/USDT exchange rate.
@@ -521,7 +690,7 @@ If either price is missing or more than 30 seconds stale, the backend skips the 
 
 ### What the center line means
 
-The pane position is a trailing percentile, so its center means that the current raw basis is at
+The normalized position is a trailing percentile, so its center means that the current raw basis is at
 the median of the observations available in the trailing five-day window. It does not mean raw
 price parity. Raw parity is still:
 
@@ -531,11 +700,10 @@ $$
 
 - Above the center means the current cross-venue basis is high relative to its own recent regime.
 - Below the center means it is low relative to its own recent regime.
-- The raw basis-point value in the current-value box determines whether $F_t$ is literally above
-  or below $U_t$. A positive raw basis can still plot below the center if it is low relative to the
-  last five days.
+- The raw basis-point value determines whether $F_t$ is literally above or below $U_t$. A positive
+  raw basis can still rank below the center if it is low relative to the last five days.
 
-### Pane scale
+### Normalized scale
 
 Let $\mathcal{W}_t$ contain all observed raw basis values from the preceding
 `trading.usd_premium_window_minutes` through $t$, including the current observation. The default
@@ -553,7 +721,7 @@ Here $N_{<}(b_t)$ counts window observations strictly below $b_t$, and $N_{=}(b_
 observations equal to it. The score remains neutral at $s_t=0$ until
 `trading.usd_premium_min_samples` observations are available; the default minimum is 20.
 
-The pane maps:
+The retained normalized score maps:
 
 | Position      | Trailing percentile |
 | ------------- | ------------------- |
@@ -565,7 +733,8 @@ The pane maps:
 
 This transformation uses only observations at or before $t$, so historical scores do not use future
 data. The normalized score is a relative presentation scale, not a probability, z-score, or trade
-signal. The current-value box retains $b_t$ in basis points.
+signal. The primary dashboard no longer assigns this series a pane, but the backend continues to
+publish and persist the raw and normalized values for diagnostics and future comparisons.
 
 ### Historical and live provenance
 
@@ -594,20 +763,20 @@ price or predict mean reversion.
 
 The indicators are most useful as a state decomposition:
 
-| Question                                                          | Indicator                |
-| ----------------------------------------------------------------- | ------------------------ |
-| Where is price relative to the session's accepted distribution?   | VWAP and deviation bands |
-| At which prices did the most notional execute?                    | Volume profile           |
-| How active is matching right now?                                 | Tape speed               |
-| Is aggressive flow being led by perps or spot?                    | Perp/spot flow imbalance |
-| Is outstanding derivatives exposure expanding or contracting?     | Open interest over time  |
-| Is the Binance perpetual rich or cheap versus USD spot recently? | USD premium              |
+| Question                                                        | Indicator                |
+| --------------------------------------------------------------- | ------------------------ |
+| Where is price relative to the session's accepted distribution? | VWAP and deviation bands |
+| At which prices did the most notional execute?                  | Volume profile           |
+| How active is matching right now?                               | Tape speed               |
+| Is aggressive flow being led by perps or spot?                  | Perp/spot flow imbalance |
+| Is outstanding derivatives exposure expanding or contracting?   | Open interest over time  |
+| Is a price move closing leverage and beginning to exhaust?      | Leverage exhaustion      |
 
 A coherent reading should state observations before conclusions. For example: “price is above the
 outer VWAP band, tape is high relative to the visible window, perp-dominant flow is strengthening,
-OI is rising, and USD premium is in a high trailing percentile.” Whether that is continuation or exhaustion still
-depends on what price does next; the dashboard makes the state legible rather than deciding the
-trade.
+OI is falling, and blue leverage exhaustion is strengthening.” Whether that is a finished flush or
+continued deleveraging still depends on what price does next; the dashboard makes the state legible
+rather than deciding the trade.
 
 ## Authoritative references
 

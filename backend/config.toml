@@ -16,6 +16,7 @@ heartbeat_interval_secs = 60
 reconnect_backoff_factor = 2.0
 reconnect_reset_after_secs = 600
 connection_timeout_secs = 30
+rest_request_timeout_secs = 30
 pong_timeout_secs = 10
 max_backfill_window_ms = 3600000
 
@@ -56,6 +57,9 @@ volume_profile_bin_size = 50.0
 volume_profile_value_area_pct = 70.0
 usd_premium_window_minutes = 7200
 usd_premium_min_samples = 20
+flow_imbalance_bar_minutes = 5
+flow_imbalance_lookback_bars = 1440
+flow_imbalance_fast_bars = 36
 
 [data_management]
 enable_daily_reconciliation = true

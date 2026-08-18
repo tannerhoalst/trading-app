@@ -1,4 +1,4 @@
-export const SUPPORTED_SCHEMA_VERSION = 4;
+export const SUPPORTED_SCHEMA_VERSION = 7;
 
 export function parseMarketMessage(raw) {
 	let payload;
@@ -112,6 +112,9 @@ export function isMetricAvailable(row, metric) {
 export function historicalRowToBar(row) {
 	const premiumBasisBps = Number(row?.premium?.basis_bps);
 	const premiumScore = Number(row?.premium?.normalized_score);
+	const liquidationSource = row?.provenance?.liquidation_delta;
+	const liquidationsAvailable =
+		typeof liquidationSource === 'string' && liquidationSource !== 'unavailable';
 	return {
 		time: row.candle_open_time,
 		open: row.candle.open,
@@ -134,6 +137,14 @@ export function historicalRowToBar(row) {
 				: null,
 		premiumScore:
 			isMetricAvailable(row, 'premium') && Number.isFinite(premiumScore) ? premiumScore : null,
+		buyLiquidations:
+			liquidationsAvailable && Number.isFinite(Number(row?.liquidations?.buy_liquidations))
+				? Number(row.liquidations.buy_liquidations)
+				: null,
+		sellLiquidations:
+			liquidationsAvailable && Number.isFinite(Number(row?.liquidations?.sell_liquidations))
+				? Number(row.liquidations.sell_liquidations)
+				: null,
 		vwap: row.bands?.vwap > 0 ? row.bands.vwap : null,
 		bandStd: row.bands?.std >= 0 ? row.bands.std : null,
 		upperBand: row.bands?.outer_upper > 0 ? row.bands.outer_upper : null,

@@ -58,3 +58,8 @@ The strategy specification is [`backend/pecker_dashboard.pdf`](backend/pecker_da
 Indicator formulas and interpretation are documented in
 [`docs/indicators.md`](docs/indicators.md).
 Implementation coverage is tracked in [`docs/strategy-status.md`](docs/strategy-status.md).
+
+The staged proposal for extending the read-only observatory into a research, simulation, and
+guarded automated-trading system is in
+[`docs/automated-trading/`](docs/automated-trading/README.md). Its ordered implementation backlog is
+[`docs/automated-trading/todo.md`](docs/automated-trading/todo.md).

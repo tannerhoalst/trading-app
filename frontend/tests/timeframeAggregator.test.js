@@ -6,7 +6,7 @@ test('dashboard defaults to five-minute candles', () => {
 	assert.equal(DEFAULT_TIMEFRAME, '5m');
 });
 
-test('aggregation preserves unavailable metrics and uses the latest cumulative imbalance', () => {
+test('aggregation preserves unavailable metrics and uses the latest rolling flow score', () => {
 	const priceOnly = aggregateCandles(
 		[
 			{ time: 0, open: 100, high: 101, low: 99, close: 100, volume: 1, tapeSpeed: null },
@@ -67,6 +67,37 @@ test('aggregation uses the closing premium observation', () => {
 	)[0];
 
 	assert.equal(result.premium, 2.25);
+});
+
+test('aggregation uses closing cumulative liquidation totals', () => {
+	const result = aggregateCandles(
+		[
+			{
+				time: 0,
+				open: 100,
+				high: 101,
+				low: 99,
+				close: 100,
+				volume: 1,
+				buyLiquidations: 10,
+				sellLiquidations: 20
+			},
+			{
+				time: 60_000,
+				open: 100,
+				high: 102,
+				low: 100,
+				close: 101,
+				volume: 2,
+				buyLiquidations: 30,
+				sellLiquidations: 50
+			}
+		],
+		'5m'
+	)[0];
+
+	assert.equal(result.buyLiquidations, 30);
+	assert.equal(result.sellLiquidations, 50);
 });
 
 test('aggregation retains the closing deviation sigma for baseline z-scores', () => {

@@ -598,6 +598,8 @@
 
 						// Update chart with new candle data
 						if (chartInstance) {
+							const existingMinute = minuteData.find((c) => c.time === openMs);
+							const previousMinute = minuteData[minuteData.length - 1];
 							const candleData = {
 								time: openMs,
 								open: payload.open,
@@ -606,8 +608,19 @@
 								close: payload.close,
 								volume: payload.volume,
 								tapeSpeed: rawTapeSpeed,
-								perpImbalance: 0,
-								relativePerpImbalance: 0
+								openInterest:
+									existingMinute?.openInterest ??
+									rawIndicatorData.openInterest.get(openMs) ??
+									previousMinute?.openInterest ??
+									null,
+								perpImbalance: existingMinute?.perpImbalance ?? null,
+								relativePerpImbalance: existingMinute?.relativePerpImbalance ?? null,
+								buyLiquidations:
+									existingMinute?.buyLiquidations ?? previousMinute?.buyLiquidations ?? null,
+								sellLiquidations:
+									existingMinute?.sellLiquidations ?? previousMinute?.sellLiquidations ?? null,
+								buyLiquidationEvent: existingMinute?.buyLiquidationEvent ?? null,
+								sellLiquidationEvent: existingMinute?.sellLiquidationEvent ?? null
 							};
 
 							if (currentCandleTimeMs !== openMs) {
@@ -751,6 +764,73 @@
 								batchIndicatorUpdate(openMs, 'premiumScore', payload.normalized_score);
 							}
 						}
+					} else if (payload.type === 'liquidation_delta') {
+						// Forced-order timestamps are event times; attach cumulative totals to their minute.
+						const eventMs = toEpochMilliseconds(payload.time);
+						const openMs = Math.floor(eventMs / 60_000) * 60_000;
+						const minuteIndex = minuteData.findIndex((c) => c.time === openMs);
+						if (minuteIndex < 0) return;
+
+						const buyLiquidations = Number(payload.buy_liquidations);
+						const sellLiquidations = Number(payload.sell_liquidations);
+						const lastDelta = Number(payload.last_delta);
+						if (
+							!Number.isFinite(buyLiquidations) ||
+							!Number.isFinite(sellLiquidations) ||
+							!Number.isFinite(lastDelta)
+						)
+							return;
+						minuteData[minuteIndex].buyLiquidations = buyLiquidations;
+						minuteData[minuteIndex].sellLiquidations = sellLiquidations;
+						if (lastDelta > 0) {
+							minuteData[minuteIndex].buyLiquidationEvent =
+								(minuteData[minuteIndex].buyLiquidationEvent ?? 0) + lastDelta;
+						} else if (lastDelta < 0) {
+							minuteData[minuteIndex].sellLiquidationEvent =
+								(minuteData[minuteIndex].sellLiquidationEvent ?? 0) + Math.abs(lastDelta);
+						}
+
+						if (chartInstance) {
+							if (currentTimeframe === '1m') {
+								batchIndicatorUpdate(openMs, 'buyLiquidations', buyLiquidations);
+								batchIndicatorUpdate(openMs, 'sellLiquidations', sellLiquidations);
+								batchIndicatorUpdate(
+									openMs,
+									'buyLiquidationEvent',
+									minuteData[minuteIndex].buyLiquidationEvent ?? null
+								);
+								batchIndicatorUpdate(
+									openMs,
+									'sellLiquidationEvent',
+									minuteData[minuteIndex].sellLiquidationEvent ?? null
+								);
+							} else {
+								const recentAggregated = aggregateCandles(minuteData.slice(-60), currentTimeframe);
+								const latestAgg = recentAggregated[recentAggregated.length - 1];
+								if (latestAgg) {
+									batchIndicatorUpdate(
+										latestAgg.time,
+										'buyLiquidations',
+										latestAgg.buyLiquidations
+									);
+									batchIndicatorUpdate(
+										latestAgg.time,
+										'sellLiquidations',
+										latestAgg.sellLiquidations
+									);
+									batchIndicatorUpdate(
+										latestAgg.time,
+										'buyLiquidationEvent',
+										latestAgg.buyLiquidationEvent
+									);
+									batchIndicatorUpdate(
+										latestAgg.time,
+										'sellLiquidationEvent',
+										latestAgg.sellLiquidationEvent
+									);
+								}
+							}
+						}
 					} else if (payload.type === 'imbalance') {
 						// Handle perp imbalance updates
 						// Normalize the mixed legacy timestamp units at the protocol boundary.
@@ -764,17 +844,11 @@
 							spot_delta: payload.spot_delta ?? payload.spot_volume_delta ?? 0
 						});
 
-						// Calculate relative perp imbalance using the global ranges
-						const maxAbs =
-							relativeRanges?.perp_imbalance?.max ??
-							relativeRanges?.perp_imbalance?.absolute_max ??
-							0;
-						let relativeImbalance = 0;
-						if (maxAbs > 0) {
-							relativeImbalance = rawImbalance / maxAbs;
-							// Clamp to -1 to 1
-							relativeImbalance = Math.max(-1, Math.min(1, relativeImbalance));
-						}
+						// Schema v7 sends continuous reversal confidence separately from the raw fast state.
+						const transmittedScore = Number(payload.normalized_score);
+						const relativeImbalance = Number.isFinite(transmittedScore)
+							? Math.max(-1, Math.min(1, transmittedScore))
+							: 0;
 
 						// Update minute data store with both raw and relative values
 						const minuteIndex = minuteData.findIndex((c) => c.time === openMs);
@@ -804,10 +878,16 @@
 								if (recentAggregated.length > 0) {
 									const latestAgg = recentAggregated[recentAggregated.length - 1];
 									batchIndicatorUpdate(latestAgg.time, 'perpImbalance', latestAgg.perpImbalance);
+									batchIndicatorUpdate(
+										latestAgg.time,
+										'relativePerpImbalance',
+										latestAgg.relativePerpImbalance
+									);
 								}
 							} else {
-								// Batch update indicator value with actual imbalance
+								// Keep the raw and render scores synchronized on the live bar.
 								batchIndicatorUpdate(openMs, 'perpImbalance', rawImbalance);
+								batchIndicatorUpdate(openMs, 'relativePerpImbalance', relativeImbalance);
 							}
 						}
 					} else if (payload.type === 'tape_speed') {
@@ -930,8 +1010,7 @@
 					currentPriceTextColor: '#ffffff',
 					tapeSpeedValueColor: '#334155',
 					perpImbalanceValueColor: '#3730a3',
-					premiumValueColor: '#115e59',
-					premiumLineColor: '#5fa36d',
+					leverageExhaustionValueColor: '#1e3a8a',
 					rightMargin: 80, // Increased for better label visibility
 					tapeSpeedColor: '#b59a68',
 					tapeSpeedWidth: 1.25,
