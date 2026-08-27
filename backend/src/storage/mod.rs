@@ -22,9 +22,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, TradingError};
 use crate::metrics::MetricsCollector;
 
-pub mod book_ticker;
-pub use book_ticker::{BookTickerMarket, BookTickerSnapshot, BookTickerStorage};
-
 /// Storage writer configuration.
 #[derive(Debug, Clone)]
 pub struct StorageSettings {

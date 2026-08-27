@@ -1,19 +1,19 @@
-//! Durable lifecycle state for cumulative dashboard metrics.
+//! Durable state for the active cumulative indicators.
 
 use crate::error::{Result, TradingError};
-use crate::math::trades::FlowMetricCheckpoint;
+use crate::math::trades::IndicatorCheckpoint;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const FLOW_METRIC_STATE_FILE: &str = "flow_metrics.v2.json";
+pub const INDICATOR_STATE_FILE: &str = "indicator_state.v2.json";
 
 #[must_use]
 pub fn checkpoint_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(FLOW_METRIC_STATE_FILE)
+    data_dir.join(INDICATOR_STATE_FILE)
 }
 
-pub fn load(path: &Path) -> Result<Option<FlowMetricCheckpoint>> {
+pub fn load(path: &Path) -> Result<Option<IndicatorCheckpoint>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
@@ -23,13 +23,11 @@ pub fn load(path: &Path) -> Result<Option<FlowMetricCheckpoint>> {
     }
 }
 
-/// Write the checkpoint through a sibling temporary file so a power loss cannot leave partial JSON.
-pub fn save(path: &Path, checkpoint: &FlowMetricCheckpoint) -> Result<()> {
+pub fn save(path: &Path, checkpoint: &IndicatorCheckpoint) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        TradingError::ConfigError("metric checkpoint path has no parent".to_string())
+        TradingError::ConfigError("indicator checkpoint path has no parent".to_string())
     })?;
     fs::create_dir_all(parent)?;
-
     let temporary = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(checkpoint)?;
     let mut file = File::create(&temporary)?;
@@ -42,7 +40,7 @@ pub fn save(path: &Path, checkpoint: &FlowMetricCheckpoint) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::trades::EnhancedCandlestickBuilder;
+    use crate::math::trades::{EnhancedCandlestickBuilder, TradeType};
 
     #[test]
     fn checkpoint_file_round_trip() {
@@ -50,12 +48,11 @@ mod tests {
         let path = checkpoint_path(directory.path());
         let mut builder = EnhancedCandlestickBuilder::new(60);
         let now = 1_704_121_200_000;
-        let _ = builder.process_liquidation(100.0, true, now);
-        let checkpoint = builder.flow_metric_checkpoint(now + 1);
-
+        let _ = builder.process_supplemental_trade(100.0, 1.0, true, now, TradeType::Spot);
+        let checkpoint = builder.indicator_checkpoint(now + 1);
         save(&path, &checkpoint).unwrap();
         let loaded = load(&path).unwrap().unwrap();
         assert_eq!(loaded.session_start_ms, checkpoint.session_start_ms);
-        assert_eq!(loaded.cumulative_buy_liquidations, 100.0);
+        assert_eq!(loaded.cumulative_spot_cvd, 100.0);
     }
 }

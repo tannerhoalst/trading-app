@@ -1,10 +1,25 @@
 <script>
+	import { onMount } from 'svelte';
+
 	export let showMenu = false;
 	export let onClick = () => {};
 	export let alignMenu = 'right'; // 'left' or 'right'
+
+	let container;
+
+	onMount(() => {
+		function closeMenuOnOutsidePointer(event) {
+			if (showMenu && container && !container.contains(event.target)) {
+				showMenu = false;
+			}
+		}
+
+		document.addEventListener('pointerdown', closeMenuOnOutsidePointer, true);
+		return () => document.removeEventListener('pointerdown', closeMenuOnOutsidePointer, true);
+	});
 </script>
 
-<div class="relative">
+<div class="relative" bind:this={container}>
 	<button
 		class="header-button"
 		on:click={() => {

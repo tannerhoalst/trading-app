@@ -54,9 +54,12 @@
 		>
 			<div class="p-3">
 				<div class="mb-3 flex items-center gap-2">
-					<img src="/binance-logo.png" alt="Binance" class="h-5 w-5" />
-					<span class="text-sm font-medium text-gray-200">Binance</span>
+					<img src="/bitcoin-btc-logo.png" alt="Bitcoin" class="h-5 w-5" />
+					<span class="text-sm font-medium text-gray-200">Aggregate market data</span>
 				</div>
+				<p class="mb-2 text-xs text-gray-400">
+					Binance · Bybit · OKX · Bitget · MEXC · Hyperliquid
+				</p>
 				<p class="mb-1 text-xs text-gray-400">Current Source:</p>
 				<p class="truncate font-mono text-sm text-gray-200">{currentSource}</p>
 			</div>

@@ -36,7 +36,7 @@ Every canonical observation must include enough information to establish orderin
 | `schema_version` | Version of the canonical record, independent of the WebSocket protocol version |
 | `venue` and `market` | For example, Binance spot or Binance USD-margined perpetual |
 | `symbol` | Exchange symbol without assuming that all tables contain BTCUSDT |
-| `event_type` | Trade, depth delta, book ticker, kline, OI, funding, liquidation, or account event |
+| `event_type` | Trade, kline, OI, funding, order, fill, or account event |
 | `exchange_time` | Exchange-assigned event time in normalized UTC nanoseconds or milliseconds |
 | `receive_time` | Local monotonic/wall-clock receive time used to estimate feed delay |
 | `sequence` | Exchange update or trade identifier when one exists |
@@ -53,27 +53,19 @@ seconds and milliseconds must never be inferred from magnitude inside strategy c
 
 - spot and perpetual trades;
 - one-minute spot and perpetual klines;
-- spot and perpetual best bid/ask;
-- spot depth snapshots and sequenced deltas;
 - open-interest samples;
-- Bitstamp BTC/USD observations used by USD Premium;
-- perpetual liquidation events;
+- aggregate spot/perpetual observations used by the premium indicator;
 - completed minute metrics and their field-level provenance;
-- volume-profile aggregate trades.
+- open-interest profile observations paired with futures prices.
 
 ### Add before strategy evaluation
 
-- perpetual depth snapshots and deltas, not only best bid/ask;
 - mark price, index price, and current funding rate;
 - historical funding payments/rates;
 - exchange symbol filters and trading status;
 - the operator's actual maker/taker commission schedule;
 - server time and clock-offset samples;
 - user/account order, fill, balance, margin, and position events in paper/live-capable builds.
-
-For short-horizon research, calculate order-book liquidity and imbalance at multiple narrow bands
-such as 5, 10, 25, and 50 basis points. The dashboard's current 5% spot book-balance range is useful
-market context but too broad to stand alone as a fill or near-term microstructure feature.
 
 ## Deterministic transformations
 

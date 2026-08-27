@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { UsSessionRangeRenderer } from '../src/lib/trading-charts/UsSessionRangeRenderer.js';
 import { calculateUsSessionRanges, getUsSessionKey } from '../src/lib/utils/usSessionRange.js';
+
+test('uses the open-interest cyan hue for the session range box', () => {
+	const renderer = new UsSessionRangeRenderer();
+	assert.equal(renderer.fillColor, 'rgba(56, 189, 248, 0.045)');
+	assert.equal(renderer.lineColor, 'rgba(56, 189, 248, 0.55)');
+});
 
 test('uses America/New_York cash hours on both sides of daylight-saving time', () => {
 	assert.equal(getUsSessionKey(Date.UTC(2026, 2, 6, 14, 30)), '2026-03-06');

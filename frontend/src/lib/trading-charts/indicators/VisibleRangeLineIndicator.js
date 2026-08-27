@@ -1,16 +1,16 @@
 /**
- * TapeSpeedIndicator.js
- * Tape speed indicator using the unified data model
+ * VisibleRangeLineIndicator.js
+ * Visible-range line indicator using the unified data model
  */
 
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
 import { formatGroupedInteger } from '../../utils/numberFormat.js';
 
-export class TapeSpeedIndicator extends IndicatorRenderer {
+export class VisibleRangeLineIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
 			type: 'line',
-			field: 'tapeSpeed',
+			field: options.field || 'value',
 			color: options.color || '#ffffff',
 			lineWidth: options.lineWidth || 1,
 			showYAxis: true,
@@ -20,9 +20,10 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 			...options
 		});
 
-		this.name = 'Tape Speed';
+		this.name = 'Visible Range Line';
 		this.valueBoxColor = options.valueBoxColor || '#334155';
 		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
+		this.showMidline = options.showMidline ?? true;
 	}
 
 	/**
@@ -32,7 +33,9 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 		// Call parent render first
 		super.render(ctx, x, y, width, height);
 
-		// Draw midline (50% line for relative tape speed)
+		if (!this.showMidline) return;
+
+		// Draw midline (50% line for relative visible-range)
 		const chartWidth = this.showYAxis ? width - this.yAxisWidth : width;
 		const midY = y + height / 2;
 
@@ -49,7 +52,7 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 	}
 
 	/**
-	 * Calculate relative value from raw tape speed
+	 * Calculate relative value from raw visible-range
 	 */
 	calculateRelativeValue(rawValue, min, max) {
 		if (rawValue === null || rawValue === undefined || isNaN(rawValue)) return null;
@@ -86,7 +89,7 @@ export class TapeSpeedIndicator extends IndicatorRenderer {
 	}
 
 	/**
-	 * Override getVisibleBars to process tape speed values
+	 * Override getVisibleBars to process visible-range values
 	 */
 	getVisibleBars() {
 		if (!this.timeScale || !this.dataSeries) return [];

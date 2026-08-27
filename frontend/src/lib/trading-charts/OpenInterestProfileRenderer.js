@@ -1,7 +1,8 @@
 /**
- * Quiet right-edge volume-at-price overlay for the loaded BTCUSDT perpetual chart session.
+ * Right-edge open-interest-change profile for the loaded BTCUSDT perpetual session.
+ * Each bin is net: green represents increasing OI and red represents decreasing OI.
  */
-export class VolumeProfileRenderer {
+export class OpenInterestProfileRenderer {
 	constructor(options = {}) {
 		this.maxWidth = options.maxWidth ?? 220;
 		this.widthRatio = options.widthRatio ?? 0.18;
@@ -21,8 +22,8 @@ export class VolumeProfileRenderer {
 		);
 		if (visibleBins.length === 0) return;
 
-		const maximumVolume = Math.max(...visibleBins.map((bin) => bin.quoteVolume));
-		if (!Number.isFinite(maximumVolume) || maximumVolume <= 0) return;
+		const maximumActivity = Math.max(...visibleBins.map((bin) => bin.openInterestActivity));
+		if (!Number.isFinite(maximumActivity) || maximumActivity <= 0) return;
 
 		const profileWidth = Math.min(this.maxWidth, plotWidth * this.widthRatio);
 		const right = plotWidth;
@@ -38,23 +39,22 @@ export class VolumeProfileRenderer {
 			const lowerY = panel.y + priceScale.priceToY(bin.price - halfBin);
 			const top = Math.min(upperY, lowerY);
 			const height = Math.max(1, Math.abs(lowerY - upperY) - 1);
-			const width = Math.max(1, (bin.quoteVolume / maximumVolume) * profileWidth);
-			const isPointOfControl =
-				profile.pointOfControl !== null &&
-				Math.abs(bin.price - profile.pointOfControl) < profile.binSize / 2;
+			const width = Math.max(1, (bin.openInterestActivity / maximumActivity) * profileWidth);
+			const alpha = 0.36;
 
-			ctx.fillStyle = isPointOfControl
-				? 'rgba(37, 99, 235, 0.58)'
-				: bin.inValueArea
-					? 'rgba(59, 130, 246, 0.32)'
-					: 'rgba(100, 116, 139, 0.20)';
+			ctx.fillStyle =
+				bin.netOpenInterest > 0 ? `rgba(34, 197, 94, ${alpha})` : `rgba(239, 68, 68, ${alpha})`;
 			ctx.fillRect(right - width, top + 0.5, width, height);
 		}
 
 		if (profile.pointOfControl !== null) {
 			const pocY = panel.y + priceScale.priceToY(profile.pointOfControl);
 			if (pocY >= panel.y && pocY <= panel.y + panel.height) {
-				ctx.strokeStyle = 'rgba(96, 165, 250, 0.38)';
+				const pocBin = profile.bins.find(
+					(bin) => Math.abs(bin.price - profile.pointOfControl) < halfBin
+				);
+				ctx.strokeStyle =
+					pocBin?.netOpenInterest < 0 ? 'rgba(239, 68, 68, 0.62)' : 'rgba(34, 197, 94, 0.62)';
 				ctx.lineWidth = 1;
 				ctx.beginPath();
 				ctx.moveTo(Math.max(0, right - profileWidth), pocY + 0.5);

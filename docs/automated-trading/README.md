@@ -35,14 +35,13 @@ automation are permitted for the account and jurisdiction.
 
 The current application already supplies much of the observation layer:
 
-- one-minute perpetual OHLCV and tape speed;
-- synchronized spot and perpetual aggressive-flow estimates;
-- open interest and cross-venue USD premium;
+- one-minute perpetual OHLCV;
+- aggregate spot and perpetual CVD;
+- aggregate open interest and cross-venue premium;
 - weekly anchored VWAP and deviation bands;
-- spot pressure, spot depth balance, and liquidation delta;
-- exact perpetual trade volume-at-price and weekly volume profile;
-- provenance and stale-data behavior for decision metrics;
-- persisted raw trades, book-ticker observations, and completed live minute rows.
+- weekly open-interest-change-at-price profile;
+- provenance and stale-data behavior for active indicators;
+- persisted raw trades and completed live minute rows.
 
 These measurements make the repository a strong starting point, but the application remains
 read-only. Its display-oriented normalizations are not automatically valid model features, and

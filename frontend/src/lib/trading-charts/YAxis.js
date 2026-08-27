@@ -13,6 +13,7 @@ export class YAxis {
 		this.gridLineColor = options.gridLineColor || '#1a1a1a';
 		this.currentPriceBoxColor = options.currentPriceBoxColor || '#1e3a8a';
 		this.currentPriceTextColor = options.currentPriceTextColor || '#ffffff';
+		this.currentPriceLineColor = options.currentPriceLineColor || '#e2e8f0';
 		this.tickCount = options.tickCount || 8;
 		this.padding = options.padding || 5;
 
@@ -148,11 +149,38 @@ export class YAxis {
 	 * @param {Object} options - Rendering options
 	 */
 	render(ctx, x, y, width, height, options = {}) {
-		const { showGrid = true, showCurrentValue = true, gridWidth = 0, formatOptions = {} } = options;
+		const {
+			showGrid = true,
+			showCurrentValue = true,
+			showCurrentLine = showCurrentValue,
+			gridWidth = 0,
+			formatOptions = {}
+		} = options;
 
 		// Update dimensions
 		this.width = width;
 		this.height = height;
+
+		// The chart-wide last-price line needs its own plot-area clip. Drawing it after the
+		// axis clip would discard everything to the left of the price labels.
+		if (showCurrentLine && this.currentValue != null && gridWidth > 0) {
+			const pixelRatio = Math.max(1, this.dpr);
+			const rawCurrentY = this.valueToY(this.currentValue, y);
+			const currentY = (Math.floor(rawCurrentY * pixelRatio) + 0.5) / pixelRatio;
+			ctx.save();
+			ctx.beginPath();
+			ctx.rect(x - gridWidth, y, gridWidth, height);
+			ctx.clip();
+			ctx.strokeStyle = this.currentPriceLineColor;
+			ctx.lineWidth = 1 / pixelRatio;
+			ctx.setLineDash([4, 4]);
+			ctx.beginPath();
+			ctx.moveTo(x - gridWidth, currentY);
+			ctx.lineTo(x, currentY);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			ctx.restore();
+		}
 
 		// Save context state
 		ctx.save();
@@ -246,18 +274,6 @@ export class YAxis {
 			// Reset text alignment for other labels
 			ctx.textAlign = 'right';
 			ctx.textBaseline = 'middle';
-
-			// Draw connecting line to chart
-			if (gridWidth > 0) {
-				ctx.strokeStyle = this.currentPriceBoxColor;
-				ctx.lineWidth = 1;
-				ctx.setLineDash([2, 2]);
-				ctx.beginPath();
-				ctx.moveTo(x - gridWidth, currentY);
-				ctx.lineTo(x, currentY);
-				ctx.stroke();
-				ctx.setLineDash([]);
-			}
 		}
 
 		// Draw vertical separator line

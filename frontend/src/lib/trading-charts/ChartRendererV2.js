@@ -14,11 +14,16 @@ import { YAxis } from './YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from './DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from './IndependentAnchoredVwap.js';
-import { TapeSpeedIndicator } from './indicators/TapeSpeedIndicator.js';
-import { PerpImbalanceIndicator } from './indicators/PerpImbalanceIndicator.js';
-import { LeverageExhaustionIndicator } from './indicators/LeverageExhaustionIndicator.js';
-import { VolumeProfileRenderer } from './VolumeProfileRenderer.js';
+import { OpenInterestIndicator } from './indicators/OpenInterestIndicator.js';
+import { PremiumIndicator } from './indicators/PremiumIndicator.js';
+import { PerpCvdIndicator, SpotCvdIndicator } from './indicators/SignedFlowIndicator.js';
+import { OpenInterestProfileRenderer } from './OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from './UsSessionRangeRenderer.js';
+import {
+	CANDLE_COLOR_MODES,
+	DEFAULT_CANDLE_COLOR_MODE,
+	resolveCandleColors
+} from '../utils/candleColors.js';
 
 const isDev = import.meta.env?.DEV && import.meta.env?.VITE_CHART_DEBUG === 'true';
 const debug = (...args) => {
@@ -29,16 +34,18 @@ const debug = (...args) => {
 
 // Panel height configuration
 const PANEL_CONFIG = {
-	price: { ratio: 0.73 },
-	tapeSpeed: { ratio: 0.09 },
-	perpImbalance: { ratio: 0.09 },
-	leverageExhaustion: { ratio: 0.09 }
+	price: { ratio: 0.68 },
+	openInterest: { ratio: 0.08 },
+	perpCvd: { ratio: 0.08 },
+	spotCvd: { ratio: 0.08 },
+	premium: { ratio: 0.08 }
 };
 
 const INDICATOR_LABELS = {
-	tapeSpeed: 'Tape Speed',
-	perpImbalance: 'Perp–Spot Reversal (3h / 5d)  ·  Open Interest',
-	leverageExhaustion: 'Leverage Exhaustion (15m / 5d)'
+	openInterest: 'Aggregate Open Interest',
+	perpCvd: 'Aggregate Perpetual CVD',
+	spotCvd: 'Aggregate Spot CVD',
+	premium: 'Aggregate Perpetual Premium (%)'
 };
 
 export class ChartRendererV2 {
@@ -64,6 +71,9 @@ export class ChartRendererV2 {
 		this.width = config.width || canvas.width / this.dpr;
 		this.height = config.height || canvas.height / this.dpr;
 		this.rightMargin = config.rightMargin || 80;
+		this.candleColorMode = Object.values(CANDLE_COLOR_MODES).includes(config.candleColorMode)
+			? config.candleColorMode
+			: DEFAULT_CANDLE_COLOR_MODE;
 		// Data management
 		this.dataSeries = new DataSeries();
 
@@ -90,7 +100,8 @@ export class ChartRendererV2 {
 		});
 		this.yAxis = new YAxis({
 			currentPriceBoxColor: config.currentPriceColor || '#1e3a8a',
-			currentPriceTextColor: config.currentPriceTextColor || '#ffffff'
+			currentPriceTextColor: config.currentPriceTextColor || '#ffffff',
+			currentPriceLineColor: config.lastPriceLineColor || '#e2e8f0'
 		});
 
 		// Deviation bands renderer
@@ -100,26 +111,32 @@ export class ChartRendererV2 {
 		});
 		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer();
 		this.bandsEnabled = config.bandsEnabled || false;
-		this.volumeProfileRenderer = new VolumeProfileRenderer();
-		this.volumeProfileEnabled = config.volumeProfileEnabled ?? true;
+		this.openInterestProfileRenderer = new OpenInterestProfileRenderer();
+		this.openInterestProfileEnabled = config.openInterestProfileEnabled ?? false;
 		this.usSessionRangeRenderer = new UsSessionRangeRenderer();
-		this.usSessionRangeEnabled = config.usSessionRangeEnabled ?? true;
+		this.usSessionRangeEnabled = config.usSessionRangeEnabled ?? false;
+		this.lastPriceEnabled = config.lastPriceEnabled ?? false;
 
 		// Indicators
 		this.indicators = {
-			tapeSpeed: new TapeSpeedIndicator({
+			openInterest: new OpenInterestIndicator({
 				rightMargin: this.rightMargin,
-				color: config.tapeSpeedColor || '#b59a68',
-				lineWidth: config.tapeSpeedWidth || 1.25,
-				valueBoxColor: config.tapeSpeedValueColor || '#334155'
+				color: config.openInterestColor || '#38bdf8',
+				lineWidth: config.openInterestWidth || 1.25,
+				valueBoxColor: config.openInterestValueColor || '#075985'
 			}),
-			perpImbalance: new PerpImbalanceIndicator({
+			perpCvd: new PerpCvdIndicator({
 				rightMargin: this.rightMargin,
-				valueBoxColor: config.perpImbalanceValueColor || '#3730a3'
+				valueBoxColor: config.perpCvdValueColor || '#155e75'
 			}),
-			leverageExhaustion: new LeverageExhaustionIndicator({
+			spotCvd: new SpotCvdIndicator({
 				rightMargin: this.rightMargin,
-				valueBoxColor: config.leverageExhaustionValueColor || '#1e3a8a'
+				valueBoxColor: config.spotCvdValueColor || '#155e75'
+			}),
+			premium: new PremiumIndicator({
+				rightMargin: this.rightMargin,
+				positiveColor: config.premiumPositiveColor || '#ef4444',
+				negativeColor: config.premiumNegativeColor || '#22c55e'
 			})
 		};
 
@@ -170,22 +187,32 @@ export class ChartRendererV2 {
 				y: 0,
 				height: Math.floor(this.height * PANEL_CONFIG.price.ratio)
 			},
-			tapeSpeed: {
+			openInterest: {
 				y: Math.floor(this.height * PANEL_CONFIG.price.ratio),
-				height: Math.floor(this.height * PANEL_CONFIG.tapeSpeed.ratio)
+				height: Math.floor(this.height * PANEL_CONFIG.openInterest.ratio)
 			},
-			perpImbalance: {
-				y: Math.floor(this.height * (PANEL_CONFIG.price.ratio + PANEL_CONFIG.tapeSpeed.ratio)),
-				height: Math.floor(this.height * PANEL_CONFIG.perpImbalance.ratio)
+			perpCvd: {
+				y: Math.floor(this.height * (PANEL_CONFIG.price.ratio + PANEL_CONFIG.openInterest.ratio)),
+				height: Math.floor(this.height * PANEL_CONFIG.perpCvd.ratio)
 			},
-			leverageExhaustion: {
+			spotCvd: {
 				y: Math.floor(
 					this.height *
 						(PANEL_CONFIG.price.ratio +
-							PANEL_CONFIG.tapeSpeed.ratio +
-							PANEL_CONFIG.perpImbalance.ratio)
+							PANEL_CONFIG.openInterest.ratio +
+							PANEL_CONFIG.perpCvd.ratio)
 				),
-				height: Math.floor(this.height * PANEL_CONFIG.leverageExhaustion.ratio)
+				height: Math.floor(this.height * PANEL_CONFIG.spotCvd.ratio)
+			},
+			premium: {
+				y: Math.floor(
+					this.height *
+						(PANEL_CONFIG.price.ratio +
+							PANEL_CONFIG.openInterest.ratio +
+							PANEL_CONFIG.perpCvd.ratio +
+							PANEL_CONFIG.spotCvd.ratio)
+				),
+				height: Math.floor(this.height * PANEL_CONFIG.premium.ratio)
 			}
 		};
 	}
@@ -243,7 +270,9 @@ export class ChartRendererV2 {
 		}
 	}
 
-	setRelativeRanges() {
+	setCandleColorMode(mode) {
+		if (!Object.values(CANDLE_COLOR_MODES).includes(mode) || mode === this.candleColorMode) return;
+		this.candleColorMode = mode;
 		this.render();
 	}
 
@@ -302,18 +331,23 @@ export class ChartRendererV2 {
 		this.render();
 	}
 
-	setVolumeProfile(profile) {
-		this.volumeProfileRenderer.setProfile(profile);
+	setOpenInterestProfile(profile) {
+		this.openInterestProfileRenderer.setProfile(profile);
 		this.render();
 	}
 
-	setVolumeProfileEnabled(enabled) {
-		this.volumeProfileEnabled = enabled;
+	setOpenInterestProfileEnabled(enabled) {
+		this.openInterestProfileEnabled = enabled;
 		this.render();
 	}
 
 	setUsSessionRangeEnabled(enabled) {
 		this.usSessionRangeEnabled = enabled;
+		this.render();
+	}
+
+	setLastPriceEnabled(enabled) {
+		this.lastPriceEnabled = enabled;
 		this.render();
 	}
 
@@ -401,9 +435,10 @@ export class ChartRendererV2 {
 
 		// Render each panel
 		this.renderPricePanel(ctx);
-		this.renderIndicatorPanel(ctx, 'tapeSpeed');
-		this.renderIndicatorPanel(ctx, 'perpImbalance');
-		this.renderIndicatorPanel(ctx, 'leverageExhaustion');
+		this.renderIndicatorPanel(ctx, 'openInterest');
+		this.renderIndicatorPanel(ctx, 'perpCvd');
+		this.renderIndicatorPanel(ctx, 'spotCvd');
+		this.renderIndicatorPanel(ctx, 'premium');
 
 		// Copy to main canvas (atomic operation prevents flicker)
 		this.ctx.clearRect(0, 0, this.width, this.height);
@@ -428,9 +463,9 @@ export class ChartRendererV2 {
 		ctx.clip();
 
 		if (visible.data.length > 0) {
-			// Draw volume at price behind candles so market structure remains legible.
-			if (this.volumeProfileEnabled) {
-				this.volumeProfileRenderer.render(
+			// Draw OI changes at price behind candles so market structure remains legible.
+			if (this.openInterestProfileEnabled) {
+				this.openInterestProfileRenderer.render(
 					ctx,
 					panel,
 					this.width - this.rightMargin,
@@ -566,11 +601,12 @@ export class ChartRendererV2 {
 			const yLow = panel.y + this.priceScale.priceToY(bar.low);
 			const yClose = panel.y + this.priceScale.priceToY(bar.close);
 
-			// Neutral candle colors preserve direction without introducing red/green emotional bias.
 			const isPlaceholder =
 				bar.isPlaceholder || (bar.volume === 0 && bar.open === bar.close && bar.high === bar.low);
-			const candleColor = bar.close >= bar.open ? '#d1d5db' : '#6b7280';
-			const wickColor = bar.close >= bar.open ? '#aeb4bc' : '#59616c';
+			const previousBar = this.dataSeries.bars[dataIndex - 1] ?? null;
+			const colors = resolveCandleColors(bar, previousBar, this.candleColorMode);
+			const candleColor = colors.body;
+			const wickColor = colors.wick;
 
 			// For placeholder candles, just draw a thin line at the close price
 			if (isPlaceholder) {
@@ -621,14 +657,13 @@ export class ChartRendererV2 {
 
 		// Set Y-axis range and render
 		this.yAxis.updateRange(this.priceScale.minPrice, this.priceScale.maxPrice);
-		if (currentPrice) {
-			this.yAxis.setCurrentValue(currentPrice);
-		}
+		this.yAxis.setCurrentValue(Number.isFinite(currentPrice) ? currentPrice : null);
 
 		this.yAxis.render(ctx, this.width - this.rightMargin, panel.y, this.rightMargin, panel.height, {
 			showGrid: true,
 			gridWidth: this.width - this.rightMargin,
 			showCurrentValue: true,
+			showCurrentLine: this.lastPriceEnabled,
 			formatOptions: { isPrice: true }
 		});
 	}
@@ -739,7 +774,7 @@ export class ChartRendererV2 {
 		this.priceScale = null;
 		this.yAxis = null;
 		this.independentVwapRenderer = null;
-		this.volumeProfileRenderer = null;
+		this.openInterestProfileRenderer = null;
 		this.usSessionRangeRenderer = null;
 
 		// Destroy indicators

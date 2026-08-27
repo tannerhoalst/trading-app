@@ -1,14 +1,14 @@
 # Bitcoin Market Observatory
 
-A local Bitcoin market-data dashboard built with Rust and Svelte. It connects to Binance spot and
-perpetual-futures feeds, reconstructs available history, calculates the indicators described in
-Pecker's dashboard specification, and displays them in a browser.
+A local Bitcoin market-data dashboard built with Rust and Svelte. Binance remains the authoritative
+price-candle feed, while live spot trades, perpetual trades, perpetual prices, and open interest are
+aggregated across Binance, Bybit, OKX, Bitget, MEXC, and Hyperliquid.
 
 The application is read-only. It does not place trades.
 
 ## Requirements
 
-- An active VPN connection that can reach Binance
+- Network access to the configured public exchange endpoints
 - Rust 1.85 or newer
 - Node.js 22 or newer
 - Linux with Bash and `setsid`
@@ -50,9 +50,10 @@ the build cache. The script does not connect or disconnect the VPN; connect it b
 Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime market data is stored
 in `trade_data/` and is preserved between launches.
 
-Historical candles, USD premium, open interest, imbalance, tape speed, and the futures volume profile
-are reconstructed when available. Metrics that require live order-book or liquidation events begin
-when the application connects and are persisted where supported.
+Aggregate CVD begins with live public trades. Aggregate open interest is normalized to BTC. The
+premium uses a rolling cross-exchange spot VWAP and an open-interest-weighted perpetual price.
+Binance remains the source of reconstructed historical candles because the other venues do not all
+offer equivalent public taker-flow history.
 
 The strategy specification is [`backend/pecker_dashboard.pdf`](backend/pecker_dashboard.pdf).
 Indicator formulas and interpretation are documented in

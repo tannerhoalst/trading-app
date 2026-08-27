@@ -9,7 +9,6 @@ fn bench_websocket_serialization(c: &mut Criterion) {
         low: 90.0,
         close: 105.0,
         volume: 12.5,
-        tape_speed: 42,
     };
 
     c.bench_function("websocket_serialization_candle", |b| {

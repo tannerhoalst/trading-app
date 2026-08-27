@@ -67,8 +67,7 @@ execution.
 Shadow and paper modes must exercise:
 
 - market-data disconnect and reconnect;
-- depth sequence gap and resnapshot;
-- delayed/stale Bitstamp, OI, funding, or account data;
+- delayed or stale market, OI, funding, or account data;
 - exchange HTTP timeout with unknown order outcome;
 - duplicate user-stream and fill events;
 - partial fill followed by cancel/replace;

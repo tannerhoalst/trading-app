@@ -6,18 +6,8 @@ test('dashboard defaults to five-minute candles', () => {
 	assert.equal(DEFAULT_TIMEFRAME, '5m');
 });
 
-test('aggregation preserves unavailable metrics and uses the latest rolling flow score', () => {
-	const priceOnly = aggregateCandles(
-		[
-			{ time: 0, open: 100, high: 101, low: 99, close: 100, volume: 1, tapeSpeed: null },
-			{ time: 60_000, open: 100, high: 102, low: 100, close: 101, volume: 2, tapeSpeed: null }
-		],
-		'5m'
-	)[0];
-	assert.equal(priceOnly.tapeSpeed, null);
-	assert.equal(priceOnly.perpImbalance, null);
-
-	const live = aggregateCandles(
+test('aggregation uses closing aggregate indicator observations', () => {
+	const result = aggregateCandles(
 		[
 			{
 				time: 0,
@@ -26,9 +16,10 @@ test('aggregation preserves unavailable metrics and uses the latest rolling flow
 				low: 99,
 				close: 100,
 				volume: 1,
-				tapeSpeed: 10,
-				perpImbalance: 200,
-				relativePerpImbalance: 0.2
+				openInterest: 10,
+				perpCvd: 20,
+				spotCvd: 60,
+				premium: -3.5
 			},
 			{
 				time: 60_000,
@@ -37,85 +28,38 @@ test('aggregation preserves unavailable metrics and uses the latest rolling flow
 				low: 100,
 				close: 101,
 				volume: 2,
-				tapeSpeed: 12,
-				perpImbalance: -50,
-				relativePerpImbalance: -0.1
-			}
-		],
-		'5m'
-	)[0];
-	assert.equal(live.tapeSpeed, 22);
-	assert.equal(live.perpImbalance, -50);
-	assert.equal(live.relativePerpImbalance, -0.1);
-});
-
-test('aggregation uses the closing premium observation', () => {
-	const result = aggregateCandles(
-		[
-			{ time: 0, open: 100, high: 101, low: 99, close: 100, volume: 1, premium: -3.5 },
-			{
-				time: 60_000,
-				open: 100,
-				high: 102,
-				low: 100,
-				close: 101,
-				volume: 2,
+				openInterest: 12,
+				perpCvd: -20,
+				spotCvd: 40,
 				premium: 2.25
 			}
 		],
 		'5m'
 	)[0];
-
+	assert.deepEqual(
+		{
+			open: result.open,
+			high: result.high,
+			low: result.low,
+			close: result.close,
+			volume: result.volume
+		},
+		{ open: 100, high: 102, low: 99, close: 101, volume: 3 }
+	);
+	assert.equal(result.openInterest, 12);
+	assert.equal(result.perpCvd, -20);
+	assert.equal(result.spotCvd, 40);
 	assert.equal(result.premium, 2.25);
+	assert.equal('perpDelta' in result, false);
 });
 
-test('aggregation uses closing cumulative liquidation totals', () => {
-	const result = aggregateCandles(
-		[
-			{
-				time: 0,
-				open: 100,
-				high: 101,
-				low: 99,
-				close: 100,
-				volume: 1,
-				buyLiquidations: 10,
-				sellLiquidations: 20
-			},
-			{
-				time: 60_000,
-				open: 100,
-				high: 102,
-				low: 100,
-				close: 101,
-				volume: 2,
-				buyLiquidations: 30,
-				sellLiquidations: 50
-			}
-		],
-		'5m'
-	)[0];
-
-	assert.equal(result.buyLiquidations, 30);
-	assert.equal(result.sellLiquidations, 50);
-});
-
-test('aggregation retains the closing deviation sigma for baseline z-scores', () => {
+test('aggregation retains the closing deviation-band state', () => {
 	const result = aggregateCandles(
 		[
 			{ time: 0, open: 100, high: 101, low: 99, close: 100, volume: 1, bandStd: 2 },
-			{
-				time: 60_000,
-				open: 100,
-				high: 102,
-				low: 100,
-				close: 101,
-				volume: 2,
-				bandStd: 3
-			}
+			{ time: 60_000, open: 100, high: 102, low: 100, close: 101, volume: 2, bandStd: 3 }
 		],
 		'5m'
 	)[0];
-
 	assert.equal(result.bandStd, 3);
 });

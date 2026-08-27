@@ -1,4 +1,4 @@
-export const SUPPORTED_SCHEMA_VERSION = 7;
+export const SUPPORTED_SCHEMA_VERSION = 10;
 
 export function parseMarketMessage(raw) {
 	let payload;
@@ -7,7 +7,6 @@ export function parseMarketMessage(raw) {
 	} catch (error) {
 		throw new Error(`Invalid WebSocket JSON: ${error.message}`);
 	}
-
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
 		throw new Error('WebSocket payload must be a JSON object');
 	}
@@ -20,47 +19,46 @@ export function parseMarketMessage(raw) {
 	return payload;
 }
 
-const FUTURES_VOLUME_PROFILE_SOURCE = 'binance_btcusdt_perpetual_trades';
+const PROFILE_SOURCE = 'aggregate_btc_open_interest_and_oi_weighted_perp_price';
 
-/**
- * Validate and normalize the futures-only volume-at-price snapshot.
- * Spot or synthetic profiles are intentionally rejected at the protocol boundary.
- */
-export function volumeProfileMessageToState(payload) {
-	if (payload?.type !== 'volume_profile') return null;
-	const acceptedCoverage = new Set([
-		'locally_observed',
-		'exchange_backfill_in_progress',
-		'exchange_backfilled_and_live'
-	]);
-	if (payload.source !== FUTURES_VOLUME_PROFILE_SOURCE || !acceptedCoverage.has(payload.coverage)) {
-		throw new Error('Volume profile must contain locally observed BTCUSDT perpetual trades');
+export function openInterestProfileMessageToState(payload) {
+	if (payload?.type !== 'open_interest_profile') return null;
+	const acceptedCoverage = new Set(['locally_observed', 'exchange_backfilled_and_live']);
+	if (payload.source !== PROFILE_SOURCE || !acceptedCoverage.has(payload.coverage)) {
+		throw new Error(
+			'Open interest profile must contain aggregate BTC OI and OI-weighted perp prices'
+		);
 	}
-
 	const binSize = Number(payload.bin_size);
 	const valueAreaPct = Number(payload.value_area_pct);
 	if (!Number.isFinite(binSize) || binSize <= 0) {
-		throw new Error('Volume profile bin_size must be positive');
+		throw new Error('Open interest profile bin_size must be positive');
 	}
 	if (!Number.isFinite(valueAreaPct) || valueAreaPct <= 0 || valueAreaPct > 100) {
-		throw new Error('Volume profile value_area_pct must be between 0 and 100');
+		throw new Error('Open interest profile value_area_pct must be between 0 and 100');
 	}
-	if (!Array.isArray(payload.bins)) {
-		throw new Error('Volume profile bins must be an array');
-	}
+	if (!Array.isArray(payload.bins)) throw new Error('Open interest profile bins must be an array');
 
 	const bins = payload.bins
 		.map((bin) => ({
 			price: Number(bin?.price),
-			quoteVolume: Number(bin?.quote_volume),
+			openInterestAdded: Number(bin?.open_interest_added),
+			openInterestRemoved: Number(bin?.open_interest_removed),
+			netOpenInterest: Number(bin?.net_open_interest),
+			openInterestActivity: Number(bin?.open_interest_activity),
 			inValueArea: bin?.in_value_area === true
 		}))
 		.filter(
 			(bin) =>
 				Number.isFinite(bin.price) &&
 				bin.price > 0 &&
-				Number.isFinite(bin.quoteVolume) &&
-				bin.quoteVolume > 0
+				Number.isFinite(bin.openInterestAdded) &&
+				bin.openInterestAdded >= 0 &&
+				Number.isFinite(bin.openInterestRemoved) &&
+				bin.openInterestRemoved >= 0 &&
+				Number.isFinite(bin.netOpenInterest) &&
+				Number.isFinite(bin.openInterestActivity) &&
+				bin.openInterestActivity > 0
 		)
 		.sort((left, right) => left.price - right.price);
 
@@ -70,7 +68,8 @@ export function volumeProfileMessageToState(payload) {
 		observedTo: Number(payload.observed_to) || null,
 		binSize,
 		valueAreaPct,
-		totalQuoteVolume: Number(payload.total_quote_volume) || 0,
+		totalOpenInterestActivity: Number(payload.total_open_interest_activity) || 0,
+		netOpenInterestChange: Number(payload.net_open_interest_change) || 0,
 		pointOfControl: Number(payload.point_of_control) || null,
 		valueAreaLow: Number(payload.value_area_low) || null,
 		valueAreaHigh: Number(payload.value_area_high) || null,
@@ -80,187 +79,110 @@ export function volumeProfileMessageToState(payload) {
 	};
 }
 
-export function createMetricState() {
-	return {
-		values: {
-			spotPressure: 0,
-			liquidationDelta: 0,
-			bookBalance: 0,
-			totalBidValue: 0,
-			totalAskValue: 0
-		},
-		scales: { spotPressure: 1, liquidationDelta: 1 },
-		lastEventTime: { spotPressure: null, liquidationDelta: null, bookBalance: null }
-	};
-}
-
-export function hasTradeMetrics(row) {
-	return (
-		isMetricAvailable(row, 'tape_speed') ||
-		isMetricAvailable(row, 'perp_imbalance') ||
-		isMetricAvailable(row, 'premium') ||
-		isMetricAvailable(row, 'open_interest')
-	);
-}
-
 export function isMetricAvailable(row, metric) {
-	const source = row?.provenance?.[metric];
-	if (typeof source === 'string') return source !== 'unavailable';
-	return row?.price_only !== true;
+	return row?.provenance?.[metric] !== 'unavailable';
 }
 
 export function historicalRowToBar(row) {
-	const premiumBasisBps = Number(row?.premium?.basis_bps);
-	const premiumScore = Number(row?.premium?.normalized_score);
-	const liquidationSource = row?.provenance?.liquidation_delta;
-	const liquidationsAvailable =
-		typeof liquidationSource === 'string' && liquidationSource !== 'unavailable';
+	const numberOrNull = (value) => {
+		const number = Number(value);
+		return Number.isFinite(number) ? number : null;
+	};
+	const positiveOrNull = (value) => {
+		const number = numberOrNull(value);
+		return number !== null && number > 0 ? number : null;
+	};
 	return {
 		time: row.candle_open_time,
-		open: row.candle.open,
-		high: row.candle.high,
-		low: row.candle.low,
-		close: row.candle.close,
-		volume: row.candle.volume,
-		tapeSpeed: isMetricAvailable(row, 'tape_speed') ? row.tape.number_of_trades : null,
-		openInterest:
-			isMetricAvailable(row, 'open_interest') && row.imbalance.open_interest > 0
-				? row.imbalance.open_interest
-				: null,
-		perpImbalance: isMetricAvailable(row, 'perp_imbalance') ? row.imbalance.perp_imbalance : null,
-		relativePerpImbalance: isMetricAvailable(row, 'perp_imbalance')
-			? row.imbalance.relative_perp_imbalance
+		open: Number(row.candle.open),
+		high: Number(row.candle.high),
+		low: Number(row.candle.low),
+		close: Number(row.candle.close),
+		volume: Number(row.candle.volume) || 0,
+		openInterest: isMetricAvailable(row, 'open_interest')
+			? positiveOrNull(row.open_interest)
 			: null,
-		premium:
-			isMetricAvailable(row, 'premium') && Number.isFinite(premiumBasisBps)
-				? premiumBasisBps
-				: null,
-		premiumScore:
-			isMetricAvailable(row, 'premium') && Number.isFinite(premiumScore) ? premiumScore : null,
-		buyLiquidations:
-			liquidationsAvailable && Number.isFinite(Number(row?.liquidations?.buy_liquidations))
-				? Number(row.liquidations.buy_liquidations)
-				: null,
-		sellLiquidations:
-			liquidationsAvailable && Number.isFinite(Number(row?.liquidations?.sell_liquidations))
-				? Number(row.liquidations.sell_liquidations)
-				: null,
-		vwap: row.bands?.vwap > 0 ? row.bands.vwap : null,
-		bandStd: row.bands?.std >= 0 ? row.bands.std : null,
-		upperBand: row.bands?.outer_upper > 0 ? row.bands.outer_upper : null,
-		lowerBand: row.bands?.outer_lower > 0 ? row.bands.outer_lower : null,
-		innerUpperBand: row.bands?.inner_upper > 0 ? row.bands.inner_upper : null,
-		innerLowerBand: row.bands?.inner_lower > 0 ? row.bands.inner_lower : null,
-		priceOnly: row?.price_only === true
+		perpCvd: isMetricAvailable(row, 'perp_cvd')
+			? numberOrNull(row.cumulative_perp_volume_delta)
+			: null,
+		spotCvd: isMetricAvailable(row, 'spot_cvd')
+			? numberOrNull(row.cumulative_spot_volume_delta)
+			: null,
+		premium: isMetricAvailable(row, 'premium') ? numberOrNull(row.premium?.basis_bps) : null,
+		vwap: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.vwap) : null,
+		bandStd: isMetricAvailable(row, 'bands') ? numberOrNull(row.bands?.std) : null,
+		upperBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.outer_upper) : null,
+		lowerBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.outer_lower) : null,
+		innerUpperBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.inner_upper) : null,
+		innerLowerBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.inner_lower) : null
 	};
 }
 
-export function reduceMetricState(state, payload) {
-	if (payload.type === 'historical' && payload.data?.length) {
-		const metricRows = payload.data.filter(hasTradeMetrics);
-		const latest = metricRows[metricRows.length - 1];
-		if (!latest) return state;
-		return {
-			values: {
-				spotPressure: latest.spot_pressure?.value ?? 0,
-				liquidationDelta: latest.liquidations?.cumulative_delta ?? 0,
-				bookBalance: latest.book_balance?.balance_pct ?? 0,
-				totalBidValue: latest.book_balance?.total_bid_value ?? 0,
-				totalAskValue: latest.book_balance?.total_ask_value ?? 0
-			},
-			scales: {
-				spotPressure: Math.max(
-					1,
-					...metricRows.map((item) => Math.abs(item.spot_pressure?.value ?? 0))
-				),
-				liquidationDelta: Math.max(
-					1,
-					...metricRows.map((item) => Math.abs(item.liquidations?.cumulative_delta ?? 0))
-				)
-			},
-			lastEventTime: {
-				spotPressure: latest.current_time ?? null,
-				liquidationDelta: latest.current_time ?? null,
-				bookBalance: latest.current_time ?? null
+const HISTORICAL_INDICATOR_FIELDS = [
+	'openInterest',
+	'perpCvd',
+	'spotCvd',
+	'premium',
+	'vwap',
+	'bandStd',
+	'upperBand',
+	'lowerBand',
+	'innerUpperBand',
+	'innerLowerBand'
+];
+
+/**
+ * Merge a late history snapshot with bars and indicator updates already received live.
+ * Live OHLC wins, while a missing live indicator falls back to its persisted value.
+ * Pending updates are consumed only once their candle exists.
+ */
+export function mergeHistoricalAndLiveBars(historicalBars, liveBars, pendingIndicators) {
+	const barsByTime = new Map(historicalBars.map((bar) => [bar.time, { ...bar }]));
+	for (const liveBar of liveBars) {
+		const historicalBar = barsByTime.get(liveBar.time);
+		if (!historicalBar) {
+			barsByTime.set(liveBar.time, { ...liveBar });
+			continue;
+		}
+
+		const merged = { ...historicalBar, ...liveBar };
+		for (const field of HISTORICAL_INDICATOR_FIELDS) {
+			if (liveBar[field] === null || liveBar[field] === undefined) {
+				merged[field] = historicalBar[field] ?? null;
 			}
-		};
+		}
+		barsByTime.set(liveBar.time, merged);
 	}
 
-	if (payload.type === 'spot_pressure') {
-		return {
-			...state,
-			values: { ...state.values, spotPressure: payload.value },
-			scales: {
-				...state.scales,
-				spotPressure: Math.max(state.scales.spotPressure, Math.abs(payload.value))
-			},
-			lastEventTime: { ...state.lastEventTime, spotPressure: payload.time }
-		};
+	for (const [time, indicators] of pendingIndicators) {
+		const bar = barsByTime.get(time);
+		if (!bar) continue;
+		Object.assign(bar, indicators);
+		pendingIndicators.delete(time);
 	}
-	if (payload.type === 'liquidation_delta') {
-		return {
-			...state,
-			values: { ...state.values, liquidationDelta: payload.cumulative_delta },
-			scales: {
-				...state.scales,
-				liquidationDelta: Math.max(
-					state.scales.liquidationDelta,
-					Math.abs(payload.cumulative_delta)
-				)
-			},
-			lastEventTime: { ...state.lastEventTime, liquidationDelta: payload.time }
-		};
-	}
-	if (payload.type === 'book_balance') {
-		return {
-			...state,
-			values: {
-				...state.values,
-				bookBalance: payload.balance_pct,
-				totalBidValue: payload.total_bid_value,
-				totalAskValue: payload.total_ask_value
-			},
-			lastEventTime: { ...state.lastEventTime, bookBalance: payload.time }
-		};
-	}
-	return state;
-}
 
-export function getMetricFreshness(state, nowMs, connected, activeFeedTimeoutMs = 15_000) {
-	if (!connected) {
-		return {
-			spotPressure: 'disconnected',
-			liquidationDelta: 'disconnected',
-			bookBalance: 'disconnected'
-		};
-	}
-	const activeStatus = (timestamp) =>
-		timestamp !== null && nowMs - timestamp <= activeFeedTimeoutMs ? 'live' : 'stale';
-	return {
-		spotPressure: activeStatus(state.lastEventTime.spotPressure),
-		// Liquidations are sparse by nature: silence is not evidence of a stale futures stream.
-		liquidationDelta: state.lastEventTime.liquidationDelta === null ? 'awaiting-event' : 'live',
-		bookBalance: activeStatus(state.lastEventTime.bookBalance)
-	};
+	return Array.from(barsByTime.values()).sort((left, right) => left.time - right.time);
 }
 
 export class MarketDataClient {
 	constructor({
 		url,
-		onMessage,
+		onMessage = () => {},
 		onStatus = () => {},
 		onError = () => {},
 		shouldReconnect = () => true,
 		reconnectDelayMs = 2000,
 		WebSocketImpl = globalThis.WebSocket
 	}) {
-		this.url = url;
-		this.onMessage = onMessage;
-		this.onStatus = onStatus;
-		this.onError = onError;
-		this.shouldReconnect = shouldReconnect;
-		this.reconnectDelayMs = reconnectDelayMs;
-		this.WebSocketImpl = WebSocketImpl;
+		Object.assign(this, {
+			url,
+			onMessage,
+			onStatus,
+			onError,
+			shouldReconnect,
+			reconnectDelayMs,
+			WebSocketImpl
+		});
 		this.socket = null;
 		this.reconnectTimer = null;
 		this.closedByClient = false;
@@ -279,7 +201,6 @@ export class MarketDataClient {
 			this.scheduleReconnect();
 			return;
 		}
-
 		this.socket.onopen = () => {
 			this.reconnectAttempts = 0;
 			this.onStatus('connected', 0);

@@ -96,19 +96,6 @@ pub fn init_metrics() {
         "storage_queue_drops_total",
         "Total trades dropped due to full storage queue"
     );
-    describe_gauge!(
-        "book_ticker_queue_depth",
-        "Current book ticker writer queue depth"
-    );
-    describe_counter!(
-        "book_ticker_queue_drops_total",
-        "Total book ticker snapshots dropped due to full queue"
-    );
-    describe_counter!(
-        "book_ticker_snapshots_total",
-        "Total book ticker snapshots accepted for persistence"
-    );
-
     // API metrics
     describe_counter!("api_requests_total", "Total API requests");
     describe_histogram!("api_request_duration", "API request duration");
@@ -122,8 +109,10 @@ pub fn init_metrics() {
     // Business metrics
     describe_gauge!("current_price", "Current BTC price");
     describe_gauge!("open_interest", "Current open interest");
-    describe_gauge!("spot_pressure", "Current spot pressure");
-    describe_gauge!("perp_imbalance", "Current perpetual imbalance");
+    describe_gauge!(
+        "aggregate_venue_coverage",
+        "Number of fresh exchange venues contributing to an aggregate market leg"
+    );
     describe_histogram!("candle_completion_time", "Time to complete a candle");
 }
 
@@ -226,17 +215,9 @@ impl MetricsCollector {
     }
 
     /// Update business metrics
-    pub fn update_business_metrics(
-        &self,
-        price: f64,
-        open_interest: f64,
-        spot_pressure: f64,
-        perp_imbalance: f64,
-    ) {
+    pub fn update_business_metrics(&self, price: f64, open_interest: f64) {
         gauge!("current_price").set(price);
         gauge!("open_interest").set(open_interest);
-        gauge!("spot_pressure").set(spot_pressure);
-        gauge!("perp_imbalance").set(perp_imbalance);
     }
 
     /// Update system metrics
@@ -466,7 +447,7 @@ mod metrics_audit_tests {
         collector.set_connection_count(7.0);
         collector.set_buffer_size(4242);
         collector.set_storage_size_bytes(1234);
-        collector.update_business_metrics(101.0, 202.0, 303.0, 404.0);
+        collector.update_business_metrics(101.0, 202.0);
 
         let after = handle.render();
         let after_api = find_metric_value(
@@ -511,14 +492,6 @@ mod metrics_audit_tests {
         assert_eq!(
             find_metric_value(&after, "open_interest", &[]).unwrap_or(0.0),
             202.0
-        );
-        assert_eq!(
-            find_metric_value(&after, "spot_pressure", &[]).unwrap_or(0.0),
-            303.0
-        );
-        assert_eq!(
-            find_metric_value(&after, "perp_imbalance", &[]).unwrap_or(0.0),
-            404.0
         );
         assert!(
             find_metric_value(

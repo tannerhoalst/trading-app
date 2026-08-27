@@ -23,7 +23,7 @@ export class OverlayCanvasV2 {
 		// Interaction state
 		this.isPanning = false;
 		this.lastPanX = 0;
-		this.crosshairEnabled = true;
+		this.crosshairEnabled = false;
 
 		// Initial setup
 		const rect = canvas.getBoundingClientRect();

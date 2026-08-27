@@ -1,8 +1,5 @@
 use backend::math::rolling_week::RollingWeeklyData;
-use backend::math::types::{
-    BookBalance, Candle, DataProvenance, DeviationBand, LiquidationDelta, PerpImbalance,
-    SpotPressure, TapeSpeed, TotalData, UsdPremium,
-};
+use backend::math::types::{Candle, DataProvenance, DeviationBand, TotalData, UsdPremium};
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::time::{Duration, Instant};
 
@@ -16,7 +13,6 @@ fn make_total_data(timestamp: u64) -> TotalData {
             low: 99.0,
             close: 100.5,
             volume: 1.0,
-            spot_close: 100.5,
         },
         bands: DeviationBand {
             vwap: 100.0,
@@ -26,26 +22,11 @@ fn make_total_data(timestamp: u64) -> TotalData {
             inner_upper: 0.0,
             inner_lower: 0.0,
         },
-        tape: TapeSpeed {
-            number_of_trades: 1,
-            relative_tape_speed: 0.0,
-        },
-        imbalance: PerpImbalance {
-            perp_imbalance: 0.0,
-            relative_perp_imbalance: 0.0,
-            open_interest: 0.0,
-            relative_open_interest: 0.0,
-            perp_volume_delta: 0.0,
-            spot_volume_delta: 0.0,
-        },
+        open_interest: 0.0,
         premium: UsdPremium::default(),
-        spot_pressure: SpotPressure::default(),
-        book_balance: BookBalance::default(),
-        liquidations: LiquidationDelta::default(),
         cumulative_perp_volume_delta: 0.0,
         cumulative_spot_volume_delta: 0.0,
-        provenance: DataProvenance::live(),
-        price_only: false,
+        provenance: DataProvenance::default(),
     }
 }
 
@@ -61,7 +42,7 @@ fn bench_memory_profile(c: &mut Criterion) {
                 };
                 let start = Instant::now();
                 let mut buffer = RollingWeeklyData::new();
-                let capacity = buffer.capacity();
+                let capacity = 10_080;
                 let base_time = 1_700_000_000u64;
 
                 for j in 0..capacity {

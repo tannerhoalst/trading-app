@@ -8,11 +8,11 @@ evidence are complete—not merely that an initial implementation exists.
 ## Current foundation
 
 - [x] Collect Binance BTCUSDT spot and perpetual live market data.
-- [x] Build one-minute candle and tape-speed state.
-- [x] Calculate spot/perpetual flow imbalance, open interest, USD Premium, VWAP bands, spot
-  pressure, book balance, liquidation delta, and volume profile.
+- [x] Build one-minute perpetual candle state.
+- [x] Calculate aggregate spot/perpetual CVD, open interest, premium, VWAP bands, and
+  open-interest profile.
 - [x] Attach field-level provenance and stale/unavailable behavior to historical/live metrics.
-- [x] Persist raw spot trades, futures profile trades, book-ticker data, and completed live minutes.
+- [x] Persist raw spot and futures trades and completed live minutes.
 - [x] Keep the current application read-only with no authenticated trading endpoints.
 
 ## Phase 0: decisions and safety boundaries
@@ -36,7 +36,7 @@ See [Phase 1](01-data-foundation.md).
 - [ ] Select and document one canonical runtime data root.
 - [ ] Audit `trade_data/` and `backend/trade_data/`; determine provenance and safely consolidate or
   archive the unintended root without losing unique records.
-- [ ] Define versioned canonical schemas for trades, book ticker, depth, klines, OI, premium,
+- [ ] Define versioned canonical schemas for trades, klines, OI, premium,
   funding, liquidations, minute metrics, and account events.
 - [ ] Standardize exchange, receive, decision, and candle timestamp units.
 - [ ] Define stable deduplication keys and ordering rules per event type.
@@ -86,8 +86,7 @@ See [Phase 2](02-features-and-models.md).
 - [ ] Use receive/availability time to prevent late-event lookahead.
 - [ ] Calculate multi-window returns, realized volatility, ranges, and session state.
 - [ ] Calculate causal VWAP/band, POC, value-area, and session-boundary distances.
-- [ ] Calculate changes and acceleration in spot/perpetual flow and spot pressure.
-- [ ] Calculate causal tape-speed ranks relative to trailing history.
+- [ ] Calculate changes and acceleration in spot/perpetual CVD.
 - [ ] Calculate OI changes, comparable-quote spot/perp basis, mark/index basis, and funding state.
 - [ ] Calculate liquidation impulses and causal decay features.
 - [ ] Calculate spread, microprice, depth, and imbalance at 5/10/25/50 basis-point bands.

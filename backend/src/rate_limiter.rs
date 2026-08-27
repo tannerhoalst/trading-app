@@ -141,10 +141,9 @@ pub struct RateLimiterManager {
 impl RateLimiterManager {
     /// Creates a new rate limiter manager with Binance limits
     pub fn new_binance() -> Self {
-        // Binance API weight limits:
-        // - 1200 weight per minute for REST API
-        // - Most endpoints are 1-10 weight
-        // We'll be conservative and assume 10 weight per request
+        // Binance publishes product- and endpoint-specific request weights (and may expose the
+        // active Spot limits through exchangeInfo). This manager deliberately stays well below
+        // both products' published IP budgets and applies tighter endpoint-specific ceilings.
         let default = RateLimiter::new("binance_default", 120, 60);
 
         let mut limiters = std::collections::HashMap::new();
@@ -175,18 +174,6 @@ impl RateLimiterManager {
         let _ = limiters.insert(
             "/api/v3/klines".to_string(),
             RateLimiter::new("binance_spot_klines", 100, 60),
-        );
-        let _ = limiters.insert(
-            "/api/v3/ticker/bookTicker".to_string(),
-            RateLimiter::new("binance_spot_book", 120, 60), // Weight: 1
-        );
-        let _ = limiters.insert(
-            "/api/v3/depth".to_string(),
-            RateLimiter::new("binance_spot_depth", 4, 60), // Limit 5000 has high request weight
-        );
-        let _ = limiters.insert(
-            "/fapi/v1/ticker/bookTicker".to_string(),
-            RateLimiter::new("binance_futures_book", 120, 60), // Weight: 1
         );
         Self {
             default,

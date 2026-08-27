@@ -4,18 +4,6 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::path::PathBuf;
 
-fn default_flow_imbalance_bar_minutes() -> usize {
-    5
-}
-
-fn default_flow_imbalance_lookback_bars() -> usize {
-    1_440
-}
-
-fn default_flow_imbalance_fast_bars() -> usize {
-    36
-}
-
 fn default_binance_rest_request_timeout_secs() -> u64 {
     30
 }
@@ -26,13 +14,60 @@ fn default_binance_rest_request_timeout_secs() -> u64 {
 pub struct Config {
     pub server: ServerConfig,
     pub binance: BinanceConfig,
-    pub bitstamp: BitstampConfig,
+    #[serde(default)]
+    pub aggregation: AggregationConfig,
     pub storage: StorageConfig,
     pub performance: PerformanceConfig,
     pub monitoring: MonitoringConfig,
     pub security: SecurityConfig,
     pub trading: TradingConfig,
     pub data_management: DataManagementConfig,
+}
+
+/// Public multi-exchange market-data aggregation settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AggregationConfig {
+    pub spot_vwap_window_secs: u64,
+    pub stale_after_secs: u64,
+    pub publish_interval_ms: u64,
+    pub reconnect_delay_ms: u64,
+    pub max_reconnect_delay_ms: u64,
+    pub reconnect_backoff_factor: f64,
+    pub reconnect_reset_after_secs: u64,
+    pub bybit_spot_ws_url: String,
+    pub bybit_perp_ws_url: String,
+    pub okx_ws_url: String,
+    pub bitget_ws_url: String,
+    pub mexc_spot_ws_url: String,
+    pub mexc_perp_ws_url: String,
+    pub hyperliquid_ws_url: String,
+    pub hyperliquid_api_url: String,
+    /// Stable Hyperliquid spot asset id used only when metadata discovery is unavailable.
+    pub hyperliquid_btc_spot_coin: String,
+}
+
+impl Default for AggregationConfig {
+    fn default() -> Self {
+        Self {
+            spot_vwap_window_secs: 60,
+            stale_after_secs: 15,
+            publish_interval_ms: 1_000,
+            reconnect_delay_ms: 1_000,
+            max_reconnect_delay_ms: 60_000,
+            reconnect_backoff_factor: 2.0,
+            reconnect_reset_after_secs: 300,
+            bybit_spot_ws_url: "wss://stream.bybit.com/v5/public/spot".to_string(),
+            bybit_perp_ws_url: "wss://stream.bybit.com/v5/public/linear".to_string(),
+            okx_ws_url: "wss://ws.okx.com:8443/ws/v5/public".to_string(),
+            bitget_ws_url: "wss://ws.bitget.com/v2/ws/public".to_string(),
+            mexc_spot_ws_url: "wss://wbs-api.mexc.com/ws".to_string(),
+            mexc_perp_ws_url: "wss://contract.mexc.com/edge".to_string(),
+            hyperliquid_ws_url: "wss://api.hyperliquid.xyz/ws".to_string(),
+            hyperliquid_api_url: "https://api.hyperliquid.xyz/info".to_string(),
+            hyperliquid_btc_spot_coin: "@107".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,16 +111,6 @@ impl BinanceConfig {
         self.futures_ws_url
             .replace("{symbol}", &self.symbol.to_ascii_lowercase())
     }
-}
-
-/// Bitstamp BTC/USD reference market used by the cross-venue USD-premium indicator.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BitstampConfig {
-    pub market_symbol: String,
-    pub api_base_url: String,
-    pub ticker_poll_interval_secs: u64,
-    pub request_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,21 +171,10 @@ impl SecurityConfig {
 #[serde(deny_unknown_fields)]
 pub struct TradingConfig {
     pub candle_interval_secs: u64,
-    pub volatility_window: usize,
     pub vwap_session_start_utc: String,
     pub deviation_band_multiplier: f64,
-    pub book_balance_range_pct: f64,
-    pub spot_pressure_constant: f64,
-    pub volume_profile_bin_size: f64,
-    pub volume_profile_value_area_pct: f64,
-    pub usd_premium_window_minutes: usize,
-    pub usd_premium_min_samples: usize,
-    #[serde(default = "default_flow_imbalance_bar_minutes")]
-    pub flow_imbalance_bar_minutes: usize,
-    #[serde(default = "default_flow_imbalance_lookback_bars")]
-    pub flow_imbalance_lookback_bars: usize,
-    #[serde(default = "default_flow_imbalance_fast_bars")]
-    pub flow_imbalance_fast_bars: usize,
+    pub open_interest_profile_bin_size: f64,
+    pub open_interest_profile_value_area_pct: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,8 +206,10 @@ impl Default for Config {
             },
             binance: BinanceConfig {
                 symbol: "BTCUSDT".to_string(),
-                spot_ws_url: "wss://stream.binance.com:9443/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@depth@100ms".to_string(),
-                futures_ws_url: "wss://fstream.binance.com/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@forceOrder".to_string(),
+                spot_ws_url: "wss://stream.binance.com:9443/stream?streams={symbol}@trade"
+                    .to_string(),
+                futures_ws_url: "wss://fstream.binance.com/stream?streams={symbol}@trade"
+                    .to_string(),
                 spot_api_base_url: "https://api.binance.com".to_string(),
                 api_base_url: "https://fapi.binance.com".to_string(),
                 reconnect_delay_ms: 500,
@@ -206,12 +222,7 @@ impl Default for Config {
                 pong_timeout_secs: 10,
                 max_backfill_window_ms: 3_600_000,
             },
-            bitstamp: BitstampConfig {
-                market_symbol: "btcusd".to_string(),
-                api_base_url: "https://www.bitstamp.net".to_string(),
-                ticker_poll_interval_secs: 3,
-                request_timeout_secs: 10,
-            },
+            aggregation: AggregationConfig::default(),
             storage: StorageConfig {
                 data_dir: PathBuf::from("trade_data"),
                 buffer_size: 1000,
@@ -238,18 +249,10 @@ impl Default for Config {
             },
             trading: TradingConfig {
                 candle_interval_secs: 60,
-                volatility_window: 100,
                 vwap_session_start_utc: "13:30".to_string(), // NY opening
                 deviation_band_multiplier: 2.5,
-                book_balance_range_pct: 5.0,
-                spot_pressure_constant: 1.0,
-                volume_profile_bin_size: 50.0,
-                volume_profile_value_area_pct: 70.0,
-                usd_premium_window_minutes: 5 * 24 * 60,
-                usd_premium_min_samples: 20,
-                flow_imbalance_bar_minutes: default_flow_imbalance_bar_minutes(),
-                flow_imbalance_lookback_bars: default_flow_imbalance_lookback_bars(),
-                flow_imbalance_fast_bars: default_flow_imbalance_fast_bars(),
+                open_interest_profile_bin_size: 50.0,
+                open_interest_profile_value_area_pct: 70.0,
             },
             data_management: DataManagementConfig {
                 enable_daily_reconciliation: true,
@@ -325,12 +328,6 @@ impl Config {
         }
         if let Ok(futures_ws_url) = std::env::var("BINANCE_FUTURES_WS_URL") {
             self.binance.futures_ws_url = futures_ws_url;
-        }
-        if let Ok(market_symbol) = std::env::var("BITSTAMP_MARKET_SYMBOL") {
-            self.bitstamp.market_symbol = market_symbol;
-        }
-        if let Ok(api_base_url) = std::env::var("BITSTAMP_API_BASE_URL") {
-            self.bitstamp.api_base_url = api_base_url;
         }
 
         if let Ok(admin_token) = std::env::var("TRADING_ADMIN_TOKEN") {
@@ -487,25 +484,58 @@ impl Config {
                 "Binance reconnect, heartbeat, timeout, and backfill settings must be positive and internally consistent".to_string(),
             ));
         }
-        if self.bitstamp.market_symbol.trim().is_empty()
-            || !self
-                .bitstamp
-                .market_symbol
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric())
+        if self.aggregation.spot_vwap_window_secs == 0
+            || self.aggregation.stale_after_secs == 0
+            || self.aggregation.publish_interval_ms == 0
+            || self.aggregation.reconnect_delay_ms == 0
+            || self.aggregation.max_reconnect_delay_ms < self.aggregation.reconnect_delay_ms
+            || self.aggregation.reconnect_backoff_factor < 1.0
+            || self.aggregation.reconnect_reset_after_secs == 0
         {
             return Err(TradingError::ConfigError(
-                "bitstamp.market_symbol must contain only ASCII letters and digits".to_string(),
+                "aggregation windows, publish interval, and reconnect backoff settings must be positive and internally consistent".to_string(),
             ));
         }
-        if (!self.bitstamp.api_base_url.starts_with("https://")
-            && !self.bitstamp.api_base_url.starts_with("http://"))
-            || self.bitstamp.ticker_poll_interval_secs == 0
-            || self.bitstamp.request_timeout_secs == 0
+        for (name, url) in [
+            (
+                "aggregation.bybit_spot_ws_url",
+                &self.aggregation.bybit_spot_ws_url,
+            ),
+            (
+                "aggregation.bybit_perp_ws_url",
+                &self.aggregation.bybit_perp_ws_url,
+            ),
+            ("aggregation.okx_ws_url", &self.aggregation.okx_ws_url),
+            ("aggregation.bitget_ws_url", &self.aggregation.bitget_ws_url),
+            (
+                "aggregation.mexc_spot_ws_url",
+                &self.aggregation.mexc_spot_ws_url,
+            ),
+            (
+                "aggregation.mexc_perp_ws_url",
+                &self.aggregation.mexc_perp_ws_url,
+            ),
+            (
+                "aggregation.hyperliquid_ws_url",
+                &self.aggregation.hyperliquid_ws_url,
+            ),
+        ] {
+            if !url.starts_with("wss://") && !url.starts_with("ws://") {
+                return Err(TradingError::ConfigError(format!(
+                    "{name} must use ws:// or wss://"
+                )));
+            }
+        }
+        if !self.aggregation.hyperliquid_api_url.starts_with("https://")
+            && !self.aggregation.hyperliquid_api_url.starts_with("http://")
         {
             return Err(TradingError::ConfigError(
-                "Bitstamp REST URL must use HTTP(S), and polling/timeout settings must be positive"
-                    .to_string(),
+                "aggregation.hyperliquid_api_url must use http:// or https://".to_string(),
+            ));
+        }
+        if self.aggregation.hyperliquid_btc_spot_coin.trim().is_empty() {
+            return Err(TradingError::ConfigError(
+                "aggregation.hyperliquid_btc_spot_coin must not be empty".to_string(),
             ));
         }
 
@@ -522,18 +552,11 @@ impl Config {
                 "Candle interval must be greater than 0".to_string(),
             ));
         }
-        if self.trading.volatility_window < 2 {
-            return Err(TradingError::ConfigError(
-                "trading.volatility_window must be at least 2".to_string(),
-            ));
-        }
-        if !self.trading.spot_pressure_constant.is_finite()
-            || self.trading.spot_pressure_constant <= 0.0
-            || !self.trading.deviation_band_multiplier.is_finite()
+        if !self.trading.deviation_band_multiplier.is_finite()
             || self.trading.deviation_band_multiplier <= 0.0
         {
             return Err(TradingError::ConfigError(
-                "trading spot-pressure and deviation-band constants must be positive".to_string(),
+                "trading.deviation_band_multiplier must be positive".to_string(),
             ));
         }
         let _ = NaiveTime::parse_from_str(&self.trading.vwap_session_start_utc, "%H:%M").map_err(
@@ -544,45 +567,19 @@ impl Config {
             },
         )?;
 
-        if self.trading.book_balance_range_pct <= 0.0 || self.trading.book_balance_range_pct > 100.0
+        if !self.trading.open_interest_profile_bin_size.is_finite()
+            || self.trading.open_interest_profile_bin_size <= 0.0
+            || !self
+                .trading
+                .open_interest_profile_value_area_pct
+                .is_finite()
+            || !(1.0..=100.0).contains(&self.trading.open_interest_profile_value_area_pct)
         {
             return Err(TradingError::ConfigError(
-                "Book balance range must be between 0 and 100 percent".to_string(),
-            ));
-        }
-        if !self.trading.volume_profile_bin_size.is_finite()
-            || self.trading.volume_profile_bin_size <= 0.0
-            || !self.trading.volume_profile_value_area_pct.is_finite()
-            || !(1.0..=100.0).contains(&self.trading.volume_profile_value_area_pct)
-        {
-            return Err(TradingError::ConfigError(
-                "volume-profile bin size must be positive and value-area percentage must be between 1 and 100"
+                "open-interest-profile bin size must be positive and value-area percentage must be between 1 and 100"
                     .to_string(),
             ));
         }
-        if self.trading.usd_premium_window_minutes < 60
-            || self.trading.usd_premium_window_minutes > 7 * 24 * 60
-            || self.trading.usd_premium_min_samples < 2
-            || self.trading.usd_premium_min_samples > self.trading.usd_premium_window_minutes
-        {
-            return Err(TradingError::ConfigError(
-                "trading.usd_premium_window_minutes must be between 60 and 10080, and usd_premium_min_samples must be between 2 and that window"
-                    .to_string(),
-            ));
-        }
-        if self.trading.flow_imbalance_bar_minutes == 0
-            || self.trading.flow_imbalance_bar_minutes > 60
-            || self.trading.flow_imbalance_lookback_bars < 12
-            || self.trading.flow_imbalance_lookback_bars > 10_080
-            || self.trading.flow_imbalance_fast_bars == 0
-            || self.trading.flow_imbalance_fast_bars > self.trading.flow_imbalance_lookback_bars
-        {
-            return Err(TradingError::ConfigError(
-                "flow-imbalance bars must be 1-60 minutes with a 12-10080 bar lookback and a fast window between 1 and the lookback"
-                    .to_string(),
-            ));
-        }
-
         if self.data_management.enable_daily_reconciliation {
             let _ =
                 NaiveTime::parse_from_str(&self.data_management.daily_publish_time_utc, "%H:%M")
@@ -638,7 +635,7 @@ mod tests {
         assert!(config
             .binance
             .futures_stream_url()
-            .contains("ethusdt@forceOrder"));
+            .contains("ethusdt@trade"));
     }
 
     #[test]

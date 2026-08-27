@@ -43,12 +43,9 @@ Prefer stationary changes, ratios, and trailing ranks over raw cumulative levels
 
 ### Activity and flow
 
-- tape speed relative to a trailing median or quantile calculated causally;
 - changes in perp and spot CVD over fixed windows;
 - perp-minus-spot aggressive-flow change and acceleration;
 - price response per unit aggressive flow as a simple impact/toxicity proxy;
-- liquidation buy/sell impulses with causal decay;
-- spot pressure changes rather than only its weekly cumulative value.
 
 ### Derivatives state
 

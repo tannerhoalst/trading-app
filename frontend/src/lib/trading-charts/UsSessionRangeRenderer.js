@@ -3,8 +3,8 @@ import { calculateUsSessionRanges } from '../utils/usSessionRange.js';
 /** Draw the 09:30–16:00 America/New_York candle range on the main price pane. */
 export class UsSessionRangeRenderer {
 	constructor(options = {}) {
-		this.fillColor = options.fillColor || 'rgba(22, 163, 74, 0.045)';
-		this.lineColor = options.lineColor || 'rgba(74, 222, 128, 0.55)';
+		this.fillColor = options.fillColor || 'rgba(56, 189, 248, 0.045)';
+		this.lineColor = options.lineColor || 'rgba(56, 189, 248, 0.55)';
 		this.lineWidth = options.lineWidth || 1;
 		this.cacheKey = null;
 		this.cachedRanges = [];

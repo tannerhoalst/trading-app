@@ -2,9 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ScalingEngine } from '../src/lib/trading-charts/ScalingEngine.js';
-import { PerpImbalanceIndicator } from '../src/lib/trading-charts/indicators/PerpImbalanceIndicator.js';
-import { PremiumIndicator } from '../src/lib/trading-charts/indicators/PremiumIndicator.js';
-import { TapeSpeedIndicator } from '../src/lib/trading-charts/indicators/TapeSpeedIndicator.js';
+import { OpenInterestIndicator } from '../src/lib/trading-charts/indicators/OpenInterestIndicator.js';
+import {
+	PremiumIndicator,
+	premiumPercentRange
+} from '../src/lib/trading-charts/indicators/PremiumIndicator.js';
+import {
+	PerpCvdIndicator,
+	SpotCvdIndicator
+} from '../src/lib/trading-charts/indicators/SignedFlowIndicator.js';
 
 test('price scale converts a cursor Y coordinate back to the displayed BTC price', () => {
 	const scale = new ScalingEngine({
@@ -22,35 +28,44 @@ test('price scale converts a cursor Y coordinate back to the displayed BTC price
 	assert.ok(Math.abs(scale.yToPrice(scale.priceToY(price)) - price) < 1e-9);
 });
 
-test('tape-speed cursor uses the visible raw trade-count axis', () => {
-	const indicator = new TapeSpeedIndicator();
+test('open-interest cursor uses the visible raw BTC axis', () => {
+	const indicator = new OpenInterestIndicator();
 	indicator.setDataSeries({});
 	indicator.setTimeScale({
 		getVisibleData: () => ({
-			data: [{ tapeSpeed: 100 }, { tapeSpeed: 300 }],
+			data: [{ openInterest: 100_000 }, { openInterest: 110_000 }],
 			fromIndex: 0
 		}),
 		indexToX: (index) => index
 	});
-
-	assert.equal(indicator.getCursorReadout(0, 100).text, '300');
-	assert.equal(indicator.getCursorReadout(50, 100).text, '200');
-	assert.equal(indicator.getCursorReadout(100, 100).text, '100');
-});
-
-test('open-interest cursor inverts the visible line range', () => {
-	const indicator = new PerpImbalanceIndicator();
-	indicator.visibleOiRange = { min: 100_000, max: 110_000 };
 
 	assert.equal(indicator.getCursorReadout(0, 100).text, '110,000');
 	assert.equal(indicator.getCursorReadout(50, 100).text, '105,000');
 	assert.equal(indicator.getCursorReadout(100, 100).text, '100,000');
 });
 
-test('USD-premium cursor reports the causal percentile represented by the pane axis', () => {
-	const indicator = new PremiumIndicator();
+test('CVD panes bind independently to perpetual and spot cumulative deltas', () => {
+	const perpetual = new PerpCvdIndicator();
+	const spot = new SpotCvdIndicator();
 
-	assert.equal(indicator.getCursorReadout(5, 100).text, 'pct 100');
-	assert.equal(indicator.getCursorReadout(50, 100).text, 'pct 50');
-	assert.equal(indicator.getCursorReadout(95, 100).text, 'pct 0');
+	assert.equal(perpetual.field, 'perpCvd');
+	assert.equal(perpetual.name, 'Aggregate Perpetual CVD');
+	assert.equal(spot.field, 'spotCvd');
+	assert.equal(spot.name, 'Aggregate Spot CVD');
+});
+
+test('premium percentage scale is asymmetric around zero when visible extremes are asymmetric', () => {
+	assert.deepEqual(premiumPercentRange([-25, 100]), { min: -0.25, max: 1 });
+
+	const indicator = new PremiumIndicator();
+	indicator.updateRange([-25, 100]);
+	const zeroY = indicator.percentToPaneY(0, 0, 100);
+
+	assert.ok(indicator.percentToPaneY(1, 0, 100) < zeroY);
+	assert.ok(indicator.percentToPaneY(-0.25, 0, 100) > zeroY);
+	assert.equal(indicator.getCursorReadout(5, 100).text, '+1.00%');
+	assert.equal(indicator.getCursorReadout(95, 100).text, '-0.250%');
+	assert.ok(Math.abs(indicator.getCursorReadout(zeroY, 100).value) < 1e-12);
+	assert.equal(indicator.colorForValue(-0.1), '#22c55e');
+	assert.equal(indicator.colorForValue(0.1), '#ef4444');
 });

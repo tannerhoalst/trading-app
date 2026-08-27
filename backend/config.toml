@@ -6,8 +6,8 @@ ws_lag_disconnect_threshold = 5
 
 [binance]
 symbol = "BTCUSDT"
-spot_ws_url = "wss://stream.binance.com:9443/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@depth@100ms"
-futures_ws_url = "wss://fstream.binance.com/stream?streams={symbol}@trade/{symbol}@bookTicker/{symbol}@forceOrder"
+spot_ws_url = "wss://stream.binance.com:9443/stream?streams={symbol}@trade"
+futures_ws_url = "wss://fstream.binance.com/stream?streams={symbol}@trade"
 spot_api_base_url = "https://api.binance.com"
 api_base_url = "https://fapi.binance.com"
 reconnect_delay_ms = 500
@@ -20,11 +20,23 @@ rest_request_timeout_secs = 30
 pong_timeout_secs = 10
 max_backfill_window_ms = 3600000
 
-[bitstamp]
-market_symbol = "btcusd"
-api_base_url = "https://www.bitstamp.net"
-ticker_poll_interval_secs = 3
-request_timeout_secs = 10
+[aggregation]
+spot_vwap_window_secs = 60
+stale_after_secs = 15
+publish_interval_ms = 1000
+reconnect_delay_ms = 1000
+max_reconnect_delay_ms = 60000
+reconnect_backoff_factor = 2.0
+reconnect_reset_after_secs = 300
+bybit_spot_ws_url = "wss://stream.bybit.com/v5/public/spot"
+bybit_perp_ws_url = "wss://stream.bybit.com/v5/public/linear"
+okx_ws_url = "wss://ws.okx.com:8443/ws/v5/public"
+bitget_ws_url = "wss://ws.bitget.com/v2/ws/public"
+mexc_spot_ws_url = "wss://wbs-api.mexc.com/ws"
+mexc_perp_ws_url = "wss://contract.mexc.com/edge"
+hyperliquid_ws_url = "wss://api.hyperliquid.xyz/ws"
+hyperliquid_api_url = "https://api.hyperliquid.xyz/info"
+hyperliquid_btc_spot_coin = "@107"
 
 [storage]
 data_dir = "trade_data"
@@ -48,18 +60,10 @@ allow_insecure_http = false
 
 [trading]
 candle_interval_secs = 60
-volatility_window = 100
 vwap_session_start_utc = "13:30"
 deviation_band_multiplier = 2.5
-book_balance_range_pct = 5.0
-spot_pressure_constant = 1.0
-volume_profile_bin_size = 50.0
-volume_profile_value_area_pct = 70.0
-usd_premium_window_minutes = 7200
-usd_premium_min_samples = 20
-flow_imbalance_bar_minutes = 5
-flow_imbalance_lookback_bars = 1440
-flow_imbalance_fast_bars = 36
+open_interest_profile_bin_size = 50.0
+open_interest_profile_value_area_pct = 70.0
 
 [data_management]
 enable_daily_reconciliation = true
