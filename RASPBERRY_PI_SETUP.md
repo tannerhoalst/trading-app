@@ -285,43 +285,6 @@ again. This avoids permanently storing the token as plain text on the Pi.
 
 ## Troubleshooting
 
-### The hostname does not resolve
-
-On the computer:
-
-```bash
-nordvpn set lan-discovery enable
-getent hosts trading-pi.local
-```
-
-The numeric DHCP address can change; prefer `trading-pi.local`.
-
-### SSH warns that the host key changed
-
-This is expected immediately after deliberately reinstalling Raspberry Pi OS. Confirm that the IP
-belongs to this Pi before removing the old entry:
-
-```bash
-ssh-keygen -R trading-pi.local
-```
-
-Then reconnect and accept the new key.
-
-### NordVPN connects but the dashboard or SSH disappears
-
-On the Pi, ensure LAN discovery is enabled:
-
-```bash
-nordvpn set lan-discovery enable
-nordvpn settings
-```
-
-If necessary, temporarily disconnect NordVPN while troubleshooting:
-
-```bash
-nordvpn disconnect
-```
-
 ### Follow live service logs
 
 ```bash
