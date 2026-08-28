@@ -113,6 +113,15 @@ pub fn init_metrics() {
         "aggregate_venue_coverage",
         "Number of fresh exchange venues contributing to an aggregate market leg"
     );
+    describe_gauge!("aggregate_spot_vwap", "Aggregate BTC spot VWAP in USDT");
+    describe_gauge!(
+        "aggregate_perpetual_price",
+        "Open-interest-weighted aggregate BTC perpetual price in USDT"
+    );
+    describe_gauge!(
+        "aggregate_premium_basis_points",
+        "Aggregate BTC perpetual premium relative to spot in basis points"
+    );
     describe_histogram!("candle_completion_time", "Time to complete a candle");
 }
 

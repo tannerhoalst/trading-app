@@ -30,7 +30,7 @@ test('historical rows expose only active aggregate indicators', () => {
 		open_interest: 999,
 		cumulative_perp_volume_delta: 750,
 		cumulative_spot_volume_delta: 900,
-		premium: { basis_bps: -4.5 }
+		premium: { basis_bps: -4.5, perp_price: 99.955, spot_price: 100 }
 	});
 	assert.equal(bar.openInterest, 999);
 	assert.equal(bar.perpCvd, 750);

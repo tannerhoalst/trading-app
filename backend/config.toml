@@ -37,7 +37,7 @@ mexc_spot_ws_url = "wss://wbs-api.mexc.com/ws"
 mexc_perp_ws_url = "wss://contract.mexc.com/edge"
 hyperliquid_ws_url = "wss://api.hyperliquid.xyz/ws"
 hyperliquid_api_url = "https://api.hyperliquid.xyz/info"
-hyperliquid_btc_spot_coin = "@107"
+hyperliquid_btc_spot_coin = "@142"
 
 [storage]
 data_dir = "trade_data"

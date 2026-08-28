@@ -1,5 +1,9 @@
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
-import { basisPointsToPercent, formatPremiumPercent } from '../../utils/premium.js';
+import {
+	basisPointsToPercent,
+	formatPremiumPercent,
+	MAX_ABSOLUTE_PREMIUM_BASIS_POINTS
+} from '../../utils/premium.js';
 
 const AXIS_STEPS = 4;
 const VERTICAL_PADDING = 5;
@@ -8,7 +12,9 @@ function finitePremiumBasisPoints(bar) {
 	const rawValue = bar?.premium;
 	if (rawValue === null || rawValue === undefined || rawValue === '') return null;
 	const value = Number(rawValue);
-	return Number.isFinite(value) ? value : null;
+	return Number.isFinite(value) && Math.abs(value) <= MAX_ABSOLUTE_PREMIUM_BASIS_POINTS
+		? value
+		: null;
 }
 
 export function premiumPercentRange(basisPointValues) {

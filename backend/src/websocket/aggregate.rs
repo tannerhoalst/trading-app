@@ -377,6 +377,9 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
             .set(snapshot.perp_venue_count as f64);
         metrics::gauge!("aggregate_venue_coverage", "leg" => "open_interest")
             .set(snapshot.open_interest_venue_count as f64);
+        metrics::gauge!("aggregate_spot_vwap").set(snapshot.spot_vwap);
+        metrics::gauge!("aggregate_perpetual_price").set(snapshot.oi_weighted_perp_price);
+        metrics::gauge!("aggregate_premium_basis_points").set(snapshot.premium_basis_bps);
         if !announced {
             info!(
                 spot_venues = snapshot.spot_venue_count,
@@ -766,7 +769,10 @@ async fn resolve_hyperliquid_btc_spot(ctx: &BinanceContext) -> String {
         .build()
     {
         Ok(client) => client,
-        Err(_) => return fallback,
+        Err(error) => {
+            warn!(%error, %fallback, "could not build Hyperliquid metadata client; using configured BTC spot fallback");
+            return fallback;
+        }
     };
     let response = match client
         .post(&ctx.aggregation.hyperliquid_api_url)
@@ -776,45 +782,58 @@ async fn resolve_hyperliquid_btc_spot(ctx: &BinanceContext) -> String {
     {
         Ok(response) => response,
         Err(error) => {
-            debug!(%error, %fallback, "Hyperliquid spot metadata unavailable; using configured BTC spot id");
+            warn!(%error, %fallback, "Hyperliquid spot metadata unavailable; using configured BTC spot fallback");
             return fallback;
         }
     };
     let metadata = match response.json::<Value>().await {
         Ok(metadata) => metadata,
-        Err(_) => return fallback,
+        Err(error) => {
+            warn!(%error, %fallback, "invalid Hyperliquid spot metadata; using configured BTC spot fallback");
+            return fallback;
+        }
     };
-    let token_index = metadata
-        .get("tokens")
-        .and_then(Value::as_array)
-        .and_then(|tokens| {
-            tokens.iter().find_map(|token| {
-                let name = token.get("name").and_then(Value::as_str)?;
-                (name == "UBTC" || name == "BTC")
-                    .then(|| token.get("index").and_then(Value::as_u64))
-                    .flatten()
-            })
-        });
-    let Some(token_index) = token_index else {
+    let Some(spot_coin) = hyperliquid_btc_spot_coin(&metadata) else {
+        warn!(%fallback, "Hyperliquid BTC/USDC market missing from metadata; using configured fallback");
         return fallback;
     };
+    info!(%spot_coin, "resolved Hyperliquid BTC spot market");
+    spot_coin
+}
+
+fn hyperliquid_btc_spot_coin(metadata: &Value) -> Option<String> {
+    let tokens = metadata.get("tokens").and_then(Value::as_array)?;
+    let quote_index = tokens.iter().find_map(|token| {
+        (token.get("name").and_then(Value::as_str) == Some("USDC"))
+            .then(|| token.get("index").and_then(Value::as_u64))
+            .flatten()
+    })?;
+    // Hyperliquid's UI maps BTC to UBTC on HyperCore. Prefer that exact L1 token and retain BTC
+    // only as a compatibility fallback should the venue rename the canonical token.
+    let token_index = ["UBTC", "BTC"].into_iter().find_map(|candidate| {
+        tokens.iter().find_map(|token| {
+            (token.get("name").and_then(Value::as_str) == Some(candidate))
+                .then(|| token.get("index").and_then(Value::as_u64))
+                .flatten()
+        })
+    })?;
     metadata
         .get("universe")
         .and_then(Value::as_array)
         .and_then(|universe| {
             universe.iter().find_map(|market| {
-                let tokens = market.get("tokens")?.as_array()?;
-                (tokens.first().and_then(Value::as_u64) == Some(token_index))
-                    .then(|| {
-                        market
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .flatten()
+                let market_tokens = market.get("tokens")?.as_array()?;
+                (market_tokens.first().and_then(Value::as_u64) == Some(token_index)
+                    && market_tokens.get(1).and_then(Value::as_u64) == Some(quote_index))
+                .then(|| {
+                    market
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .flatten()
             })
         })
-        .unwrap_or(fallback)
 }
 
 fn shutdown_requested(receiver: &watch::Receiver<bool>) -> bool {
@@ -1005,6 +1024,25 @@ mod tests {
         assert_eq!(updates.trades[0].price, 100.0);
         assert_eq!(updates.trades[0].quantity_btc, 0.5);
         assert_eq!(updates.trades[0].timestamp_ms, 1234);
+    }
+
+    #[test]
+    fn resolves_hyperliquid_ubtc_usdc_instead_of_hype_fallback() {
+        let metadata = json!({
+            "tokens": [
+                {"name":"USDC","index":0},
+                {"name":"HYPE","index":150},
+                {"name":"UBTC","index":197}
+            ],
+            "universe": [
+                {"name":"@107","tokens":[150,0]},
+                {"name":"@142","tokens":[197,0]}
+            ]
+        });
+        assert_eq!(
+            hyperliquid_btc_spot_coin(&metadata).as_deref(),
+            Some("@142")
+        );
     }
 
     #[test]

@@ -69,7 +69,7 @@ impl Default for AggregationConfig {
             mexc_perp_ws_url: "wss://contract.mexc.com/edge".to_string(),
             hyperliquid_ws_url: "wss://api.hyperliquid.xyz/ws".to_string(),
             hyperliquid_api_url: "https://api.hyperliquid.xyz/info".to_string(),
-            hyperliquid_btc_spot_coin: "@107".to_string(),
+            hyperliquid_btc_spot_coin: "@142".to_string(),
         }
     }
 }

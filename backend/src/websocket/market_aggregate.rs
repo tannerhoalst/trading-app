@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
 
+/// BTC spot and perpetual prices from healthy venues should remain close even during a severe
+/// dislocation. This guard prevents a wrong-symbol subscription from contaminating aggregates.
+const MAX_REFERENCE_PRICE_DEVIATION_RATIO: f64 = 0.20;
+
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Venue {
     Binance,
@@ -189,6 +193,15 @@ impl MarketAggregator {
 
     pub fn snapshot(&mut self, now_ms: u64) -> Option<AggregateSnapshot> {
         self.prune_spot_buckets(now_ms);
+        let mut fresh_perpetual_prices = self
+            .states
+            .values()
+            .filter_map(|state| {
+                is_fresh(state.perpetual, now_ms, self.stale_after_ms)
+                    .then_some(state.perpetual.value)
+            })
+            .collect::<Vec<_>>();
+        let btc_reference_price = median(&mut fresh_perpetual_prices)?;
         let cutoff_ms = now_ms.saturating_sub(self.spot_vwap_window_ms);
         let cutoff_second = cutoff_ms / 1_000;
         let mut spot_base = 0.0;
@@ -197,6 +210,14 @@ impl MarketAggregator {
         for (&(second, venue), bucket) in self.spot_buckets.range((cutoff_second, Venue::Binance)..)
         {
             if second.saturating_mul(1_000) > now_ms {
+                continue;
+            }
+            let Some(state) = self.states.get(&venue) else {
+                continue;
+            };
+            if !is_fresh(state.spot, now_ms, self.stale_after_ms)
+                || !price_matches_reference(state.spot.value, btc_reference_price)
+            {
                 continue;
             }
             spot_base += bucket.base_volume_btc;
@@ -222,7 +243,10 @@ impl MarketAggregator {
                 oi_venues += 1;
                 oi_venue_mask |= venue.bit();
             }
-            if oi_fresh && is_fresh(state.perpetual, now_ms, self.stale_after_ms) {
+            if oi_fresh
+                && is_fresh(state.perpetual, now_ms, self.stale_after_ms)
+                && price_matches_reference(state.perpetual.value, btc_reference_price)
+            {
                 weighted_perp += state.perpetual.value * state.open_interest_btc.value;
                 weighted_perp_oi += state.open_interest_btc.value;
                 perp_venues += 1;
@@ -268,6 +292,28 @@ fn is_fresh(value: TimedValue, now_ms: u64, stale_after_ms: u64) -> bool {
         && value.timestamp_ms > 0
         && value.timestamp_ms <= now_ms.saturating_add(5_000)
         && now_ms.saturating_sub(value.timestamp_ms) <= stale_after_ms
+}
+
+fn price_matches_reference(price: f64, reference: f64) -> bool {
+    price.is_finite()
+        && reference.is_finite()
+        && price > 0.0
+        && reference > 0.0
+        && ((price / reference) - 1.0).abs() <= MAX_REFERENCE_PRICE_DEVIATION_RATIO
+}
+
+fn median(values: &mut Vec<f64>) -> Option<f64> {
+    values.retain(|value| value.is_finite() && *value > 0.0);
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    if values.len() % 2 == 0 {
+        Some((values[middle - 1] + values[middle]) / 2.0)
+    } else {
+        Some(values[middle])
+    }
 }
 
 #[cfg(test)]
@@ -344,5 +390,33 @@ mod tests {
             snapshot.open_interest_venue_mask,
             snapshot.profile_venue_mask
         );
+    }
+
+    #[test]
+    fn wrong_symbol_spot_price_cannot_corrupt_premium() {
+        let now = 1_000_000;
+        let mut aggregate = MarketAggregator::new(60, 15);
+        assert!(aggregate.record_trade(trade(
+            Venue::Binance,
+            MarketKind::Spot,
+            80_000.0,
+            1.0,
+            now
+        )));
+        // Simulates accidentally subscribing to HYPE/USDC as though it were BTC/USDC.
+        assert!(aggregate.record_trade(trade(
+            Venue::Hyperliquid,
+            MarketKind::Spot,
+            30.0,
+            10_000.0,
+            now
+        )));
+        assert!(aggregate.update_perpetual_price(Venue::Binance, 79_960.0, now));
+        assert!(aggregate.update_open_interest(Venue::Binance, 100.0, now));
+
+        let snapshot = aggregate.snapshot(now).expect("aggregate snapshot");
+        assert_eq!(snapshot.spot_vwap, 80_000.0);
+        assert_eq!(snapshot.spot_venue_count, 1);
+        assert!((snapshot.premium_basis_bps - (-5.0)).abs() < 1e-9);
     }
 }

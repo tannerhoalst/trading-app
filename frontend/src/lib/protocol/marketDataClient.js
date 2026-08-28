@@ -1,3 +1,5 @@
+import { validatedPremiumBasisPoints } from '../utils/premium.js';
+
 export const SUPPORTED_SCHEMA_VERSION = 10;
 
 export function parseMarketMessage(raw) {
@@ -108,7 +110,13 @@ export function historicalRowToBar(row) {
 		spotCvd: isMetricAvailable(row, 'spot_cvd')
 			? numberOrNull(row.cumulative_spot_volume_delta)
 			: null,
-		premium: isMetricAvailable(row, 'premium') ? numberOrNull(row.premium?.basis_bps) : null,
+		premium: isMetricAvailable(row, 'premium')
+			? validatedPremiumBasisPoints(
+					row.premium?.basis_bps,
+					row.premium?.perp_price,
+					row.premium?.spot_price
+				)
+			: null,
 		vwap: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.vwap) : null,
 		bandStd: isMetricAvailable(row, 'bands') ? numberOrNull(row.bands?.std) : null,
 		upperBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.outer_upper) : null,

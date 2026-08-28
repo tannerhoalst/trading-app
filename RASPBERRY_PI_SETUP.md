@@ -246,7 +246,7 @@ Run on the Pi:
 systemctl --user status bitcoin-market-observatory --no-pager
 journalctl --user -u bitcoin-market-observatory -n 100 --no-pager
 curl --fail http://127.0.0.1:3000/api/status
-curl --fail http://127.0.0.1:9090/metrics | head
+curl --fail --silent http://127.0.0.1:9090/metrics | sed -n '1,10p'
 nordvpn status
 ```
 
@@ -288,6 +288,27 @@ CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
 The installer rebuilds the dashboard and backend, updates the systemd service, and restarts it.
 Git uses the saved read-only credential for future pulls. It prompts again only if the token expires
 or is revoked.
+
+## 11. Delete corrupted collected data
+
+If collected data is known to be corrupted and a completely fresh indicator history is preferred,
+run this command on the Pi:
+
+```bash
+mountpoint -q /mnt/market-data && systemctl --user stop bitcoin-market-observatory && find /mnt/market-data -mindepth 1 -delete && systemctl --user start bitcoin-market-observatory
+```
+
+This permanently deletes everything inside `/mnt/market-data`, including all historical aggregate
+minutes and cumulative indicator checkpoints, while retaining the mounted data directory itself.
+The collector restarts immediately and begins building a fresh history. This operation cannot be
+undone unless the data was backed up separately.
+
+Confirm that the fresh collector is running:
+
+```bash
+systemctl --user is-active bitcoin-market-observatory
+curl --fail http://127.0.0.1:3000/api/status
+```
 
 ## Troubleshooting
 

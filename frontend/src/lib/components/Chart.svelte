@@ -12,6 +12,7 @@
 	} from '$lib/utils/timeframeAggregator.js';
 	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
 	import { DEFAULT_CANDLE_COLOR_MODE } from '$lib/utils/candleColors.js';
+	import { validatedPremiumBasisPoints } from '$lib/utils/premium.js';
 	import {
 		MarketDataClient,
 		historicalRowToBar,
@@ -182,8 +183,12 @@
 				spotCvd: Number.isFinite(spotCvd) ? spotCvd : null
 			});
 		} else if (payload.type === 'premium') {
-			const premium = Number(payload.basis_bps);
-			if (Number.isFinite(premium)) updateIndicators(time, { premium });
+			const premium = validatedPremiumBasisPoints(
+				payload.basis_bps,
+				payload.perp_price,
+				payload.spot_price
+			);
+			if (premium !== null) updateIndicators(time, { premium });
 		} else if (payload.type === 'bands') {
 			updateIndicators(time, {
 				vwap: Number(payload.vwap),
