@@ -32,3 +32,31 @@ export function generateInteriorTicks(min, max, targetCount = 5) {
 
 	return ticks.length > 0 ? ticks : [(min + max) / 2];
 }
+
+/**
+ * Keep only axis-label candidates that fit without colliding with pane edges, another label, or a
+ * live-value badge. Candidates are returned from top to bottom.
+ */
+export function selectSpacedAxisLabels(
+	candidates,
+	{ top, bottom, edgePadding = 7, minSpacing = 14, blockedRanges = [] }
+) {
+	if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return [];
+	const eligible = candidates
+		.filter(({ y }) => Number.isFinite(y) && y >= top + edgePadding && y <= bottom - edgePadding)
+		.filter(
+			({ y }) =>
+				!blockedRanges.some(
+					({ min, max }) => Number.isFinite(min) && Number.isFinite(max) && y >= min && y <= max
+				)
+		)
+		.sort((left, right) => left.y - right.y);
+
+	const selected = [];
+	for (const candidate of eligible) {
+		if (selected.length === 0 || candidate.y - selected.at(-1).y >= minSpacing) {
+			selected.push(candidate);
+		}
+	}
+	return selected;
+}

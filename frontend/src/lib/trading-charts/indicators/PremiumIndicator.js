@@ -4,6 +4,7 @@ import {
 	formatPremiumPercent,
 	MAX_ABSOLUTE_PREMIUM_BASIS_POINTS
 } from '../../utils/premium.js';
+import { selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 const AXIS_STEPS = 4;
 const VERTICAL_PADDING = 5;
@@ -165,19 +166,25 @@ export class PremiumIndicator extends IndicatorRenderer {
 		ctx.font = '10px monospace';
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		for (const value of this.axisValues()) {
-			ctx.fillText(
-				formatPremiumPercent(value),
-				x + width - 5,
-				this.percentToPaneY(value, y, height)
-			);
+		const latest = bars.at(-1);
+		const desiredY = latest ? this.percentToPaneY(latest.percent, y, height) : null;
+		const boxHeight = 20;
+		const boxY = Number.isFinite(desiredY)
+			? Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2))
+			: null;
+		const labels = selectSpacedAxisLabels(
+			this.axisValues().map((value) => ({ value, y: this.percentToPaneY(value, y, height) })),
+			{
+				top: y,
+				bottom: y + height,
+				blockedRanges: Number.isFinite(boxY) ? [{ min: boxY - 2, max: boxY + boxHeight + 2 }] : []
+			}
+		);
+		for (const label of labels) {
+			ctx.fillText(formatPremiumPercent(label.value), x + width - 5, label.y);
 		}
 
-		const latest = bars.at(-1);
-		if (!latest) return;
-		const desiredY = this.percentToPaneY(latest.percent, y, height);
-		const boxHeight = 20;
-		const boxY = Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2));
+		if (!latest || !Number.isFinite(boxY)) return;
 		const pointerY = Math.max(boxY + 4, Math.min(boxY + boxHeight - 4, desiredY));
 		ctx.fillStyle = this.colorForValue(latest.percent);
 		ctx.fillRect(x + 6, boxY, width - 6, boxHeight);

@@ -5,6 +5,7 @@
 
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
 import { formatGroupedInteger } from '../../utils/numberFormat.js';
+import { selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 export class VisibleRangeLineIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
@@ -184,37 +185,42 @@ export class VisibleRangeLineIndicator extends IndicatorRenderer {
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
 
+		const lastBar = visibleBars[visibleBars.length - 1];
+		const boxHeight = 20;
+		const triangleSize = 6;
+		const desiredY = lastBar ? y + this.valueToY(lastBar.value, height) : null;
+		const boxY = Number.isFinite(desiredY)
+			? Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2))
+			: null;
+		const pointerY = Number.isFinite(boxY)
+			? Math.max(boxY + 4, Math.min(boxY + boxHeight - 4, desiredY))
+			: null;
 		const steps = 5;
-		const fontSize = 10;
-		const halfTextHeight = fontSize / 2;
-
+		const candidates = [];
 		for (let i = 0; i <= steps; i++) {
-			const rawValue = rawMin + (rawMax - rawMin) * (i / steps);
-			let yPos = y + height * (1 - i / steps);
-
-			// Clamp Y position to keep text within bounds
-			yPos = Math.max(y + halfTextHeight, Math.min(y + height - halfTextHeight, yPos));
-
-			// Format the value - avoid showing NaN
-			const displayValue = formatGroupedInteger(rawValue);
-			ctx.fillText(displayValue, x + width - 5, yPos);
+			candidates.push({
+				value: rawMin + (rawMax - rawMin) * (i / steps),
+				y: y + height * (1 - i / steps)
+			});
+		}
+		const labels = selectSpacedAxisLabels(candidates, {
+			top: y,
+			bottom: y + height,
+			blockedRanges: Number.isFinite(boxY) ? [{ min: boxY - 2, max: boxY + boxHeight + 2 }] : []
+		});
+		for (const label of labels) {
+			ctx.fillText(formatGroupedInteger(label.value), x + width - 5, label.y);
 		}
 
 		// Current value box with triangle pointer
-		const lastBar = visibleBars[visibleBars.length - 1];
-		if (lastBar) {
-			const currentY = y + this.valueToY(lastBar.value, height);
-			const boxHeight = 20;
-			const boxY = currentY - boxHeight / 2;
-			const triangleSize = 6;
-
+		if (lastBar && Number.isFinite(boxY)) {
 			ctx.fillStyle = this.valueBoxColor;
 			ctx.fillRect(x + triangleSize, boxY, width - triangleSize, boxHeight);
 
 			// Draw triangle pointer on the left side
 			ctx.beginPath();
 			ctx.moveTo(x + triangleSize, boxY);
-			ctx.lineTo(x, currentY);
+			ctx.lineTo(x, pointerY);
 			ctx.lineTo(x + triangleSize, boxY + boxHeight);
 			ctx.closePath();
 			ctx.fill();
@@ -227,7 +233,7 @@ export class VisibleRangeLineIndicator extends IndicatorRenderer {
 			ctx.fillText(
 				formatGroupedInteger(lastBar.rawValue),
 				x + width / 2 + triangleSize / 2,
-				currentY
+				boxY + boxHeight / 2
 			);
 		}
 	}

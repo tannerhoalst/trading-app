@@ -1,4 +1,5 @@
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
+import { selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 const AXIS_SCORES = [1, 0.5, 0, -0.5, -1];
 const compactFormatter = new Intl.NumberFormat('en-US', {
@@ -143,21 +144,29 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 		ctx.font = '10px monospace';
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		for (const fraction of AXIS_SCORES) {
-			const value = fraction * this.currentRange;
-			ctx.fillText(
-				this.formatDisplayValue(value),
-				x + width - 5,
-				this.valueToPaneY(value, y, height)
-			);
+		const last = [...bars].reverse().find((bar) => finiteFieldValue(bar, this.field) !== null);
+		const value = last ? finiteFieldValue(last, this.field) : null;
+		const desiredY = Number.isFinite(value) ? this.valueToPaneY(value, y, height) : null;
+		const boxHeight = 20;
+		const boxY = Number.isFinite(desiredY)
+			? Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2))
+			: null;
+		const labels = selectSpacedAxisLabels(
+			AXIS_SCORES.map((fraction) => {
+				const axisValue = fraction * this.currentRange;
+				return { value: axisValue, y: this.valueToPaneY(axisValue, y, height) };
+			}),
+			{
+				top: y,
+				bottom: y + height,
+				blockedRanges: Number.isFinite(boxY) ? [{ min: boxY - 2, max: boxY + boxHeight + 2 }] : []
+			}
+		);
+		for (const label of labels) {
+			ctx.fillText(this.formatDisplayValue(label.value), x + width - 5, label.y);
 		}
 
-		const last = [...bars].reverse().find((bar) => finiteFieldValue(bar, this.field) !== null);
-		if (!last) return;
-		const value = finiteFieldValue(last, this.field);
-		const desiredY = this.valueToPaneY(value, y, height);
-		const boxHeight = 20;
-		const boxY = Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2));
+		if (!last || !Number.isFinite(boxY)) return;
 		const pointerY = Math.max(boxY + 4, Math.min(boxY + boxHeight - 4, desiredY));
 		ctx.fillStyle = value >= 0 ? '#155e75' : '#991b1b';
 		ctx.fillRect(x + 6, boxY, width - 6, boxHeight);
