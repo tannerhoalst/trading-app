@@ -1,0 +1,329 @@
+# Complete Raspberry Pi setup
+
+This guide configures a Raspberry Pi 4 as an always-on Bitcoin Market Observatory collector without
+a monitor or keyboard. The examples assume these values from the Raspberry Pi Imager setup:
+
+- Hostname: `trading-pi`
+- Pi username: `thoalst`
+- Repository: `https://github.com/tannerhoalst/trading-app.git`
+
+Commands marked **on your computer** run on the regular desktop or laptop. Commands marked **on the
+Pi** run after connecting through SSH.
+
+## 1. Connect to the Pi from your computer
+
+NordVPN on the computer must permit local-network traffic. If `trading-pi.local` does not resolve
+while NordVPN is connected, run this on your computer:
+
+```bash
+nordvpn set lan-discovery enable
+```
+
+Connect using the password created in Raspberry Pi Imager. No SSH key is required:
+
+```bash
+ssh thoalst@trading-pi.local
+```
+
+These commands should confirm that this is the expected 64-bit Pi:
+
+```bash
+hostname
+uname -m
+free -h
+lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS,MODEL
+```
+
+The architecture should be `aarch64`. The storage containing `/` is where data will be written when
+the project installer is run without a data-directory argument.
+
+## 2. Prepare and mount the 512 GB data drive
+
+First confirm that `/dev/sda1` is the approximately 477 GB ext4 partition shown by `lsblk`. These
+commands mount it at `/mnt/market-data`, give the Pi user ownership, and display its capacity and
+filesystem UUID:
+
+```bash
+sudo mkdir -p /mnt/market-data
+sudo mount /dev/sda1 /mnt/market-data
+sudo chown "$USER":"$USER" /mnt/market-data
+df -h /mnt/market-data
+sudo blkid /dev/sda1
+```
+
+Make the mount survive reboots. Back up `fstab`, read the drive UUID, and add the mount only if it is
+not already configured:
+
+```bash
+sudo cp /etc/fstab /etc/fstab.backup
+SSD_UUID="$(sudo blkid -s UUID -o value /dev/sda1)"
+grep -qF "UUID=$SSD_UUID /mnt/market-data " /etc/fstab || printf 'UUID=%s /mnt/market-data ext4 defaults,nofail,x-systemd.device-timeout=10 0 2\n' "$SSD_UUID" | sudo tee -a /etc/fstab
+sudo mount -a
+findmnt /mnt/market-data
+```
+
+`findmnt` should show `/dev/sda1` mounted at `/mnt/market-data`. Do not continue if `sudo mount -a`
+reports an error; restore the backup with `sudo cp /etc/fstab.backup /etc/fstab` and check the UUID.
+
+## 3. Update Raspberry Pi OS
+
+Run on the Pi:
+
+```bash
+sudo apt update
+sudo apt full-upgrade -y
+sudo apt install -y build-essential pkg-config libssl-dev ca-certificates curl git
+sudo reboot
+```
+
+The SSH session closes during reboot. Wait approximately two minutes, then reconnect from the
+computer:
+
+```bash
+ssh thoalst@trading-pi.local
+```
+
+## 4. Clone the private GitHub repository without an SSH key
+
+GitHub does not accept an account password for private Git operations over HTTPS. Create a
+fine-grained personal access token following the
+[official GitHub instructions](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens):
+
+1. Open [New fine-grained token](https://github.com/settings/personal-access-tokens/new).
+2. Name it `trading-pi` and choose an expiration period.
+3. Select `tannerhoalst` as the resource owner.
+4. Under repository access, select only `trading-app`.
+5. Under repository permissions, give **Contents** read-only access.
+6. Generate the token and copy it. GitHub displays it only once.
+
+Run this on the Pi:
+
+```bash
+git clone https://github.com/tannerhoalst/trading-app.git ~/trading-app
+cd ~/trading-app
+git branch --show-current
+git log -1 --oneline
+```
+
+Git asks for these credentials:
+
+```text
+Username for 'https://github.com': tannerhoalst
+Password for 'https://tannerhoalst@github.com': [GITHUB TOKEN HERE]
+```
+
+At the password prompt, paste the fine-grained GitHub token—not the Raspberry Pi password or GitHub
+account password. The token is not displayed while being pasted. Do not place the token directly in
+the clone URL because Git would save that URL in the repository configuration.
+
+## 5. Install Rust
+
+Install the current stable Rust toolchain using the
+[official Rust installer](https://rust-lang.org/tools/install/):
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+rustc --version
+cargo --version
+```
+
+The project requires Rust 1.85 or newer.
+
+## 6. Install Node.js 22
+
+Install NVM using its [official installation script](https://github.com/nvm-sh/nvm), then install
+Node.js 22:
+
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.6/install.sh | bash
+export NVM_DIR="$HOME/.nvm"
+source "$NVM_DIR/nvm.sh"
+nvm install 22
+nvm alias default 22
+node --version
+npm --version
+```
+
+## 7. Install and configure NordVPN
+
+NordVPN officially supports Raspberry Pi OS. Install its command-line client using the
+[official Linux installation command](https://support.nordvpn.com/hc/en-us/articles/20196094470929-How-to-install-the-NordVPN-app-on-Linux-distributions):
+
+```bash
+sh <(curl -sSf https://downloads.nordcdn.com/apps/linux/install.sh)
+sudo usermod -aG nordvpn "$USER"
+sudo reboot
+```
+
+Reconnect from the computer after the reboot:
+
+```bash
+ssh thoalst@trading-pi.local
+```
+
+Generate a token from the
+[Nord Account access-token dashboard](https://my.nordaccount.com/dashboard/nordvpn/access-tokens/).
+Choose **Create a token that will not expire**, not the temporary 30-day option. NordVPN recommends
+enabling multi-factor authentication on the account when using a non-expiring token.
+Then run this command by itself on the Pi:
+
+```bash
+read -rsp "NordVPN token: " NORD_TOKEN; echo
+```
+
+The terminal displays this prompt:
+
+```text
+NordVPN token: [PASTE NORDVPN TOKEN HERE]
+```
+
+Paste the generated token at that prompt and press Enter. The pasted token will not appear on the
+screen. After the prompt finishes, run:
+
+```bash
+nordvpn login --token "$NORD_TOKEN"
+unset NORD_TOKEN
+```
+
+The first command logs NordVPN in. The second removes only the short-lived `NORD_TOKEN` shell
+variable; it does not revoke the Nord Account token or log the Pi out. The NordVPN login persists
+across reboots, and auto-connect is enabled below.
+
+Do not run `nordvpn logout`, because NordVPN invalidates the token when logging out. If a deliberate
+logout is ever necessary and the token must remain reusable, run `nordvpn logout --persist-token`.
+
+Enable LAN access **before connecting the VPN**. This is what keeps SSH and the dashboard reachable
+from the home network:
+
+```bash
+nordvpn set technology nordlynx
+nordvpn set lan-discovery enable
+nordvpn set autoconnect on Mexico
+nordvpn connect Mexico
+nordvpn status
+nordvpn settings
+```
+
+Both the immediate connection and automatic connections after future reboots are restricted to
+NordVPN servers in Mexico.
+
+Do not enable NordVPN's Kill Switch until SSH, dashboard access, and automatic reconnection have
+all been tested. A misconfigured Kill Switch can make remote troubleshooting harder.
+
+## 8. Build and install the observatory
+
+Run on the Pi:
+
+```bash
+cd ~/trading-app
+source "$HOME/.cargo/env"
+export NVM_DIR="$HOME/.nvm"
+source "$NVM_DIR/nvm.sh"
+CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
+sudo loginctl enable-linger "$USER"
+```
+
+The first release build can take a while on a Raspberry Pi 4. `CARGO_BUILD_JOBS=1` keeps compilation
+within the 4 GB memory budget. The installed service runs independently of Rust, Node.js, and the
+SSH session after the build completes.
+
+Data is stored on the 512 GB drive at `/mnt/market-data`. The compact Pi profile keeps cumulative
+indicator checkpoints and completed aggregate minutes without retaining the much larger raw Binance
+trade archive.
+
+## 9. Verify everything
+
+Run on the Pi:
+
+```bash
+systemctl --user status bitcoin-market-observatory --no-pager
+journalctl --user -u bitcoin-market-observatory -n 100 --no-pager
+curl --fail http://127.0.0.1:3000/api/status
+curl --fail http://127.0.0.1:9090/metrics | head
+nordvpn status
+```
+
+From the computer, open:
+
+```text
+http://trading-pi.local:3000/
+```
+
+The service uses these private-LAN ports:
+
+- `3000`: dashboard and API
+- `3001`: live WebSocket data
+- `9090`: Prometheus metrics
+
+Do not forward these ports from the internet. Use the VPN or another authenticated private-network
+solution for remote access.
+
+## 10. Pull and deploy future updates
+
+From the computer:
+
+```bash
+ssh thoalst@trading-pi.local
+```
+
+Then run on the Pi:
+
+```bash
+cd ~/trading-app
+git status --short
+git pull --ff-only
+source "$HOME/.cargo/env"
+export NVM_DIR="$HOME/.nvm"
+source "$NVM_DIR/nvm.sh"
+CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
+```
+
+The installer rebuilds the dashboard and backend, updates the systemd service, and restarts it.
+Because the repository is private, `git pull` asks for the GitHub username and fine-grained token
+again. This avoids permanently storing the token as plain text on the Pi.
+
+## Troubleshooting
+
+### The hostname does not resolve
+
+On the computer:
+
+```bash
+nordvpn set lan-discovery enable
+getent hosts trading-pi.local
+```
+
+The numeric DHCP address can change; prefer `trading-pi.local`.
+
+### SSH warns that the host key changed
+
+This is expected immediately after deliberately reinstalling Raspberry Pi OS. Confirm that the IP
+belongs to this Pi before removing the old entry:
+
+```bash
+ssh-keygen -R trading-pi.local
+```
+
+Then reconnect and accept the new key.
+
+### NordVPN connects but the dashboard or SSH disappears
+
+On the Pi, ensure LAN discovery is enabled:
+
+```bash
+nordvpn set lan-discovery enable
+nordvpn settings
+```
+
+If necessary, temporarily disconnect NordVPN while troubleshooting:
+
+```bash
+nordvpn disconnect
+```
+
+### Follow live service logs
+
+```bash
+journalctl --user -u bitcoin-market-observatory -f
+```

@@ -46,7 +46,8 @@ The first launch may take longer while Rust compiles the optimized backend. Late
 the build cache. The script does not connect or disconnect the VPN; connect it before starting.
 
 For an always-on ARM64 collector that survives logout and serves the compiled dashboard itself, see
-the [Raspberry Pi deployment guide](deploy/raspberry-pi/README.md).
+the [complete Raspberry Pi setup guide](RASPBERRY_PI_SETUP.md). The shorter
+[deployment reference](deploy/raspberry-pi/README.md) documents the production profile itself.
 
 ## Configuration
 
