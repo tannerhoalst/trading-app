@@ -6,11 +6,11 @@ RequiresMountsFor=@@DATA_DIR@@
 
 [Service]
 Type=simple
-WorkingDirectory="@@PROJECT_ROOT@@"
+WorkingDirectory=@@PROJECT_ROOT@@
 Environment="CONFIG_PATH=@@CONFIG_PATH@@"
 Environment="TRADING_DATA_DIR=@@DATA_DIR@@"
 Environment="RUST_BACKTRACE=1"
-ExecStart="@@BACKEND_BINARY@@"
+ExecStart=@@BACKEND_BINARY@@
 Restart=always
 RestartSec=5
 KillSignal=SIGINT

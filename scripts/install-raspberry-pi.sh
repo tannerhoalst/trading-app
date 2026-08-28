@@ -67,6 +67,9 @@ sed \
   -e "s|@@BACKEND_BINARY@@|$BACKEND_BINARY_ESCAPED|g" \
   "$SERVICE_TEMPLATE" > "$SERVICE_PATH"
 
+if command -v systemd-analyze >/dev/null 2>&1; then
+  systemd-analyze --user verify "$SERVICE_PATH" || fail "Generated systemd service is invalid."
+fi
 systemctl --user daemon-reload
 systemctl --user enable bitcoin-market-observatory.service
 systemctl --user restart bitcoin-market-observatory.service

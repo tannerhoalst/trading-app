@@ -99,7 +99,9 @@ fine-grained personal access token following the
 Run this on the Pi:
 
 ```bash
+git config --global credential.helper store
 git clone https://github.com/tannerhoalst/trading-app.git ~/trading-app
+chmod 600 ~/.git-credentials
 cd ~/trading-app
 git branch --show-current
 git log -1 --oneline
@@ -114,7 +116,11 @@ Password for 'https://tannerhoalst@github.com': [GITHUB TOKEN HERE]
 
 At the password prompt, paste the fine-grained GitHub token—not the Raspberry Pi password or GitHub
 account password. The token is not displayed while being pasted. Do not place the token directly in
-the clone URL because Git would save that URL in the repository configuration.
+the clone URL because Git would save that URL in the repository configuration. Git's credential
+helper saves it in `~/.git-credentials`, so later pulls do not prompt again.
+
+The credential file is readable only by the Pi user but is not encrypted. This is an acceptable
+tradeoff only for the dedicated Pi and the repository-scoped read-only token used here.
 
 ## 5. Install Rust
 
@@ -280,8 +286,8 @@ CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
 ```
 
 The installer rebuilds the dashboard and backend, updates the systemd service, and restarts it.
-Because the repository is private, `git pull` asks for the GitHub username and fine-grained token
-again. This avoids permanently storing the token as plain text on the Pi.
+Git uses the saved read-only credential for future pulls. It prompts again only if the token expires
+or is revoked.
 
 ## Troubleshooting
 
