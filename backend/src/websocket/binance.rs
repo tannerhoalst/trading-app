@@ -235,6 +235,7 @@ pub struct BinanceContext {
     pub market_aggregator: Arc<Mutex<MarketAggregator>>,
     pub binance: BinanceConfig,
     pub aggregation: AggregationConfig,
+    pub persist_raw_trades: bool,
     pub daily_reconciliation_settings: DailyReconciliationSettings,
     pub last_daily_backfill: Arc<Mutex<Option<NaiveDate>>>,
     pub daily_backfill_in_progress: Arc<Mutex<bool>>,
@@ -266,6 +267,7 @@ pub struct BinanceContextArgs {
     pub market_aggregator: Arc<Mutex<MarketAggregator>>,
     pub binance: BinanceConfig,
     pub aggregation: AggregationConfig,
+    pub persist_raw_trades: bool,
     pub daily_reconciliation_settings: DailyReconciliationSettings,
     pub pipeline_buffer_size: usize,
     pub shutdown_rx: watch::Receiver<bool>,
@@ -311,6 +313,7 @@ impl BinanceContext {
             market_aggregator,
             binance,
             aggregation,
+            persist_raw_trades,
             daily_reconciliation_settings,
             pipeline_buffer_size,
             shutdown_rx,
@@ -330,6 +333,7 @@ impl BinanceContext {
             market_aggregator,
             binance,
             aggregation,
+            persist_raw_trades,
             daily_reconciliation_settings,
             last_daily_backfill: Arc::new(Mutex::new(None)),
             daily_backfill_in_progress: Arc::new(Mutex::new(false)),
@@ -586,7 +590,7 @@ fn spawn_spot_trade_pipeline(
                 }
                 msg = validated_rx.recv() => {
                     let Some(envelope) = msg else { break; };
-                    if envelope.policy.persist {
+                    if ctx_persist.persist_raw_trades && envelope.policy.persist {
                         let stored_trade = StoredTrade::new(
                             (envelope.trade.price * 100.0) as u64,
                             (envelope.trade.quantity * 100000000.0) as u64,
@@ -818,16 +822,18 @@ fn spawn_futures_trade_pipeline(
                 }
                 msg = validated_rx.recv() => {
                     let Some(trade) = msg else { break; };
-                    let stored_trade = StoredTrade::new(
-                        (trade.price * 100.0) as u64,
-                        (trade.quantity * 100_000_000.0) as u64,
-                        trade.is_buyer_maker,
-                        trade.timestamp,
-                    );
-                    {
-                        let storage = ctx_persist.futures_storage.lock().await;
-                        if let Err(error) = storage.add_trade(stored_trade) {
-                            warn!(%error, "failed to persist BTCUSDT futures trade");
+                    if ctx_persist.persist_raw_trades {
+                        let stored_trade = StoredTrade::new(
+                            (trade.price * 100.0) as u64,
+                            (trade.quantity * 100_000_000.0) as u64,
+                            trade.is_buyer_maker,
+                            trade.timestamp,
+                        );
+                        {
+                            let storage = ctx_persist.futures_storage.lock().await;
+                            if let Err(error) = storage.add_trade(stored_trade) {
+                                warn!(%error, "failed to persist BTCUSDT futures trade");
+                            }
                         }
                     }
 
@@ -1126,7 +1132,7 @@ fn start_daily_reconciliation_task_if_needed(
     ctx: Arc<BinanceContext>,
     trade_pipeline: TradePipeline,
 ) {
-    if !ctx.daily_reconciliation_settings.enabled {
+    if !ctx.persist_raw_trades || !ctx.daily_reconciliation_settings.enabled {
         return;
     }
 

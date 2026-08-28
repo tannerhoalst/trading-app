@@ -1,0 +1,21 @@
+[Unit]
+Description=Bitcoin Market Observatory
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory="@@PROJECT_ROOT@@"
+Environment="CONFIG_PATH=@@CONFIG_PATH@@"
+Environment="TRADING_DATA_DIR=@@DATA_DIR@@"
+Environment="RUST_BACKTRACE=1"
+ExecStart="@@BACKEND_BINARY@@"
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=45
+LimitNOFILE=65536
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

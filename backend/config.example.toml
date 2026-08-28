@@ -6,6 +6,8 @@ host = "127.0.0.1"
 port = 3000
 ws_port = 3001
 ws_lag_disconnect_threshold = 5
+# Serve a compiled Svelte build from the API port (optional).
+# frontend_dir = "frontend/build"
 
 [binance]
 symbol = "BTCUSDT"
@@ -46,6 +48,7 @@ data_dir = "trade_data"
 buffer_size = 1000  # Trades to buffer before flushing
 flush_interval_secs = 30
 fsync_on_flush = false  # Ensure durability by fsync-ing each flush
+persist_raw_trades = true  # Set false to retain compact minute analytics only
 
 [performance]
 channel_buffer_size = 1000
@@ -86,6 +89,7 @@ publish_grace_minutes = 5  # Wait this long after publish time before reconcilin
 # TRADING_PORT - Override server.port
 # TRADING_WS_PORT - Override server.ws_port
 # TRADING_DATA_DIR - Override storage.data_dir
+# TRADING_FRONTEND_DIR - Override server.frontend_dir (empty disables it)
 # TRADING_LOG_LEVEL - Override monitoring.log_level
 # TRADING_ADMIN_TOKEN - Set /admin auth token
 # TRADING_METRICS_TOKEN - Set /metrics auth token

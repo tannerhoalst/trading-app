@@ -1,0 +1,78 @@
+[server]
+host = "0.0.0.0"
+port = 3000
+ws_port = 3001
+ws_lag_disconnect_threshold = 5
+frontend_dir = "frontend/build"
+
+[binance]
+symbol = "BTCUSDT"
+spot_ws_url = "wss://stream.binance.com:9443/stream?streams={symbol}@trade"
+futures_ws_url = "wss://fstream.binance.com/stream?streams={symbol}@trade"
+spot_api_base_url = "https://api.binance.com"
+api_base_url = "https://fapi.binance.com"
+reconnect_delay_ms = 500
+max_reconnect_delay_ms = 30000
+heartbeat_interval_secs = 60
+reconnect_backoff_factor = 2.0
+reconnect_reset_after_secs = 600
+connection_timeout_secs = 30
+rest_request_timeout_secs = 30
+pong_timeout_secs = 10
+max_backfill_window_ms = 3600000
+
+[aggregation]
+spot_vwap_window_secs = 60
+stale_after_secs = 15
+publish_interval_ms = 1000
+reconnect_delay_ms = 1000
+max_reconnect_delay_ms = 60000
+reconnect_backoff_factor = 2.0
+reconnect_reset_after_secs = 300
+bybit_spot_ws_url = "wss://stream.bybit.com/v5/public/spot"
+bybit_perp_ws_url = "wss://stream.bybit.com/v5/public/linear"
+okx_ws_url = "wss://ws.okx.com:8443/ws/v5/public"
+bitget_ws_url = "wss://ws.bitget.com/v2/ws/public"
+mexc_spot_ws_url = "wss://wbs-api.mexc.com/ws"
+mexc_perp_ws_url = "wss://contract.mexc.com/edge"
+hyperliquid_ws_url = "wss://api.hyperliquid.xyz/ws"
+hyperliquid_api_url = "https://api.hyperliquid.xyz/info"
+hyperliquid_btc_spot_coin = "@107"
+
+[storage]
+# The installer overrides this with its data-directory argument.
+data_dir = "trade_data"
+buffer_size = 1000
+flush_interval_secs = 30
+fsync_on_flush = false
+# Compact mode retains the cumulative checkpoint and completed aggregate minute rows,
+# but not the much larger per-trade Binance archive.
+persist_raw_trades = false
+
+[performance]
+channel_buffer_size = 1000
+memory_limit_mb = 1024
+
+[monitoring]
+metrics_enabled = true
+metrics_port = 9090
+health_check_interval_secs = 60
+log_level = "info"
+log_format = "compact"
+
+[security]
+# This profile is for a trusted private LAN only. Do not forward these ports to the internet.
+allow_insecure_http = true
+
+[trading]
+candle_interval_secs = 60
+vwap_session_start_utc = "13:30"
+deviation_band_multiplier = 2.5
+open_interest_profile_bin_size = 50.0
+open_interest_profile_value_area_pct = 70.0
+
+[data_management]
+# Bulk reconciliation only maintains the disabled raw Binance archive.
+enable_daily_reconciliation = false
+daily_publish_time_utc = "10:00"
+publish_grace_minutes = 5

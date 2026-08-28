@@ -8,6 +8,10 @@ fn default_binance_rest_request_timeout_secs() -> u64 {
     30
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Main configuration for the trading backend
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +81,9 @@ pub struct ServerConfig {
     pub port: u16,
     pub ws_port: u16,
     pub ws_lag_disconnect_threshold: u32,
+    /// Optional compiled frontend directory served by the API listener.
+    #[serde(default)]
+    pub frontend_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +127,9 @@ pub struct StorageConfig {
     pub buffer_size: usize,
     pub flush_interval_secs: u64,
     pub fsync_on_flush: bool,
+    /// Retain every Binance spot and futures trade in addition to minute analytics.
+    #[serde(default = "default_true")]
+    pub persist_raw_trades: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +213,7 @@ impl Default for Config {
                 port: 3000,
                 ws_port: 3001,
                 ws_lag_disconnect_threshold: 5,
+                frontend_dir: None,
             },
             binance: BinanceConfig {
                 symbol: "BTCUSDT".to_string(),
@@ -228,6 +239,7 @@ impl Default for Config {
                 buffer_size: 1000,
                 flush_interval_secs: 30,
                 fsync_on_flush: false,
+                persist_raw_trades: true,
             },
             performance: PerformanceConfig {
                 channel_buffer_size: 1000,
@@ -308,6 +320,14 @@ impl Config {
 
         if let Ok(data_dir) = std::env::var("TRADING_DATA_DIR") {
             self.storage.data_dir = PathBuf::from(data_dir);
+        }
+
+        if let Ok(frontend_dir) = std::env::var("TRADING_FRONTEND_DIR") {
+            self.server.frontend_dir = if frontend_dir.trim().is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(frontend_dir))
+            };
         }
 
         if let Ok(log_level) = std::env::var("TRADING_LOG_LEVEL") {
@@ -650,6 +670,18 @@ mod tests {
         let mut serialized = toml::to_string(&Config::default()).expect("serialize default config");
         serialized.push_str("unknown_setting = true\n");
         assert!(toml::from_str::<Config>(&serialized).is_err());
+    }
+
+    #[test]
+    fn older_configs_keep_raw_trade_persistence_enabled() {
+        let serialized = toml::to_string(&Config::default()).expect("serialize default config");
+        let serialized = serialized
+            .lines()
+            .filter(|line| !line.starts_with("persist_raw_trades ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config = toml::from_str::<Config>(&serialized).expect("parse legacy config");
+        assert!(config.storage.persist_raw_trades);
     }
 
     #[test]

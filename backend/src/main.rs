@@ -646,6 +646,7 @@ async fn main() -> Result<()> {
                 println!("  TRADING_PORT            API server port (default: 3000)");
                 println!("  TRADING_WS_PORT         WebSocket port (default: 3001)");
                 println!("  TRADING_DATA_DIR        Data directory (default: trade_data)");
+                println!("  TRADING_FRONTEND_DIR    Compiled dashboard directory (optional)");
                 println!("  TRADING_LOG_LEVEL       Log level (default: info)");
                 println!("  CONFIG_PATH            Configuration file path");
                 println!("  BINANCE_SYMBOL          Binance market symbol (default: BTCUSDT)");
@@ -729,6 +730,7 @@ async fn main() -> Result<()> {
         market_aggregator,
         binance: app.config.binance.clone(),
         aggregation: app.config.aggregation.clone(),
+        persist_raw_trades: app.config.storage.persist_raw_trades,
         daily_reconciliation_settings: daily_settings,
         pipeline_buffer_size: app.config.performance.channel_buffer_size,
         shutdown_rx: lifecycle.subscribe(),
@@ -1020,14 +1022,33 @@ async fn main() -> Result<()> {
 
         let handle = tokio::spawn(async move {
             use axum::Router;
+            use tower_http::services::{ServeDir, ServeFile};
 
-            let app = Router::new()
+            let mut app = Router::new()
                 .nest(
                     "/api",
                     router::create_api_router_with_metrics(metrics_collector, storage.clone()),
                 )
                 .merge(health::health_routes(health_manager))
                 .nest("/admin", admin::admin_routes(storage, admin_token));
+
+            if let Some(frontend_dir) = server_config.frontend_dir.as_ref() {
+                let index = frontend_dir.join("index.html");
+                if index.is_file() {
+                    tracing::info!(
+                        directory = %frontend_dir.display(),
+                        "Serving compiled dashboard"
+                    );
+                    app = app.fallback_service(
+                        ServeDir::new(frontend_dir).not_found_service(ServeFile::new(index)),
+                    );
+                } else {
+                    tracing::warn!(
+                        directory = %frontend_dir.display(),
+                        "Compiled dashboard directory has no index.html; API will start without the dashboard"
+                    );
+                }
+            }
 
             serve_with_optional_tls(
                 app,

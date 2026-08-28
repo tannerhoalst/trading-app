@@ -45,6 +45,9 @@ Press `Ctrl+C` to stop both services.
 The first launch may take longer while Rust compiles the optimized backend. Later launches reuse
 the build cache. The script does not connect or disconnect the VPN; connect it before starting.
 
+For an always-on ARM64 collector that survives logout and serves the compiled dashboard itself, see
+the [Raspberry Pi deployment guide](deploy/raspberry-pi/README.md).
+
 ## Configuration
 
 Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime market data is stored
