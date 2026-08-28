@@ -10,6 +10,18 @@ a monitor or keyboard. The examples assume these values from the Raspberry Pi Im
 Commands marked **on your computer** run on the regular desktop or laptop. Commands marked **on the
 Pi** run after connecting through SSH.
 
+## Hardware reference
+
+The always-on collector uses this hardware:
+
+- Raspberry Pi 4 Model B (2019), quad-core 64-bit, Wi-Fi/Bluetooth, 4 GB RAM
+- GeeekPi X862 V2.0 M.2 NGFF SATA expansion board, Key-B 2280, connected over USB 3.1
+- TEAMGROUP MS30 512 GB M.2 2280 SATA III SSD, model `TM8PS7512G0C101`
+- SSD specifications: 3D NAND TLC with SLC cache, rated up to 530 MB/s read and 430 MB/s write
+
+Raspberry Pi OS runs from the microSD card. The SSD appears as `/dev/sda1` and is mounted at
+`/mnt/market-data` for the observatory's persistent indicator history and checkpoints.
+
 ## 1. Connect to the Pi from your computer
 
 NordVPN on the computer must permit local-network traffic. If `trading-pi.local` does not resolve
