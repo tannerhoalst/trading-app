@@ -7,7 +7,9 @@ available.
 ## Aggregate open interest
 
 Open interest is normalized to BTC before summing fresh perpetual-market observations. Venues with
-stale or invalid observations are excluded. The pane displays the latest aggregate BTC value.
+stale or invalid observations are excluded. OI uses a longer freshness window than prices because
+it is a slowly changing level feed; a quiet venue must not look like an instantaneous closure of all
+its contracts. The pane displays the latest aggregate BTC value.
 
 ## Aggregate perpetual CVD
 

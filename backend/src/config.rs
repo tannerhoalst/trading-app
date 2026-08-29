@@ -34,6 +34,7 @@ pub struct Config {
 pub struct AggregationConfig {
     pub spot_vwap_window_secs: u64,
     pub stale_after_secs: u64,
+    pub open_interest_stale_after_secs: u64,
     pub publish_interval_ms: u64,
     pub reconnect_delay_ms: u64,
     pub max_reconnect_delay_ms: u64,
@@ -56,6 +57,7 @@ impl Default for AggregationConfig {
         Self {
             spot_vwap_window_secs: 60,
             stale_after_secs: 15,
+            open_interest_stale_after_secs: 120,
             publish_interval_ms: 1_000,
             reconnect_delay_ms: 1_000,
             max_reconnect_delay_ms: 60_000,
@@ -506,6 +508,7 @@ impl Config {
         }
         if self.aggregation.spot_vwap_window_secs == 0
             || self.aggregation.stale_after_secs == 0
+            || self.aggregation.open_interest_stale_after_secs < self.aggregation.stale_after_secs
             || self.aggregation.publish_interval_ms == 0
             || self.aggregation.reconnect_delay_ms == 0
             || self.aggregation.max_reconnect_delay_ms < self.aggregation.reconnect_delay_ms
@@ -513,7 +516,7 @@ impl Config {
             || self.aggregation.reconnect_reset_after_secs == 0
         {
             return Err(TradingError::ConfigError(
-                "aggregation windows, publish interval, and reconnect backoff settings must be positive and internally consistent".to_string(),
+                "aggregation windows, freshness limits, publish interval, and reconnect backoff settings must be positive and internally consistent".to_string(),
             ));
         }
         for (name, url) in [

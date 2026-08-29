@@ -31,6 +31,7 @@ struct AdapterRatePolicy {
     /// Venue-specific floor for connection attempts. The shared exponential backoff can be slower.
     min_reconnect_delay_ms: u64,
     heartbeat_secs: u64,
+    silence_timeout_secs: u64,
 }
 
 impl Adapter {
@@ -74,30 +75,36 @@ impl Adapter {
             Self::BybitSpot | Self::BybitPerpetual => AdapterRatePolicy {
                 min_reconnect_delay_ms: 1_000,
                 heartbeat_secs: 20,
+                silence_timeout_secs: 60,
             },
             // OKX permits three connection requests per second per IP and wants ping before 30s.
             Self::Okx => AdapterRatePolicy {
                 min_reconnect_delay_ms: 1_000,
                 heartbeat_secs: 20,
+                silence_timeout_secs: 60,
             },
             // Bitget permits ten client messages/s and recommends a ping every 30 seconds.
             Self::Bitget => AdapterRatePolicy {
                 min_reconnect_delay_ms: 1_000,
                 heartbeat_secs: 25,
+                silence_timeout_secs: 50,
             },
             // MEXC's published stream limits are well above these one-shot subscriptions.
             Self::MexcSpot => AdapterRatePolicy {
                 min_reconnect_delay_ms: 1_000,
                 heartbeat_secs: 20,
+                silence_timeout_secs: 60,
             },
             Self::MexcPerpetual => AdapterRatePolicy {
                 min_reconnect_delay_ms: 1_000,
                 heartbeat_secs: 15,
+                silence_timeout_secs: 45,
             },
             // Hyperliquid permits at most 30 new connections/minute/IP. 2.5s leaves headroom.
             Self::Hyperliquid => AdapterRatePolicy {
                 min_reconnect_delay_ms: 2_500,
                 heartbeat_secs: 30,
+                silence_timeout_secs: 60,
             },
         }
     }
@@ -212,6 +219,7 @@ async fn run_adapter_connection(
         tokio::time::interval(Duration::from_secs(adapter.rate_policy().heartbeat_secs));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat.tick().await;
+    let mut last_received = Instant::now();
     loop {
         tokio::select! {
             result = shutdown_rx.changed() => {
@@ -221,22 +229,40 @@ async fn run_adapter_connection(
                 }
             }
             _ = heartbeat.tick() => {
+                if last_received.elapsed()
+                    >= Duration::from_secs(adapter.rate_policy().silence_timeout_secs)
+                {
+                    return Err(format!(
+                        "no frames received for {} seconds",
+                        adapter.rate_policy().silence_timeout_secs
+                    ));
+                }
                 let message = heartbeat_message(adapter);
                 socket.send(message).await.map_err(|error| error.to_string())?;
             }
             message = socket.next() => {
                 match message {
                     Some(Ok(Message::Text(text))) => {
+                        last_received = Instant::now();
                         ctx.metrics.record_ws_message(adapter.name());
                         if text.as_str() == "pong" {
                             continue;
                         }
                         match serde_json::from_str::<Value>(&text) {
-                            Ok(value) => apply_updates(ctx, parse_text(adapter, &value, hyperliquid_spot)).await,
-                            Err(error) => debug!(venue = adapter.name(), %error, "ignored invalid aggregate JSON frame"),
+                            Ok(value) => {
+                                if let Some(error) = exchange_control_error(&value) {
+                                    return Err(error);
+                                }
+                                apply_updates(ctx, parse_text(adapter, &value, hyperliquid_spot)).await;
+                            }
+                            Err(error) => {
+                                ctx.metrics.record_ws_error(adapter.name(), "invalid_json");
+                                debug!(venue = adapter.name(), %error, "ignored invalid aggregate JSON frame");
+                            }
                         }
                     }
                     Some(Ok(Message::Binary(bytes))) if matches!(adapter, Adapter::MexcSpot) => {
+                        last_received = Instant::now();
                         ctx.metrics.record_ws_message(adapter.name());
                         match decode_mexc_spot(&bytes) {
                             Ok(updates) => apply_updates(ctx, updates).await,
@@ -244,9 +270,10 @@ async fn run_adapter_connection(
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
+                        last_received = Instant::now();
                         socket.send(Message::Pong(payload)).await.map_err(|error| error.to_string())?;
                     }
-                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Pong(_))) => last_received = Instant::now(),
                     Some(Ok(Message::Close(frame))) => return Err(format!("closed: {frame:?}")),
                     Some(Ok(_)) => {}
                     Some(Err(error)) => return Err(error.to_string()),
@@ -307,6 +334,28 @@ fn heartbeat_message(adapter: Adapter) -> Message {
     Message::Text(value.into())
 }
 
+fn exchange_control_error(value: &Value) -> Option<String> {
+    let event = value.get("event").and_then(Value::as_str);
+    let channel = value.get("channel").and_then(Value::as_str);
+    let failed = value.get("success").and_then(Value::as_bool) == Some(false)
+        || event == Some("error")
+        || matches!(channel, Some("error" | "rs.error"));
+    if !failed {
+        return None;
+    }
+    let code = value
+        .get("code")
+        .map(Value::to_string)
+        .unwrap_or_else(|| "unknown".to_string());
+    let message = value
+        .get("msg")
+        .or_else(|| value.get("ret_msg"))
+        .or_else(|| value.get("data"))
+        .map(Value::to_string)
+        .unwrap_or_else(|| value.to_string());
+    Some(format!("exchange control error {code}: {message}"))
+}
+
 async fn apply_updates(ctx: &BinanceContext, updates: ParsedUpdates) {
     for trade in updates.trades {
         {
@@ -338,7 +387,13 @@ async fn apply_updates(ctx: &BinanceContext, updates: ParsedUpdates) {
     if !updates.open_interest.is_empty() || !updates.perpetual_prices.is_empty() {
         let mut aggregate = ctx.market_aggregator.lock().await;
         for (venue, value, timestamp_ms) in updates.open_interest {
-            let _ = aggregate.update_open_interest(venue, value, timestamp_ms);
+            let accepted = aggregate.update_open_interest(venue, value, timestamp_ms);
+            metrics::counter!(
+                "aggregate_open_interest_updates_total",
+                "venue" => venue.as_str(),
+                "status" => if accepted { "accepted" } else { "rejected" }
+            )
+            .increment(1);
         }
         for (venue, price, timestamp_ms) in updates.perpetual_prices {
             let _ = aggregate.update_perpetual_price(venue, price, timestamp_ms);
@@ -377,6 +432,29 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
             .set(snapshot.perp_venue_count as f64);
         metrics::gauge!("aggregate_venue_coverage", "leg" => "open_interest")
             .set(snapshot.open_interest_venue_count as f64);
+        metrics::gauge!("aggregate_open_interest_btc", "venue" => "all")
+            .set(snapshot.open_interest_btc);
+        for observation in snapshot.venue_open_interest {
+            metrics::gauge!(
+                "aggregate_open_interest_btc",
+                "venue" => observation.venue.as_str()
+            )
+            .set(observation.value_btc);
+            metrics::gauge!(
+                "aggregate_open_interest_age_seconds",
+                "venue" => observation.venue.as_str()
+            )
+            .set(
+                observation
+                    .age_ms
+                    .map_or(-1.0, |age_ms| age_ms as f64 / 1_000.0),
+            );
+            metrics::gauge!(
+                "aggregate_open_interest_fresh",
+                "venue" => observation.venue.as_str()
+            )
+            .set(if observation.fresh { 1.0 } else { 0.0 });
+        }
         metrics::gauge!("aggregate_spot_vwap").set(snapshot.spot_vwap);
         metrics::gauge!("aggregate_perpetual_price").set(snapshot.oi_weighted_perp_price);
         metrics::gauge!("aggregate_premium_basis_points").set(snapshot.premium_basis_bps);
@@ -1050,6 +1128,7 @@ mod tests {
         let hyperliquid = Adapter::Hyperliquid.rate_policy();
         assert!(hyperliquid.min_reconnect_delay_ms >= 2_000);
         assert!(hyperliquid.heartbeat_secs < 60);
+        assert!(hyperliquid.silence_timeout_secs <= 60);
 
         let bitget = Adapter::Bitget.rate_policy();
         assert!(bitget.heartbeat_secs <= 30);
@@ -1058,6 +1137,25 @@ mod tests {
         for adapter in Adapter::ALL {
             assert!(adapter.rate_policy().min_reconnect_delay_ms > 0);
             assert!(adapter.rate_policy().heartbeat_secs > 0);
+            assert!(
+                adapter.rate_policy().silence_timeout_secs > adapter.rate_policy().heartbeat_secs
+            );
         }
+    }
+
+    #[test]
+    fn exchange_control_failures_force_a_reconnect() {
+        assert!(exchange_control_error(&json!({
+            "event":"error","code":"60012","msg":"invalid request"
+        }))
+        .is_some());
+        assert!(exchange_control_error(&json!({
+            "success":false,"ret_msg":"topic not found","op":"subscribe"
+        }))
+        .is_some());
+        assert!(exchange_control_error(&json!({
+            "channel":"subscriptionResponse","data":{"type":"trades"}
+        }))
+        .is_none());
     }
 }

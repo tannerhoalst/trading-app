@@ -113,6 +113,22 @@ pub fn init_metrics() {
         "aggregate_venue_coverage",
         "Number of fresh exchange venues contributing to an aggregate market leg"
     );
+    describe_gauge!(
+        "aggregate_open_interest_btc",
+        "Latest BTC-normalized open interest by venue and in aggregate"
+    );
+    describe_gauge!(
+        "aggregate_open_interest_age_seconds",
+        "Age in seconds of the latest open-interest observation by venue"
+    );
+    describe_gauge!(
+        "aggregate_open_interest_fresh",
+        "Whether each venue's latest open-interest observation is fresh"
+    );
+    describe_counter!(
+        "aggregate_open_interest_updates_total",
+        "Accepted and rejected open-interest observations by venue"
+    );
     describe_gauge!("aggregate_spot_vwap", "Aggregate BTC spot VWAP in USDT");
     describe_gauge!(
         "aggregate_perpetual_price",

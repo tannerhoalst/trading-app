@@ -714,15 +714,24 @@ fn spawn_open_interest_pipeline(ctx: Arc<BinanceContext>) -> mpsc::Sender<OpenIn
                 }
                 msg = validated_rx.recv() => {
                     let Some(sample) = msg else { break; };
-                    ctx_apply
-                        .last_open_interest_ts
-                        .store(sample.timestamp_ms, Ordering::Relaxed);
                     let mut aggregate = ctx_apply.market_aggregator.lock().await;
-                    let _ = aggregate.update_open_interest(
+                    let accepted = aggregate.update_open_interest(
                         Venue::Binance,
                         sample.value,
                         sample.timestamp_ms,
                     );
+                    metrics::counter!(
+                        "aggregate_open_interest_updates_total",
+                        "venue" => Venue::Binance.as_str(),
+                        "status" => if accepted { "accepted" } else { "rejected" }
+                    )
+                    .increment(1);
+                    if !accepted {
+                        continue;
+                    }
+                    ctx_apply
+                        .last_open_interest_ts
+                        .fetch_max(sample.timestamp_ms, Ordering::Relaxed);
                     if let Some(price) = sample.price {
                         let _ = aggregate.update_perpetual_price(
                             Venue::Binance,
@@ -2213,8 +2222,6 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
                 }
                 info!("Initial open interest: {} BTC", oi);
                 let observed_at = current_unix_time();
-                ctx.last_open_interest_ts
-                    .store(observed_at, Ordering::Relaxed);
                 let sample = OpenInterestSample {
                     value: oi,
                     price: None,
@@ -2278,45 +2285,22 @@ async fn start_enhanced_futures_stream(ctx: Arc<BinanceContext>) {
                         consecutive_failures = 0;
                         last_success = Instant::now();
                         let observed_at = current_unix_time();
-                        ctx_handle
-                            .last_open_interest_ts
-                            .store(observed_at, Ordering::Relaxed);
-                        let prev_oi = {
-                            let builder = ctx_handle.builder.lock().await;
-                            builder.get_latest_open_interest()
+                        let sample = OpenInterestSample {
+                            value: oi,
+                            price: None,
+                            timestamp_ms: observed_at,
                         };
-
-                        if (oi - prev_oi).abs() > 0.001 {
-                            let sample = OpenInterestSample {
-                                value: oi,
-                                price: None,
-                                timestamp_ms: observed_at,
-                            };
-                            match open_interest_tx.try_send(sample) {
-                                Ok(()) => {}
-                                Err(mpsc::error::TrySendError::Full(_)) => {
-                                    counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "open_interest").increment(1);
-                                }
-                                Err(mpsc::error::TrySendError::Closed(_)) => {
-                                    report_pipeline_closed(
-                                        &ctx_handle,
-                                        "futures_open_interest_poll",
-                                    );
-                                    break;
-                                }
+                        match open_interest_tx.try_send(sample) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "open_interest").increment(1);
                             }
-
-                            debug!(
-                                "[OI API] {} → {} BTC ({:+.3}%)",
-                                prev_oi,
-                                oi,
-                                if prev_oi != 0.0 {
-                                    (oi - prev_oi) / prev_oi * 100.0
-                                } else {
-                                    0.0
-                                }
-                            );
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                report_pipeline_closed(&ctx_handle, "futures_open_interest_poll");
+                                break;
+                            }
                         }
+                        debug!("[OI API] {} BTC", oi);
                     }
                     Err(e) => {
                         consecutive_failures = consecutive_failures.saturating_add(1);

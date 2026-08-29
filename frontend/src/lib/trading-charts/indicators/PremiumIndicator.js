@@ -40,7 +40,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 			yAxisWidth: options.rightMargin || 80,
 			...options
 		});
-		this.name = 'Aggregate Perpetual Premium (%)';
+		this.name = 'Aggregate Perpetual Premium';
 		this.positiveColor = options.positiveColor || '#ef4444';
 		this.negativeColor = options.negativeColor || '#22c55e';
 		this.zeroColor = options.zeroColor || '#94a3b8';

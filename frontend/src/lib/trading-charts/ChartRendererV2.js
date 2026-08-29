@@ -45,7 +45,7 @@ const INDICATOR_LABELS = {
 	openInterest: 'Aggregate Open Interest',
 	perpCvd: 'Aggregate Perpetual CVD',
 	spotCvd: 'Aggregate Spot CVD',
-	premium: 'Aggregate Perpetual Premium (%)'
+	premium: 'Aggregate Perpetual Premium'
 };
 
 export class ChartRendererV2 {
