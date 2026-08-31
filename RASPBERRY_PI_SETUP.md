@@ -101,7 +101,7 @@ GitHub does not accept an account password for private Git operations over HTTPS
 fine-grained personal access token following the
 [official GitHub instructions](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens):
 
-1. Open [New fine-grained token](https://github.com/settings/personal-access-tokens/new).
+1. Open [Fine-grained personal access tokens](https://github.com/settings/personal-access-tokens).
 2. Name it `trading-pi` and choose an expiration period.
 3. Select `tannerhoalst` as the resource owner.
 4. Under repository access, select only `trading-app`.
@@ -142,26 +142,34 @@ Install the current stable Rust toolchain using the
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
+rustup update stable
 rustc --version
 cargo --version
 ```
 
-The project requires Rust 1.85 or newer.
+The installer selects Rust's current stable toolchain, and `rustup update stable` also brings an
+existing installation up to date when these commands are run again. The project requires Rust 1.85
+or newer.
 
-## 6. Install Node.js 22
+## 6. Install the latest Node.js 22 and compatible npm
 
 Install NVM using its [official installation script](https://github.com/nvm-sh/nvm), then install
-Node.js 22:
+the newest Node.js 22 release and the newest npm version that supports it:
 
 ```bash
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.6/install.sh | bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.7/install.sh | bash
 export NVM_DIR="$HOME/.nvm"
 source "$NVM_DIR/nvm.sh"
-nvm install 22
+nvm install --latest-npm 22
 nvm alias default 22
+nvm --version
 node --version
 npm --version
 ```
+
+The `--latest-npm` option prevents the bundled, older npm version from being left in place. An npm
+update notice is informational rather than an installation failure; rerun `nvm install-latest-npm`
+if a newer compatible npm release becomes available later.
 
 ## 7. Install and configure NordVPN
 
@@ -246,6 +254,11 @@ The first release build can take a while on a Raspberry Pi 4. `CARGO_BUILD_JOBS=
 within the 4 GB memory budget. The installed service runs independently of Rust, Node.js, and the
 SSH session after the build completes.
 
+The installer deliberately uses the exact frontend and Rust dependency versions recorded in the
+repository lockfiles. This keeps deployments reproducible instead of automatically accepting
+unreviewed dependency upgrades. Pulling a repository update also pulls any dependency updates that
+have been tested and committed to those lockfiles.
+
 Data is stored on the 512 GB drive at `/mnt/market-data`. The compact Pi profile keeps cumulative
 indicator checkpoints and completed aggregate minutes without retaining the much larger raw Binance
 trade archive.
@@ -292,14 +305,18 @@ cd ~/trading-app
 git status --short
 git pull --ff-only
 source "$HOME/.cargo/env"
+rustup update stable
 export NVM_DIR="$HOME/.nvm"
 source "$NVM_DIR/nvm.sh"
+nvm install --latest-npm 22
+nvm alias default 22
 CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
 ```
 
-The installer rebuilds the dashboard and backend, updates the systemd service, and restarts it.
-Git uses the saved read-only credential for future pulls. It prompts again only if the token expires
-or is revoked.
+These commands update stable Rust, the latest Node.js 22 release, and the latest npm compatible with
+that Node.js release before rebuilding. The installer rebuilds the dashboard and backend, updates
+the systemd service, and restarts it. Git uses the saved read-only credential for future pulls. It
+prompts again only if the token expires or is revoked.
 
 ## 11. Delete corrupted collected data
 

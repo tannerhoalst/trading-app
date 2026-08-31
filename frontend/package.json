@@ -15,6 +15,9 @@
 		"lint": "prettier --check . && eslint .",
 		"test": "node --test"
 	},
+	"allowScripts": {
+		"esbuild@0.25.1": true
+	},
 	"devDependencies": {
 		"@eslint/compat": "^1.2.5",
 		"@eslint/js": "^9.18.0",
