@@ -67,7 +67,7 @@ test('CVD keeps cumulative bars centered around zero', () => {
 	assert.ok(Math.abs(indicator.getCursorReadout(y, 100).value - value) < 1e-6);
 });
 
-test('CVD color direction follows the interval change, not the cumulative sign', () => {
+test('CVD line direction follows the interval change, not the cumulative sign', () => {
 	assert.equal(isCvdRising(124_800_000, 145_000_000), false);
 	assert.equal(isCvdRising(150_000_000, 124_800_000), true);
 	assert.equal(isCvdRising(-20_000_000, -10_000_000), false);

@@ -146,12 +146,11 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 		for (let index = 0; index < points.length; index++) {
 			const point = points[index];
 			if (!point) continue;
-			const previous = index > 0 ? points[index - 1] : null;
-			const isRising = isCvdRising(point.value, previous?.value ?? null);
 			const magnitude = Math.min(1, Math.abs(point.value) / Math.max(1, Math.abs(this.currentMax)));
-			ctx.fillStyle = isRising
-				? `rgba(34, 211, 238, ${0.16 + magnitude * 0.68})`
-				: `rgba(239, 68, 68, ${0.16 + magnitude * 0.68})`;
+			ctx.fillStyle =
+				point.value >= 0
+					? `rgba(34, 211, 238, ${0.16 + magnitude * 0.68})`
+					: `rgba(239, 68, 68, ${0.16 + magnitude * 0.68})`;
 			ctx.fillRect(
 				point.x - barWidth / 2,
 				Math.min(zeroY, point.y),
@@ -208,13 +207,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 
 		if (!last || !Number.isFinite(boxY)) return;
 		const pointerY = Math.max(boxY + 4, Math.min(boxY + boxHeight - 4, desiredY));
-		const lastIndex = bars.lastIndexOf(last);
-		const previous = [...bars.slice(0, lastIndex)]
-			.reverse()
-			.find((bar) => finiteFieldValue(bar, this.field) !== null);
-		const previousValue = previous ? finiteFieldValue(previous, this.field) : null;
-		const isRising = isCvdRising(value, previousValue);
-		ctx.fillStyle = isRising ? this.valueBoxColor : '#991b1b';
+		ctx.fillStyle = value >= 0 ? this.valueBoxColor : '#991b1b';
 		ctx.fillRect(x + 6, boxY, width - 6, boxHeight);
 		ctx.beginPath();
 		ctx.moveTo(x + 6, pointerY - 5);

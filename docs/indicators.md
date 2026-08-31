@@ -19,8 +19,10 @@ Each perpetual trade contributes signed quote notional:
 
 The weekly-session cumulative sum resets at the configured session anchor. Binance continues to own
 the displayed OHLC candle; trades from every venue contribute to CVD.
-The pane draws the cumulative level as zero-based bars with a line connecting their closes. Teal
-bars and line segments mean CVD increased from the preceding chart interval; red means it
+The pane draws the cumulative level as zero-based bars with a line connecting their closes. Bar
+color represents the cumulative sign: teal above zero and red below zero. Bar opacity increases
+with the absolute cumulative magnitude relative to the visible range. Line-segment color represents
+the individual chart interval: teal when CVD increased from the preceding interval and red when it
 decreased. Bar height and the signed axis value remain the cumulative total since the weekly reset,
 not the volume delta of the individual candle.
 
