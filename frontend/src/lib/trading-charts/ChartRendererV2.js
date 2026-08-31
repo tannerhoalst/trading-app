@@ -43,8 +43,8 @@ const PANEL_CONFIG = {
 
 const INDICATOR_LABELS = {
 	openInterest: 'Aggregate Open Interest',
-	perpCvd: 'Aggregate Perpetual CVD',
-	spotCvd: 'Aggregate Spot CVD',
+	perpCvd: 'Aggregate Perpetual CVD · weekly cumulative',
+	spotCvd: 'Aggregate Spot CVD · weekly cumulative',
 	premium: 'Aggregate Perpetual Premium'
 };
 

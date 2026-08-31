@@ -8,6 +8,7 @@ import {
 	premiumPercentRange
 } from '../src/lib/trading-charts/indicators/PremiumIndicator.js';
 import {
+	cvdRange,
 	PerpCvdIndicator,
 	SpotCvdIndicator
 } from '../src/lib/trading-charts/indicators/SignedFlowIndicator.js';
@@ -49,9 +50,22 @@ test('CVD panes bind independently to perpetual and spot cumulative deltas', () 
 	const spot = new SpotCvdIndicator();
 
 	assert.equal(perpetual.field, 'perpCvd');
-	assert.equal(perpetual.name, 'Aggregate Perpetual CVD');
+	assert.equal(perpetual.name, 'Aggregate Perpetual CVD (weekly cumulative)');
 	assert.equal(spot.field, 'spotCvd');
-	assert.equal(spot.name, 'Aggregate Spot CVD');
+	assert.equal(spot.name, 'Aggregate Spot CVD (weekly cumulative)');
+});
+
+test('CVD uses the visible cumulative range instead of forcing zero into the pane', () => {
+	const range = cvdRange([100_000_000, 125_000_000, 90_000_000]);
+	assert.ok(range.min < 90_000_000);
+	assert.ok(range.max > 125_000_000);
+	assert.ok(range.min > 0);
+
+	const indicator = new PerpCvdIndicator();
+	indicator.updateRange([90_000_000, 125_000_000]);
+	const value = 110_000_000;
+	const y = indicator.valueToPaneY(value, 0, 100);
+	assert.ok(Math.abs(indicator.getCursorReadout(y, 100).value - value) < 1e-6);
 });
 
 test('premium percentage scale is asymmetric around zero when visible extremes are asymmetric', () => {
