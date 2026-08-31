@@ -304,19 +304,34 @@ Then run on the Pi:
 cd ~/trading-app
 git status --short
 git pull --ff-only
+CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
+systemctl --user status bitcoin-market-observatory --no-pager
+```
+
+The installer verifies that `cargo` and `npm` are available, installs the exact frontend dependencies
+from `package-lock.json`, performs a locked Rust release build, updates the systemd service, and
+restarts it. It does not change the installed Rust, Node.js, or npm versions. Git uses the saved
+read-only credential for future pulls and prompts again only if the token expires or is revoked.
+
+Toolchain upgrades are maintenance operations, not part of a routine application deployment. Run
+the following separately when the repository raises its minimum version, a security update is
+needed, or you deliberately want to refresh the Pi's build tools:
+
+```bash
 source "$HOME/.cargo/env"
 rustup update stable
 export NVM_DIR="$HOME/.nvm"
 source "$NVM_DIR/nvm.sh"
 nvm install --latest-npm 22
 nvm alias default 22
-CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
+rustc --version
+node --version
+npm --version
 ```
 
-These commands update stable Rust, the latest Node.js 22 release, and the latest npm compatible with
-that Node.js release before rebuilding. The installer rebuilds the dashboard and backend, updates
-the systemd service, and restarts it. Git uses the saved read-only credential for future pulls. It
-prompts again only if the token expires or is revoked.
+If a fresh SSH shell cannot find `cargo` or `npm`, load the corresponding environment once with the
+`source` commands above. Sourcing those files only configures the current shell; the `rustup` and
+`nvm install` commands are the operations that actually update software.
 
 ## 11. Delete corrupted collected data
 

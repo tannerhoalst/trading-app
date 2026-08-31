@@ -54,8 +54,19 @@ systemctl --user restart bitcoin-market-observatory
 systemctl --user stop bitcoin-market-observatory
 ```
 
-After code changes, rerun the installer. It rebuilds the binaries and restarts/enables the same
-service definition.
+For a routine update, pull the reviewed repository state and rerun the installer:
+
+```bash
+cd ~/trading-app
+git status --short
+git pull --ff-only
+CARGO_BUILD_JOBS=1 ./scripts/install-raspberry-pi.sh /mnt/market-data
+systemctl --user status bitcoin-market-observatory --no-pager
+```
+
+The installer rebuilds the dashboard and backend and restarts/enables the same service definition.
+It uses the repository lockfiles but does not upgrade Rust, Node.js, or npm; maintain those build
+tools separately when required.
 
 ## Storage behavior
 

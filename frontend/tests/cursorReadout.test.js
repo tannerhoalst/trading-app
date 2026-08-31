@@ -9,6 +9,7 @@ import {
 } from '../src/lib/trading-charts/indicators/PremiumIndicator.js';
 import {
 	cvdRange,
+	isCvdRising,
 	PerpCvdIndicator,
 	SpotCvdIndicator
 } from '../src/lib/trading-charts/indicators/SignedFlowIndicator.js';
@@ -55,17 +56,22 @@ test('CVD panes bind independently to perpetual and spot cumulative deltas', () 
 	assert.equal(spot.name, 'Aggregate Spot CVD (weekly cumulative)');
 });
 
-test('CVD uses the visible cumulative range instead of forcing zero into the pane', () => {
+test('CVD keeps cumulative bars centered around zero', () => {
 	const range = cvdRange([100_000_000, 125_000_000, 90_000_000]);
-	assert.ok(range.min < 90_000_000);
-	assert.ok(range.max > 125_000_000);
-	assert.ok(range.min > 0);
+	assert.deepEqual(range, { min: -125_000_000, max: 125_000_000 });
 
 	const indicator = new PerpCvdIndicator();
 	indicator.updateRange([90_000_000, 125_000_000]);
 	const value = 110_000_000;
 	const y = indicator.valueToPaneY(value, 0, 100);
 	assert.ok(Math.abs(indicator.getCursorReadout(y, 100).value - value) < 1e-6);
+});
+
+test('CVD color direction follows the interval change, not the cumulative sign', () => {
+	assert.equal(isCvdRising(124_800_000, 145_000_000), false);
+	assert.equal(isCvdRising(150_000_000, 124_800_000), true);
+	assert.equal(isCvdRising(-20_000_000, -10_000_000), false);
+	assert.equal(isCvdRising(-5_000_000, -10_000_000), true);
 });
 
 test('premium percentage scale is asymmetric around zero when visible extremes are asymmetric', () => {

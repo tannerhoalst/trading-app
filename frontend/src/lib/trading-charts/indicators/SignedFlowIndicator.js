@@ -28,18 +28,15 @@ export function cvdRange(values) {
 		.map(Number)
 		.filter(Number.isFinite);
 	if (finiteValues.length === 0) return { min: -1, max: 1 };
-	const minimum = Math.min(...finiteValues);
-	const maximum = Math.max(...finiteValues);
-	const spread = maximum - minimum;
-	const padding = Math.max(
-		1,
-		spread * 0.08,
-		Math.max(Math.abs(minimum), Math.abs(maximum)) * 0.005
-	);
-	return { min: minimum - padding, max: maximum + padding };
+	const magnitude = Math.max(1, ...finiteValues.map(Math.abs));
+	return { min: -magnitude, max: magnitude };
 }
 
-/** An autoscaled cumulative trace whose segment color shows the direction of change. */
+export function isCvdRising(value, previousValue = null) {
+	return previousValue === null ? value >= 0 : value >= previousValue;
+}
+
+/** A zero-centered cumulative histogram with a direction-colored trace. */
 export class SignedFlowIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
@@ -129,6 +126,8 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 
 	renderValues(ctx, x, y, chartWidth, height, visible) {
 		const fromIndex = visible.fromIndex ?? 0;
+		const zeroY = this.valueToPaneY(0, y, height);
+		const barWidth = Math.max(1, Math.min(12, (this.timeScale.getBarWidth?.() || 3) * 0.88));
 		const points = [];
 		ctx.save();
 		ctx.beginPath();
@@ -144,6 +143,22 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 			const pointY = this.valueToPaneY(value, y, height);
 			points.push({ x: pointX, y: pointY, value });
 		}
+		for (let index = 0; index < points.length; index++) {
+			const point = points[index];
+			if (!point) continue;
+			const previous = index > 0 ? points[index - 1] : null;
+			const isRising = isCvdRising(point.value, previous?.value ?? null);
+			const magnitude = Math.min(1, Math.abs(point.value) / Math.max(1, Math.abs(this.currentMax)));
+			ctx.fillStyle = isRising
+				? `rgba(34, 211, 238, ${0.16 + magnitude * 0.68})`
+				: `rgba(239, 68, 68, ${0.16 + magnitude * 0.68})`;
+			ctx.fillRect(
+				point.x - barWidth / 2,
+				Math.min(zeroY, point.y),
+				barWidth,
+				Math.max(1, Math.abs(point.y - zeroY))
+			);
+		}
 		ctx.lineWidth = 1.6;
 		for (let index = 1; index < points.length; index++) {
 			const previous = points[index - 1];
@@ -151,8 +166,9 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 			if (!previous || !current) {
 				continue;
 			}
-			ctx.strokeStyle =
-				current.value >= previous.value ? 'rgba(34, 211, 238, 0.92)' : 'rgba(239, 68, 68, 0.92)';
+			ctx.strokeStyle = isCvdRising(current.value, previous.value)
+				? 'rgba(34, 211, 238, 0.92)'
+				: 'rgba(239, 68, 68, 0.92)';
 			ctx.beginPath();
 			ctx.moveTo(previous.x, previous.y);
 			ctx.lineTo(current.x, current.y);
@@ -197,7 +213,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 			.reverse()
 			.find((bar) => finiteFieldValue(bar, this.field) !== null);
 		const previousValue = previous ? finiteFieldValue(previous, this.field) : null;
-		const isRising = previousValue === null || value >= previousValue;
+		const isRising = isCvdRising(value, previousValue);
 		ctx.fillStyle = isRising ? this.valueBoxColor : '#991b1b';
 		ctx.fillRect(x + 6, boxY, width - 6, boxHeight);
 		ctx.beginPath();

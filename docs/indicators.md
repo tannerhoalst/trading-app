@@ -19,9 +19,10 @@ Each perpetual trade contributes signed quote notional:
 
 The weekly-session cumulative sum resets at the configured session anchor. Binance continues to own
 the displayed OHLC candle; trades from every venue contribute to CVD.
-The pane draws the cumulative level as an autoscaled line. Teal segments mean CVD increased from
-the preceding chart interval; red segments mean it decreased. The signed axis value remains the
-cumulative total since the weekly reset, not the volume delta of the individual candle.
+The pane draws the cumulative level as zero-based bars with a line connecting their closes. Teal
+bars and line segments mean CVD increased from the preceding chart interval; red means it
+decreased. Bar height and the signed axis value remain the cumulative total since the weekly reset,
+not the volume delta of the individual candle.
 
 ## Aggregate spot CVD
 
