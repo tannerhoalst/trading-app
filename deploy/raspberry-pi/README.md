@@ -77,7 +77,7 @@ completed aggregate minute rows and current cumulative checkpoint remain durable
 This compact mode avoids the large write rate and storage growth caused by retaining every Binance
 trade. It also disables Binance's raw daily archive reconciliation. Historical aggregate accuracy
 starts at the moment this always-on collector is first launched; no public API can reconstruct all
-six venues' exact historical taker flow retroactively.
+four venues' exact historical taker flow retroactively.
 
 The raw `/api/trades/*` archive will be empty in compact mode. That does not affect dashboard
 candles or aggregate indicator history, which use the separate minute-history files.

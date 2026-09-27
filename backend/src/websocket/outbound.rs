@@ -63,6 +63,12 @@ pub enum WebSocketMessage {
         perp_cvd: f64,
         spot_cvd: f64,
     },
+    #[serde(rename = "derivatives")]
+    DerivativesUpdate {
+        time: u64,
+        #[serde(flatten)]
+        metrics: crate::math::types::DerivativeMetrics,
+    },
     #[serde(rename = "bands")]
     BandsUpdate {
         time: u64,
@@ -89,7 +95,7 @@ pub enum WebSocketMessage {
     },
 }
 
-pub const WS_SCHEMA_VERSION: u16 = 10;
+pub const WS_SCHEMA_VERSION: u16 = 12;
 
 #[derive(Serialize)]
 struct VersionedMessage<'a> {
@@ -268,7 +274,7 @@ mod tests {
         .to_json()
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["schema_version"], 10);
+        assert_eq!(value["schema_version"], 12);
         assert_eq!(value["type"], "cvd");
     }
 }

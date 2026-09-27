@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const INDICATOR_STATE_FILE: &str = "indicator_state.v2.json";
+pub const INDICATOR_STATE_FILE: &str = "indicator_state.v3.json";
 
 #[must_use]
 pub fn checkpoint_path(data_dir: &Path) -> PathBuf {

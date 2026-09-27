@@ -16,7 +16,11 @@ import { DeviationBands } from './DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from './IndependentAnchoredVwap.js';
 import { OpenInterestIndicator } from './indicators/OpenInterestIndicator.js';
 import { PremiumIndicator } from './indicators/PremiumIndicator.js';
-import { PerpCvdIndicator, SpotCvdIndicator } from './indicators/SignedFlowIndicator.js';
+import {
+	CombinedCvdIndicator,
+	FundingIndicator,
+	LiquidationsIndicator
+} from './indicators/AggregateIndicators.js';
 import { OpenInterestProfileRenderer } from './OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from './UsSessionRangeRenderer.js';
 import {
@@ -34,18 +38,20 @@ const debug = (...args) => {
 
 // Panel height configuration
 const PANEL_CONFIG = {
-	price: { ratio: 0.68 },
+	price: { ratio: 0.52 },
 	openInterest: { ratio: 0.08 },
-	perpCvd: { ratio: 0.08 },
-	spotCvd: { ratio: 0.08 },
-	premium: { ratio: 0.08 }
+	cvd: { ratio: 0.14 },
+	premium: { ratio: 0.08 },
+	funding: { ratio: 0.09 },
+	liquidations: { ratio: 0.09 }
 };
 
 const INDICATOR_LABELS = {
 	openInterest: 'Aggregate Open Interest',
-	perpCvd: 'Aggregate Perpetual CVD · weekly cumulative',
-	spotCvd: 'Aggregate Spot CVD · weekly cumulative',
-	premium: 'Aggregate Perpetual Premium'
+	cvd: 'Aggregate CVD · weekly cumulative',
+	premium: 'Aggregate Perpetual Premium',
+	funding: 'Aggregate Implied Funding · 8h · volume weighted',
+	liquidations: 'Aggregate Liquidations · reported USD / candle'
 };
 
 export class ChartRendererV2 {
@@ -125,14 +131,9 @@ export class ChartRendererV2 {
 				lineWidth: config.openInterestWidth || 1.25,
 				valueBoxColor: config.openInterestValueColor || '#075985'
 			}),
-			perpCvd: new PerpCvdIndicator({
-				rightMargin: this.rightMargin,
-				valueBoxColor: config.perpCvdValueColor || '#155e75'
-			}),
-			spotCvd: new SpotCvdIndicator({
-				rightMargin: this.rightMargin,
-				valueBoxColor: config.spotCvdValueColor || '#155e75'
-			}),
+			cvd: new CombinedCvdIndicator({ rightMargin: this.rightMargin }),
+			funding: new FundingIndicator({ rightMargin: this.rightMargin }),
+			liquidations: new LiquidationsIndicator({ rightMargin: this.rightMargin }),
 			premium: new PremiumIndicator({
 				rightMargin: this.rightMargin,
 				positiveColor: config.premiumPositiveColor || '#ef4444',
@@ -182,39 +183,13 @@ export class ChartRendererV2 {
 	 * Update panel heights based on window size
 	 */
 	updatePanelHeights() {
-		this.panels = {
-			price: {
-				y: 0,
-				height: Math.floor(this.height * PANEL_CONFIG.price.ratio)
-			},
-			openInterest: {
-				y: Math.floor(this.height * PANEL_CONFIG.price.ratio),
-				height: Math.floor(this.height * PANEL_CONFIG.openInterest.ratio)
-			},
-			perpCvd: {
-				y: Math.floor(this.height * (PANEL_CONFIG.price.ratio + PANEL_CONFIG.openInterest.ratio)),
-				height: Math.floor(this.height * PANEL_CONFIG.perpCvd.ratio)
-			},
-			spotCvd: {
-				y: Math.floor(
-					this.height *
-						(PANEL_CONFIG.price.ratio +
-							PANEL_CONFIG.openInterest.ratio +
-							PANEL_CONFIG.perpCvd.ratio)
-				),
-				height: Math.floor(this.height * PANEL_CONFIG.spotCvd.ratio)
-			},
-			premium: {
-				y: Math.floor(
-					this.height *
-						(PANEL_CONFIG.price.ratio +
-							PANEL_CONFIG.openInterest.ratio +
-							PANEL_CONFIG.perpCvd.ratio +
-							PANEL_CONFIG.spotCvd.ratio)
-				),
-				height: Math.floor(this.height * PANEL_CONFIG.premium.ratio)
-			}
-		};
+		this.panels = {};
+		let offset = 0;
+		for (const [name, config] of Object.entries(PANEL_CONFIG)) {
+			const end = offset + this.height * config.ratio;
+			this.panels[name] = { y: Math.round(offset), height: Math.round(end) - Math.round(offset) };
+			offset = end;
+		}
 	}
 
 	/**
@@ -436,9 +411,10 @@ export class ChartRendererV2 {
 		// Render each panel
 		this.renderPricePanel(ctx);
 		this.renderIndicatorPanel(ctx, 'openInterest');
-		this.renderIndicatorPanel(ctx, 'perpCvd');
-		this.renderIndicatorPanel(ctx, 'spotCvd');
+		this.renderIndicatorPanel(ctx, 'cvd');
 		this.renderIndicatorPanel(ctx, 'premium');
+		this.renderIndicatorPanel(ctx, 'funding');
+		this.renderIndicatorPanel(ctx, 'liquidations');
 
 		// Copy to main canvas (atomic operation prevents flicker)
 		this.ctx.clearRect(0, 0, this.width, this.height);

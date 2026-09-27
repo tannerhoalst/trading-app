@@ -11,9 +11,12 @@ Active data products:
 - OI-weighted aggregate perpetual premium against aggregate spot VWAP
 - aggregate deviation bands
 - aggregate open-interest profile
+- volume-weighted implied funding, normalized to eight hours
+- reported BTC perpetual liquidations per candle
 
-All aggregate products use Binance, Bybit, OKX, Bitget, MEXC, and Hyperliquid subject to freshness,
-validation, and venue-specific connection/rate policies. No order placement, account access,
+Trade-based and funding aggregates use Binance, Bybit, OKX, and Hyperliquid subject to freshness,
+validation, and venue-specific connection/rate policies. Liquidations use Binance, Bybit, and OKX;
+Hyperliquid market-wide liquidation data is unavailable through its standard public WebSocket. No order placement, account access,
 position management, or live trading is implemented.
 
 See [indicators.md](./indicators.md) for definitions and

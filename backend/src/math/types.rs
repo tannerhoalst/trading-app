@@ -94,7 +94,22 @@ pub struct UsdPremium {
     pub spot_price: f64,
 }
 
-/// One-minute state consumed by the current chart and its four active lower panes.
+/// Derivative observations. Missing history remains unavailable, never fabricated as zero.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct DerivativeMetrics {
+    /// Volume-weighted decimal funding rate normalized to eight hours.
+    pub funding_rate: Option<f64>,
+    pub funding_venues: u8,
+    /// Reported liquidation quote notional (USD/USDT), summed within this minute.
+    pub liquidations: Option<f64>,
+    /// Venues observed during this minute; bit positions match Venue.
+    pub liquidation_venues: u8,
+    /// True if collection started mid-minute or a supported feed was unavailable.
+    pub liquidation_partial: bool,
+}
+
+/// One-minute state consumed by the current chart and its indicator panes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
     pub candle_open_time: u64,
@@ -105,6 +120,8 @@ pub struct TotalData {
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
     pub premium: UsdPremium,
+    #[serde(default)]
+    pub derivatives: DerivativeMetrics,
     #[serde(default)]
     pub provenance: DataProvenance,
 }

@@ -8,11 +8,12 @@ import {
 	openInterestProfileMessageToState
 } from '../src/lib/protocol/marketDataClient.js';
 
-test('parses schema v10 and rejects malformed or older messages', () => {
-	assert.equal(parseMarketMessage('{"schema_version":10,"type":"protocol"}').type, 'protocol');
+test('parses schema v12 and rejects malformed or older messages', () => {
+	assert.equal(parseMarketMessage('{"schema_version":12,"type":"protocol"}').type, 'protocol');
+	assert.throws(() => parseMarketMessage('{"schema_version":11,"type":"protocol"}'), /Unsupported/);
 	assert.throws(() => parseMarketMessage('{'), /Invalid WebSocket JSON/);
 	assert.throws(() => parseMarketMessage('{"schema_version":9,"type":"candle"}'), /Unsupported/);
-	assert.throws(() => parseMarketMessage('{"schema_version":10}'), /type discriminator/);
+	assert.throws(() => parseMarketMessage('{"schema_version":12}'), /type discriminator/);
 });
 
 test('historical rows expose only active aggregate indicators', () => {
@@ -101,7 +102,7 @@ test('client owns inbound message parsing', () => {
 	});
 	client.connect();
 	FakeWebSocket.instance.onopen();
-	FakeWebSocket.instance.onmessage({ data: '{"schema_version":10,"type":"protocol"}' });
+	FakeWebSocket.instance.onmessage({ data: '{"schema_version":12,"type":"protocol"}' });
 	assert.equal(messages[0].type, 'protocol');
 	client.disconnect();
 });

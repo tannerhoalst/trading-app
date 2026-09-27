@@ -13,16 +13,12 @@ use super::outbound::WebSocketMessage;
 use crate::math::trades::TradeType;
 
 const OKX_BTC_USDT_SWAP_CONTRACT_BTC: f64 = 0.01;
-const MEXC_BTC_USDT_CONTRACT_BTC: f64 = 0.0001;
 
 #[derive(Debug, Clone, Copy)]
 enum Adapter {
     BybitSpot,
     BybitPerpetual,
     Okx,
-    Bitget,
-    MexcSpot,
-    MexcPerpetual,
     Hyperliquid,
 }
 
@@ -35,13 +31,10 @@ struct AdapterRatePolicy {
 }
 
 impl Adapter {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 4] = [
         Self::BybitSpot,
         Self::BybitPerpetual,
         Self::Okx,
-        Self::Bitget,
-        Self::MexcSpot,
-        Self::MexcPerpetual,
         Self::Hyperliquid,
     ];
 
@@ -50,9 +43,6 @@ impl Adapter {
             Self::BybitSpot => "bybit_spot",
             Self::BybitPerpetual => "bybit_perpetual",
             Self::Okx => "okx",
-            Self::Bitget => "bitget",
-            Self::MexcSpot => "mexc_spot",
-            Self::MexcPerpetual => "mexc_perpetual",
             Self::Hyperliquid => "hyperliquid",
         }
     }
@@ -62,9 +52,6 @@ impl Adapter {
             Self::BybitSpot => &ctx.aggregation.bybit_spot_ws_url,
             Self::BybitPerpetual => &ctx.aggregation.bybit_perp_ws_url,
             Self::Okx => &ctx.aggregation.okx_ws_url,
-            Self::Bitget => &ctx.aggregation.bitget_ws_url,
-            Self::MexcSpot => &ctx.aggregation.mexc_spot_ws_url,
-            Self::MexcPerpetual => &ctx.aggregation.mexc_perp_ws_url,
             Self::Hyperliquid => &ctx.aggregation.hyperliquid_ws_url,
         }
     }
@@ -82,23 +69,6 @@ impl Adapter {
                 min_reconnect_delay_ms: 1_000,
                 heartbeat_secs: 20,
                 silence_timeout_secs: 60,
-            },
-            // Bitget permits ten client messages/s and recommends a ping every 30 seconds.
-            Self::Bitget => AdapterRatePolicy {
-                min_reconnect_delay_ms: 1_000,
-                heartbeat_secs: 25,
-                silence_timeout_secs: 50,
-            },
-            // MEXC's published stream limits are well above these one-shot subscriptions.
-            Self::MexcSpot => AdapterRatePolicy {
-                min_reconnect_delay_ms: 1_000,
-                heartbeat_secs: 20,
-                silence_timeout_secs: 60,
-            },
-            Self::MexcPerpetual => AdapterRatePolicy {
-                min_reconnect_delay_ms: 1_000,
-                heartbeat_secs: 15,
-                silence_timeout_secs: 45,
             },
             // Hyperliquid permits at most 30 new connections/minute/IP. 2.5s leaves headroom.
             Self::Hyperliquid => AdapterRatePolicy {
@@ -120,7 +90,7 @@ struct ParsedUpdates {
 /// Run all non-Binance public feeds and publish the normalized aggregate once per configured tick.
 pub async fn start_aggregate_streams(ctx: Arc<BinanceContext>) {
     info!(
-        venues = "binance,bybit,okx,bitget,mexc,hyperliquid",
+        venues = "binance,bybit,okx,hyperliquid",
         spot_vwap_window_secs = ctx.aggregation.spot_vwap_window_secs,
         "Starting aggregate BTC market-data streams"
     );
@@ -136,6 +106,7 @@ pub async fn start_aggregate_streams(ctx: Arc<BinanceContext>) {
     tasks.push(tokio::spawn(async move {
         run_aggregate_publisher(publisher_ctx).await;
     }));
+    tasks.push(tokio::spawn(super::derivatives::start(ctx.clone())));
     for task in tasks {
         let _ = task.await;
     }
@@ -261,14 +232,6 @@ async fn run_adapter_connection(
                             }
                         }
                     }
-                    Some(Ok(Message::Binary(bytes))) if matches!(adapter, Adapter::MexcSpot) => {
-                        last_received = Instant::now();
-                        ctx.metrics.record_ws_message(adapter.name());
-                        match decode_mexc_spot(&bytes) {
-                            Ok(updates) => apply_updates(ctx, updates).await,
-                            Err(error) => debug!(venue = adapter.name(), %error, "ignored invalid MEXC protobuf frame"),
-                        }
-                    }
                     Some(Ok(Message::Ping(payload))) => {
                         last_received = Instant::now();
                         socket.send(Message::Pong(payload)).await.map_err(|error| error.to_string())?;
@@ -299,22 +262,6 @@ fn subscriptions(adapter: Adapter, hyperliquid_spot: &str) -> Vec<Value> {
                 {"channel":"open-interest","instId":"BTC-USDT-SWAP"}
             ]
         })],
-        Adapter::Bitget => vec![json!({
-            "op":"subscribe",
-            "args":[
-                {"instType":"SPOT","channel":"trade","instId":"BTCUSDT"},
-                {"instType":"USDT-FUTURES","channel":"trade","instId":"BTCUSDT"},
-                {"instType":"USDT-FUTURES","channel":"ticker","instId":"BTCUSDT"}
-            ]
-        })],
-        Adapter::MexcSpot => vec![json!({
-            "method":"SUBSCRIPTION",
-            "params":["spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT"]
-        })],
-        Adapter::MexcPerpetual => vec![
-            json!({"method":"sub.deal","param":{"symbol":"BTC_USDT"}}),
-            json!({"method":"sub.ticker","param":{"symbol":"BTC_USDT"}}),
-        ],
         Adapter::Hyperliquid => vec![
             json!({"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}),
             json!({"method":"subscribe","subscription":{"type":"activeAssetCtx","coin":"BTC"}}),
@@ -326,9 +273,7 @@ fn subscriptions(adapter: Adapter, hyperliquid_spot: &str) -> Vec<Value> {
 fn heartbeat_message(adapter: Adapter) -> Message {
     let value = match adapter {
         Adapter::BybitSpot | Adapter::BybitPerpetual => json!({"op":"ping"}).to_string(),
-        Adapter::Okx | Adapter::Bitget => "ping".to_string(),
-        Adapter::MexcSpot => json!({"method":"PING"}).to_string(),
-        Adapter::MexcPerpetual => json!({"method":"ping"}).to_string(),
+        Adapter::Okx => "ping".to_string(),
         Adapter::Hyperliquid => json!({"method":"ping"}).to_string(),
     };
     Message::Text(value.into())
@@ -557,10 +502,7 @@ fn parse_text(adapter: Adapter, value: &Value, hyperliquid_spot: &str) -> Parsed
         Adapter::BybitSpot => parse_bybit(value, MarketKind::Spot),
         Adapter::BybitPerpetual => parse_bybit(value, MarketKind::Perpetual),
         Adapter::Okx => parse_okx(value),
-        Adapter::Bitget => parse_bitget(value),
-        Adapter::MexcPerpetual => parse_mexc_perpetual(value),
         Adapter::Hyperliquid => parse_hyperliquid(value, hyperliquid_spot),
-        Adapter::MexcSpot => ParsedUpdates::default(),
     }
 }
 
@@ -570,11 +512,14 @@ fn parse_bybit(value: &Value, market: MarketKind) -> ParsedUpdates {
         .get("topic")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if topic.starts_with("publicTrade.") {
+    if topic == "publicTrade.BTCUSDT" {
         let Some(items) = value.get("data").and_then(Value::as_array) else {
             return updates;
         };
         for item in items {
+            if item.get("s").and_then(Value::as_str) != Some("BTCUSDT") {
+                continue;
+            }
             if let Some(trade) = normalized_trade(
                 Venue::Bybit,
                 market,
@@ -586,8 +531,11 @@ fn parse_bybit(value: &Value, market: MarketKind) -> ParsedUpdates {
                 updates.trades.push(trade);
             }
         }
-    } else if topic.starts_with("tickers.") && matches!(market, MarketKind::Perpetual) {
+    } else if topic == "tickers.BTCUSDT" && matches!(market, MarketKind::Perpetual) {
         let data = value.get("data").unwrap_or(&Value::Null);
+        if data.get("symbol").and_then(Value::as_str) != Some("BTCUSDT") {
+            return updates;
+        }
         let timestamp = field_u64(value, "ts").or_else(|| field_u64(data, "ts"));
         if let (Some(oi), Some(timestamp)) = (field_f64(data, "openInterest"), timestamp) {
             updates.open_interest.push((Venue::Bybit, oi, timestamp));
@@ -611,10 +559,16 @@ fn parse_okx(value: &Value) -> ParsedUpdates {
         .pointer("/arg/instId")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if !matches!(inst_id, "BTC-USDT" | "BTC-USDT-SWAP") {
+        return updates;
+    }
     let Some(items) = value.get("data").and_then(Value::as_array) else {
         return updates;
     };
     for item in items {
+        if item.get("instId").and_then(Value::as_str) != Some(inst_id) {
+            continue;
+        }
         if channel == "trades" {
             let market = if inst_id.ends_with("-SWAP") {
                 MarketKind::Perpetual
@@ -642,89 +596,6 @@ fn parse_okx(value: &Value) -> ParsedUpdates {
             if let (Some(oi), Some(timestamp)) = (field_f64(item, "oiCcy"), field_u64(item, "ts")) {
                 updates.open_interest.push((Venue::Okx, oi, timestamp));
             }
-        }
-    }
-    updates
-}
-
-fn parse_bitget(value: &Value) -> ParsedUpdates {
-    let mut updates = ParsedUpdates::default();
-    let channel = value
-        .pointer("/arg/channel")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let inst_type = value
-        .pointer("/arg/instType")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let Some(items) = value.get("data").and_then(Value::as_array) else {
-        return updates;
-    };
-    for item in items {
-        if channel == "trade" {
-            let market = if inst_type.eq_ignore_ascii_case("SPOT") {
-                MarketKind::Spot
-            } else {
-                MarketKind::Perpetual
-            };
-            if let Some(trade) = normalized_trade(
-                Venue::Bitget,
-                market,
-                field_f64_any(item, &["price", "p"]),
-                field_f64_any(item, &["size", "v"]),
-                field_str_any(item, &["side", "S"])
-                    .is_some_and(|side| side.eq_ignore_ascii_case("buy")),
-                field_u64_any(item, &["ts", "T"]),
-            ) {
-                updates.trades.push(trade);
-            }
-        } else if channel == "ticker" {
-            let timestamp = field_u64(item, "ts").or_else(|| field_u64(value, "ts"));
-            if let (Some(oi), Some(timestamp)) = (field_f64(item, "holdingAmount"), timestamp) {
-                updates.open_interest.push((Venue::Bitget, oi, timestamp));
-            }
-            if let (Some(price), Some(timestamp)) = (field_f64(item, "lastPr"), timestamp) {
-                updates
-                    .perpetual_prices
-                    .push((Venue::Bitget, price, timestamp));
-            }
-        }
-    }
-    updates
-}
-
-fn parse_mexc_perpetual(value: &Value) -> ParsedUpdates {
-    let mut updates = ParsedUpdates::default();
-    let channel = value
-        .get("channel")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let data = value.get("data").unwrap_or(&Value::Null);
-    if channel == "push.deal" {
-        let quantity = field_f64(data, "v").map(|size| size * MEXC_BTC_USDT_CONTRACT_BTC);
-        if let Some(trade) = normalized_trade(
-            Venue::Mexc,
-            MarketKind::Perpetual,
-            field_f64(data, "p"),
-            quantity,
-            field_u64(data, "T") == Some(1),
-            field_u64(data, "t").or_else(|| field_u64(value, "ts")),
-        ) {
-            updates.trades.push(trade);
-        }
-    } else if channel == "push.ticker" {
-        let timestamp = field_u64(data, "timestamp").or_else(|| field_u64(value, "ts"));
-        if let (Some(contracts), Some(timestamp)) = (field_f64(data, "holdVol"), timestamp) {
-            updates.open_interest.push((
-                Venue::Mexc,
-                contracts * MEXC_BTC_USDT_CONTRACT_BTC,
-                timestamp,
-            ));
-        }
-        if let (Some(price), Some(timestamp)) = (field_f64(data, "lastPrice"), timestamp) {
-            updates
-                .perpetual_prices
-                .push((Venue::Mexc, price, timestamp));
         }
     }
     updates
@@ -802,18 +673,8 @@ fn normalized_trade(
     trade.is_valid().then_some(trade)
 }
 
-fn field_str_any<'a>(value: &'a Value, fields: &[&str]) -> Option<&'a str> {
-    fields
-        .iter()
-        .find_map(|field| value.get(*field).and_then(Value::as_str))
-}
-
 fn field_f64(value: &Value, field: &str) -> Option<f64> {
     value.get(field).and_then(value_f64)
-}
-
-fn field_f64_any(value: &Value, fields: &[&str]) -> Option<f64> {
-    fields.iter().find_map(|field| field_f64(value, field))
 }
 
 fn value_f64(value: &Value) -> Option<f64> {
@@ -826,10 +687,6 @@ fn value_f64(value: &Value) -> Option<f64> {
 
 fn field_u64(value: &Value, field: &str) -> Option<u64> {
     value.get(field).and_then(value_u64)
-}
-
-fn field_u64_any(value: &Value, fields: &[&str]) -> Option<u64> {
-    fields.iter().find_map(|field| field_u64(value, field))
 }
 
 fn value_u64(value: &Value) -> Option<u64> {
@@ -918,131 +775,6 @@ fn shutdown_requested(receiver: &watch::Receiver<bool>) -> bool {
     *receiver.borrow()
 }
 
-// Minimal protobuf decoder for MEXC's PushDataV3ApiWrapper.publicAggreDeals field (314).
-fn decode_mexc_spot(bytes: &[u8]) -> Result<ParsedUpdates, String> {
-    let mut cursor = 0usize;
-    let mut payload = None;
-    while cursor < bytes.len() {
-        let key = read_varint(bytes, &mut cursor)?;
-        let field = key >> 3;
-        let wire = key & 7;
-        if field == 314 && wire == 2 {
-            payload = Some(read_length_delimited(bytes, &mut cursor)?);
-        } else {
-            skip_wire(bytes, &mut cursor, wire)?;
-        }
-    }
-    let Some(payload) = payload else {
-        return Ok(ParsedUpdates::default());
-    };
-    let mut updates = ParsedUpdates::default();
-    let mut payload_cursor = 0usize;
-    while payload_cursor < payload.len() {
-        let key = read_varint(payload, &mut payload_cursor)?;
-        let field = key >> 3;
-        let wire = key & 7;
-        if field == 1 && wire == 2 {
-            let item = read_length_delimited(payload, &mut payload_cursor)?;
-            if let Some(trade) = decode_mexc_spot_item(item)? {
-                updates.trades.push(trade);
-            }
-        } else {
-            skip_wire(payload, &mut payload_cursor, wire)?;
-        }
-    }
-    Ok(updates)
-}
-
-fn decode_mexc_spot_item(bytes: &[u8]) -> Result<Option<NormalizedTrade>, String> {
-    let mut cursor = 0usize;
-    let mut price = None;
-    let mut quantity = None;
-    let mut trade_type = None;
-    let mut timestamp = None;
-    while cursor < bytes.len() {
-        let key = read_varint(bytes, &mut cursor)?;
-        let field = key >> 3;
-        let wire = key & 7;
-        match (field, wire) {
-            (1, 2) => {
-                price = std::str::from_utf8(read_length_delimited(bytes, &mut cursor)?)
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-            }
-            (2, 2) => {
-                quantity = std::str::from_utf8(read_length_delimited(bytes, &mut cursor)?)
-                    .ok()
-                    .and_then(|value| value.parse().ok())
-            }
-            (3, 0) => trade_type = Some(read_varint(bytes, &mut cursor)?),
-            (4, 0) => timestamp = Some(read_varint(bytes, &mut cursor)?),
-            _ => skip_wire(bytes, &mut cursor, wire)?,
-        }
-    }
-    Ok(normalized_trade(
-        Venue::Mexc,
-        MarketKind::Spot,
-        price,
-        quantity,
-        trade_type == Some(1),
-        timestamp,
-    ))
-}
-
-fn read_varint(bytes: &[u8], cursor: &mut usize) -> Result<u64, String> {
-    let mut value = 0u64;
-    for shift in (0..=63).step_by(7) {
-        let byte = *bytes
-            .get(*cursor)
-            .ok_or_else(|| "truncated varint".to_string())?;
-        *cursor += 1;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Ok(value);
-        }
-    }
-    Err("protobuf varint overflow".to_string())
-}
-
-fn read_length_delimited<'a>(bytes: &'a [u8], cursor: &mut usize) -> Result<&'a [u8], String> {
-    let length = usize::try_from(read_varint(bytes, cursor)?)
-        .map_err(|_| "protobuf length overflow".to_string())?;
-    let end = cursor
-        .checked_add(length)
-        .ok_or_else(|| "protobuf length overflow".to_string())?;
-    let value = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| "truncated length-delimited field".to_string())?;
-    *cursor = end;
-    Ok(value)
-}
-
-fn skip_wire(bytes: &[u8], cursor: &mut usize, wire: u64) -> Result<(), String> {
-    match wire {
-        0 => {
-            let _ = read_varint(bytes, cursor)?;
-        }
-        1 => {
-            *cursor = (*cursor)
-                .checked_add(8)
-                .ok_or_else(|| "overflow".to_string())?
-        }
-        2 => {
-            let _ = read_length_delimited(bytes, cursor)?;
-        }
-        5 => {
-            *cursor = (*cursor)
-                .checked_add(4)
-                .ok_or_else(|| "overflow".to_string())?
-        }
-        _ => return Err(format!("unsupported protobuf wire type {wire}")),
-    }
-    if *cursor > bytes.len() {
-        return Err("truncated protobuf field".to_string());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,13 +782,13 @@ mod tests {
     #[test]
     fn parses_bybit_public_trade_and_ticker() {
         let trades = parse_bybit(
-            &json!({"topic":"publicTrade.BTCUSDT","data":[{"p":"100","v":"0.5","S":"Sell","T":1234}]}),
+            &json!({"topic":"publicTrade.BTCUSDT","data":[{"s":"BTCUSDT","p":"100","v":"0.5","S":"Sell","T":1234}]}),
             MarketKind::Spot,
         );
         assert_eq!(trades.trades.len(), 1);
         assert!(!trades.trades[0].is_buy);
         let ticker = parse_bybit(
-            &json!({"topic":"tickers.BTCUSDT","ts":1234,"data":{"lastPrice":"101","openInterest":"12.5"}}),
+            &json!({"topic":"tickers.BTCUSDT","ts":1234,"data":{"symbol":"BTCUSDT","lastPrice":"101","openInterest":"12.5"}}),
             MarketKind::Perpetual,
         );
         assert_eq!(ticker.open_interest[0].1, 12.5);
@@ -1064,44 +796,52 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_okx_and_mexc_contract_sizes_to_btc() {
+    fn normalizes_okx_contract_sizes_to_btc() {
         let okx = parse_okx(&json!({
             "arg":{"channel":"trades","instId":"BTC-USDT-SWAP"},
-            "data":[{"px":"100","sz":"5","side":"buy","ts":"1234"}]
+            "data":[{"instId":"BTC-USDT-SWAP","px":"100","sz":"5","side":"buy","ts":"1234"}]
         }));
         assert_eq!(okx.trades[0].quantity_btc, 0.05);
-        let mexc = parse_mexc_perpetual(&json!({
-            "channel":"push.ticker","data":{"holdVol":50000,"lastPrice":100,"timestamp":1234}
-        }));
-        assert_eq!(mexc.open_interest[0].1, 5.0);
     }
 
     #[test]
-    fn parses_bitget_classic_trade_shape() {
-        let updates = parse_bitget(&json!({
-            "arg":{"channel":"trade","instType":"SPOT"},
-            "data":[{"price":"100","size":"0.2","side":"buy","ts":"1234"}]
-        }));
-        assert_eq!(updates.trades.len(), 1);
-        assert!(updates.trades[0].is_buy);
-    }
-
-    #[test]
-    fn decodes_mexc_spot_wrapper_fixture() {
-        // Wrapper field 314 -> deals field 1 -> one item with price, quantity, type and time.
-        let item = [
-            0x0a, 0x03, b'1', b'0', b'0', 0x12, 0x03, b'0', b'.', b'5', 0x18, 0x01, 0x20, 0xd2,
-            0x09,
-        ];
-        let mut deals = vec![0x0a, item.len() as u8];
-        deals.extend(item);
-        let mut wrapper = vec![0xd2, 0x13, deals.len() as u8];
-        wrapper.extend(deals);
-        let updates = decode_mexc_spot(&wrapper).expect("decode fixture");
-        assert_eq!(updates.trades.len(), 1);
-        assert_eq!(updates.trades[0].price, 100.0);
-        assert_eq!(updates.trades[0].quantity_btc, 0.5);
-        assert_eq!(updates.trades[0].timestamp_ms, 1234);
+    fn selected_adapters_reject_other_symbols_and_preserve_spot_perp_units() {
+        let bybit = json!({"topic":"publicTrade.BTCUSDT","data":[
+            {"s":"BTCUSDT","p":"100","v":"2","S":"Buy","T":1234},
+            {"s":"ETHUSDT","p":"100","v":"999","S":"Buy","T":1234}
+        ]});
+        for market in [MarketKind::Spot, MarketKind::Perpetual] {
+            let updates = parse_bybit(&bybit, market);
+            assert_eq!(updates.trades.len(), 1);
+            assert_eq!(updates.trades[0].market, market);
+            assert_eq!(updates.trades[0].quantity_btc, 2.0);
+        }
+        assert!(parse_bybit(
+            &json!({"topic":"tickers.ETHUSDT","ts":1234,"data":{"symbol":"ETHUSDT","openInterest":"100"}}),
+            MarketKind::Perpetual
+        ).open_interest.is_empty());
+        let spot = parse_okx(&json!({"arg":{"channel":"trades","instId":"BTC-USDT"},
+            "data":[{"instId":"BTC-USDT","px":"100","sz":"2","side":"buy","ts":"1234"}]}));
+        assert_eq!(spot.trades[0].quantity_btc, 2.0);
+        assert_eq!(spot.trades[0].market, MarketKind::Spot);
+        assert!(
+            parse_okx(&json!({"arg":{"channel":"trades","instId":"ETH-USDT-SWAP"},
+            "data":[{"instId":"ETH-USDT-SWAP","px":"100","sz":"2","side":"buy","ts":"1234"}]}))
+            .trades
+            .is_empty()
+        );
+        let hl = parse_hyperliquid(
+            &json!({"channel":"trades","data":[
+                {"coin":"BTC","px":"100","sz":"2","side":"B","time":1234},
+                {"coin":"@142","px":"100","sz":"3","side":"A","time":1234},
+                {"coin":"HYPE","px":"100","sz":"999","side":"B","time":1234}
+            ]}),
+            "@142",
+        );
+        assert_eq!(hl.trades.len(), 2);
+        assert_eq!(hl.trades[0].market, MarketKind::Perpetual);
+        assert_eq!(hl.trades[1].market, MarketKind::Spot);
+        assert!(!hl.trades[1].is_buy);
     }
 
     #[test]
@@ -1129,10 +869,6 @@ mod tests {
         assert!(hyperliquid.min_reconnect_delay_ms >= 2_000);
         assert!(hyperliquid.heartbeat_secs < 60);
         assert!(hyperliquid.silence_timeout_secs <= 60);
-
-        let bitget = Adapter::Bitget.rate_policy();
-        assert!(bitget.heartbeat_secs <= 30);
-        assert_eq!(subscriptions(Adapter::Bitget, "").len(), 1);
 
         for adapter in Adapter::ALL {
             assert!(adapter.rate_policy().min_reconnect_delay_ms > 0);

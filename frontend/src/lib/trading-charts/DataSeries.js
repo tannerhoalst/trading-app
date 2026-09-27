@@ -1,4 +1,7 @@
+import { DERIVATIVE_FIELDS } from '../protocol/marketDataClient.js';
+
 const INDICATOR_FIELDS = [
+	...DERIVATIVE_FIELDS,
 	'openInterest',
 	'perpCvd',
 	'spotCvd',

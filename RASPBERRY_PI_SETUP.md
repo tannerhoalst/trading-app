@@ -341,3 +341,17 @@ curl --fail http://127.0.0.1:3000/api/status
 ```bash
 journalctl --user -u bitcoin-market-observatory -f
 ```
+
+## Four-exchange indicator update
+
+The aggregate collectors use Binance, Bybit, OKX, and Hyperliquid. Liquidations use Binance,
+Bybit, and OKX; the panel labels Hyperliquid liquidation coverage as unavailable. See
+[exchange coverage and indicator definitions](docs/indicators.md).
+
+After the updated code is available in the repository, pull it on the Pi and rerun the installer
+with `/mnt/market-data` as shown above. This builds both dashboard and backend and restarts the
+service. Reload browser tabs afterward because the WebSocket protocol changed.
+
+This release starts fresh aggregate CVD/band checkpoints and minute history to exclude the old
+exchange set. Older files remain on the SSD, and Binance price history remains available. New
+aggregate observations persist across subsequent restarts.

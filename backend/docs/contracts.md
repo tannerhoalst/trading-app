@@ -2,7 +2,7 @@
 
 ## WebSocket
 
-The endpoint is `/ws`. Every message contains `schema_version: 10`, a `type` discriminator, and
+The endpoint is `/ws`. Every message contains `schema_version: 12`, a `type` discriminator, and
 millisecond timestamps.
 
 Messages:
@@ -13,14 +13,22 @@ Messages:
 - `oi`: `{ time, value }`
 - `cvd`: `{ time, perp_cvd, spot_cvd }`
 - `premium`: `{ time, basis_bps, perp_price, spot_price }`
+- `derivatives`: `{ time, funding_rate, funding_venues, liquidations, liquidation_venues, liquidation_partial }`
 - `bands`: `{ time, vwap, std, outer_upper, outer_lower, inner_upper, inner_lower }`
 - `open_interest_profile`: aggregate profile metadata and bins
 - `system`: maintenance lifecycle events
 
 Historical minute rows contain `candle`, `bands`, `open_interest`,
-`cumulative_perp_volume_delta`, `cumulative_spot_volume_delta`, `premium`, and `provenance`.
+`cumulative_perp_volume_delta`, `cumulative_spot_volume_delta`, `premium`, `derivatives`, and `provenance`.
 Provenance is tracked independently for `candle`, `bands`, `open_interest`, `perp_cvd`, `spot_cvd`,
 and `premium`; `unavailable` values must remain blank in clients.
+
+The historical `derivatives` object has the same fields as the live message except `time`.
+`funding_rate` and `liquidations` are nullable; null is unavailable and zero is an observed zero.
+Venue masks use bits 0–3 for Binance, Bybit, OKX, and Hyperliquid respectively.
+Liquidations use only bits 0–2 (Binance, Bybit, OKX); Hyperliquid is unavailable. `liquidation_partial` flags gaps/startup within a minute; even a
+fully observed minute contains only events the public feeds report. Live liquidation values are
+absolute minute totals, including late corrections, so clients must replace rather than increment.
 
 ## Units
 
@@ -29,12 +37,17 @@ and `premium`; `unavailable` values must remain blank in clients.
 - candle volume and CVD: USDT quote notional
 - open interest: BTC
 - premium: basis points (`100 bps = 1%`)
+- implied funding: decimal rate per eight hours (`0.0001 = 0.01%`), weighted by 24h BTC base volume
+- liquidations: total reported USD/USDT quote notional per minute (USD and USDT at parity)
 
 ## Persistence
 
 - Raw Binance spot and perpetual trades use hourly storage partitions.
-- Completed active-indicator rows use `minute_metrics.v5.<session>.jsonl`.
-- Weekly cumulative state uses `indicator_state.v2.json`.
+- Completed active-indicator rows use `minute_metrics.v6.<session>.jsonl`.
+- Earlier aggregate schema versions are retained but excluded: they use a different venue universe.
+- Missing `derivatives` fields default to unavailable.
+- Late liquidation corrections append an updated minute; the latest persisted row wins.
+- Weekly cumulative state uses `indicator_state.v3.json`.
 - Persisted live rows take precedence over remotely reconstructed price rows at the same minute.
 
 ## Empty history

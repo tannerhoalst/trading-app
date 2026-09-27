@@ -1,6 +1,6 @@
 import { validatedPremiumBasisPoints } from '../utils/premium.js';
 
-export const SUPPORTED_SCHEMA_VERSION = 10;
+export const SUPPORTED_SCHEMA_VERSION = 12;
 
 export function parseMarketMessage(raw) {
 	let payload;
@@ -85,8 +85,37 @@ export function isMetricAvailable(row, metric) {
 	return row?.provenance?.[metric] !== 'unavailable';
 }
 
+export const DERIVATIVE_FIELDS = [
+	'fundingRate',
+	'fundingVenues',
+	'liquidations',
+	'liquidationVenues',
+	'liquidationPartial'
+];
+
+export function derivativeMetricsToBar(metrics) {
+	const finite = (value) =>
+		value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
+			? Number(value)
+			: null;
+	const mask = (value, maximum) =>
+		Number.isInteger(value) && value >= 0 && value <= maximum ? value : 0;
+	const fundingVenues = mask(metrics?.funding_venues, 15);
+	const liquidationVenues = mask(metrics?.liquidation_venues, 7);
+	const liquidations = finite(metrics?.liquidations);
+	return {
+		fundingRate: fundingVenues ? finite(metrics?.funding_rate) : null,
+		fundingVenues,
+		liquidations:
+			liquidationVenues && liquidations !== null && liquidations >= 0 ? liquidations : null,
+		liquidationVenues,
+		liquidationPartial: metrics?.liquidation_partial !== false || liquidationVenues !== 7
+	};
+}
+
 export function historicalRowToBar(row) {
 	const numberOrNull = (value) => {
+		if (value === null || value === undefined || value === '') return null;
 		const number = Number(value);
 		return Number.isFinite(number) ? number : null;
 	};
@@ -95,6 +124,7 @@ export function historicalRowToBar(row) {
 		return number !== null && number > 0 ? number : null;
 	};
 	return {
+		...derivativeMetricsToBar(row.derivatives),
 		time: row.candle_open_time,
 		open: Number(row.candle.open),
 		high: Number(row.candle.high),
@@ -158,6 +188,9 @@ export function mergeHistoricalAndLiveBars(historicalBars, liveBars, pendingIndi
 			if (liveBar[field] === null || liveBar[field] === undefined) {
 				merged[field] = historicalBar[field] ?? null;
 			}
+		}
+		for (const field of DERIVATIVE_FIELDS) {
+			if (liveBar[field] === undefined) merged[field] = historicalBar[field] ?? null;
 		}
 		barsByTime.set(liveBar.time, merged);
 	}

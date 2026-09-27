@@ -4,25 +4,16 @@ use std::collections::BTreeMap;
 /// dislocation. This guard prevents a wrong-symbol subscription from contaminating aggregates.
 const MAX_REFERENCE_PRICE_DEVIATION_RATIO: f64 = 0.20;
 
-#[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Venue {
     Binance,
     Bybit,
     Okx,
-    Bitget,
-    Mexc,
     Hyperliquid,
 }
 
 impl Venue {
-    pub const ALL: [Self; 6] = [
-        Self::Binance,
-        Self::Bybit,
-        Self::Okx,
-        Self::Bitget,
-        Self::Mexc,
-        Self::Hyperliquid,
-    ];
+    pub const ALL: [Self; 4] = [Self::Binance, Self::Bybit, Self::Okx, Self::Hyperliquid];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -30,8 +21,6 @@ impl Venue {
             Self::Binance => "binance",
             Self::Bybit => "bybit",
             Self::Okx => "okx",
-            Self::Bitget => "bitget",
-            Self::Mexc => "mexc",
             Self::Hyperliquid => "hyperliquid",
         }
     }
@@ -101,7 +90,7 @@ pub struct AggregateSnapshot {
     pub open_interest_venue_count: usize,
     pub open_interest_venue_mask: u8,
     pub profile_venue_mask: u8,
-    pub venue_open_interest: [VenueOpenInterestSnapshot; 6],
+    pub venue_open_interest: [VenueOpenInterestSnapshot; Venue::ALL.len()],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -381,6 +370,28 @@ mod tests {
             is_buy: true,
             timestamp_ms,
         }
+    }
+
+    #[test]
+    fn aggregates_exactly_the_four_selected_venues() {
+        assert_eq!(
+            Venue::ALL.map(Venue::as_str),
+            ["binance", "bybit", "okx", "hyperliquid"]
+        );
+        let now = 1_000_000;
+        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        for venue in Venue::ALL {
+            assert!(aggregate.record_trade(trade(venue, MarketKind::Spot, 100.0, 1.0, now)));
+            assert!(aggregate.update_perpetual_price(venue, 101.0, now));
+            assert!(aggregate.update_open_interest(venue, 10.0, now));
+        }
+        let snapshot = aggregate.snapshot(now).unwrap();
+        assert_eq!(snapshot.spot_venue_count, 4);
+        assert_eq!(snapshot.perp_venue_count, 4);
+        assert_eq!(snapshot.open_interest_venue_count, 4);
+        assert_eq!(snapshot.open_interest_btc, 40.0);
+        assert_eq!(snapshot.open_interest_venue_mask, 15);
+        assert_eq!(snapshot.profile_venue_mask, 15);
     }
 
     #[test]

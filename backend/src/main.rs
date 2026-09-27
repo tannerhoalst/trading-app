@@ -962,6 +962,7 @@ async fn main() -> Result<()> {
                     };
                     for row in completed_live_rows {
                         let row_time = row.candle_open_time;
+                        let derivative_metrics = row.derivatives;
                         let path = history_state::minute_rows_path(&storage_dir, session_start_ms);
                         let result = tokio::task::spawn_blocking(move || {
                             history_state::append(
@@ -973,7 +974,14 @@ async fn main() -> Result<()> {
                         })
                         .await;
                         match result {
-                            Ok(Ok(())) => last_persisted_minute = Some(row_time),
+                            Ok(Ok(())) => {
+                                last_persisted_minute =
+                                    Some(last_persisted_minute.unwrap_or(0).max(row_time));
+                                buffer
+                                    .lock()
+                                    .await
+                                    .mark_derivatives_persisted(row_time, derivative_metrics);
+                            }
                             Ok(Err(error)) => {
                                 tracing::warn!(%error, "failed to persist completed minute row");
                                 break;
@@ -1185,14 +1193,23 @@ async fn main() -> Result<()> {
         if let Err(error) = indicator_state::save(&metric_checkpoint_path, &metric_checkpoint) {
             tracing::warn!(%error, "failed to persist final indicator checkpoint");
         }
-        let final_live_row = {
+        let final_live_rows = {
             let buffer = app.buffer.lock().await;
-            buffer.latest_completed_live_row(
-                current_unix_time_ms(),
-                app.config.trading.candle_interval_secs,
-            )
+            let now = current_unix_time_ms();
+            let interval = app.config.trading.candle_interval_secs;
+            let mut rows = buffer.completed_live_rows_after(Some(u64::MAX), now, interval);
+            if let Some(latest) = buffer.latest_completed_live_row(now, interval) {
+                if !rows
+                    .iter()
+                    .any(|row| row.candle_open_time == latest.candle_open_time)
+                {
+                    rows.push(latest);
+                }
+            }
+            drop(buffer);
+            rows
         };
-        if let Some(row) = final_live_row {
+        for row in final_live_rows {
             let path = history_state::minute_rows_path(
                 &app.config.storage.data_dir,
                 metric_checkpoint.session_start_ms,

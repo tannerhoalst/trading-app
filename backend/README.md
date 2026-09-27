@@ -1,7 +1,7 @@
 # Backend
 
 Rust service for the Bitcoin Market Observatory. It owns public connectivity to Binance, Bybit,
-OKX, Bitget, MEXC, and Hyperliquid, plus normalization, aggregation, persistence, historical
+OKX, and Hyperliquid, plus normalization, aggregation, persistence, historical
 enrichment, health reporting, and the versioned WebSocket contract consumed by the dashboard.
 
 ## Responsibilities
@@ -65,8 +65,8 @@ All runtime files live below `storage.data_dir` and are ignored by Git:
 
 - Hourly JSONL trade partitions
 - `futures_trades/`, a separate BTCUSDT perpetual-print store used for reconciliation
-- `indicator_state.v2.json`, the aggregate CVD and deviation-band checkpoint
-- `minute_metrics.v5.<session>.jsonl`, append-only completed live indicator rows
+- `indicator_state.v3.json`, the aggregate CVD and deviation-band checkpoint
+- `minute_metrics.v6.<session>.jsonl`, append-only completed live indicator rows
 
 Historical rows carry field-level provenance. Exchange history remains authoritative for closed
 OHLCV; locally persisted live rows enrich aggregate indicator fields after

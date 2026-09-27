@@ -46,6 +46,13 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				volume: candle.volume || 0
 			};
 			for (const field of CLOSING_FIELDS) aggregate[field] = candle[field] ?? null;
+			aggregate.fundingRate = candle.fundingRate ?? null;
+			aggregate.fundingVenues = candle.fundingVenues ?? 0;
+			aggregate.liquidations = candle.liquidations ?? null;
+			aggregate.liquidationVenues = candle.liquidationVenues ?? 0;
+			aggregate.liquidationPartial =
+				candle.liquidationPartial !== false || candle.liquidations == null || candle.time !== time;
+			aggregate.lastMinute = candle.time;
 			grouped.set(time, aggregate);
 			continue;
 		}
@@ -53,10 +60,25 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		current.low = Math.min(current.low, candle.low);
 		current.close = candle.close;
 		current.volume += candle.volume || 0;
+		current.fundingRate = candle.fundingRate ?? null;
+		current.fundingVenues = candle.fundingVenues ?? 0;
+		if (Number.isFinite(candle.liquidations))
+			current.liquidations = (current.liquidations ?? 0) + candle.liquidations;
+		current.liquidationVenues |= candle.liquidationVenues ?? 0;
+		current.liquidationPartial ||=
+			candle.liquidationPartial !== false ||
+			candle.liquidations == null ||
+			candle.time - current.lastMinute !== 60_000;
+		current.lastMinute = candle.time;
 		for (const field of CLOSING_FIELDS) {
+			if (field === 'spotCvd' || field === 'perpCvd') {
+				current[field] = candle[field] ?? null;
+				continue;
+			}
 			if (candle[field] !== undefined && candle[field] !== null) current[field] = candle[field];
 		}
 	}
+	for (const aggregate of grouped.values()) delete aggregate.lastMinute;
 	return Array.from(grouped.values()).sort((left, right) => left.time - right.time);
 }
 

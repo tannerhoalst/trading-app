@@ -2,7 +2,7 @@
 
 A local Bitcoin market-data dashboard built with Rust and Svelte. Binance remains the authoritative
 price-candle feed, while live spot trades, perpetual trades, perpetual prices, and open interest are
-aggregated across Binance, Bybit, OKX, Bitget, MEXC, and Hyperliquid.
+aggregated across Binance, Bybit, OKX, and Hyperliquid.
 
 The application is read-only. It does not place trades.
 
@@ -56,6 +56,9 @@ in `trade_data/` and is preserved between launches.
 
 Aggregate CVD begins with live public trades. Aggregate open interest is normalized to BTC. The
 premium uses a rolling cross-exchange spot VWAP and an open-interest-weighted perpetual price.
+Spot CVD (blue), perpetual CVD (red), and their sum (yellow) share one pane. Implied funding uses
+24-hour BTC volume weights and an eight-hour rate equivalent. Liquidation bars show reported
+quote-notional totals per candle, with feed coverage and partial-data indicators.
 Binance remains the source of reconstructed historical candles because the other venues do not all
 offer equivalent public taker-flow history.
 

@@ -24,6 +24,7 @@ fn make_total_data(timestamp: u64) -> TotalData {
         },
         open_interest: 0.0,
         premium: UsdPremium::default(),
+        derivatives: Default::default(),
         cumulative_perp_volume_delta: 0.0,
         cumulative_spot_volume_delta: 0.0,
         provenance: DataProvenance::default(),

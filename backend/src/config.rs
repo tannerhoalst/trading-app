@@ -43,9 +43,6 @@ pub struct AggregationConfig {
     pub bybit_spot_ws_url: String,
     pub bybit_perp_ws_url: String,
     pub okx_ws_url: String,
-    pub bitget_ws_url: String,
-    pub mexc_spot_ws_url: String,
-    pub mexc_perp_ws_url: String,
     pub hyperliquid_ws_url: String,
     pub hyperliquid_api_url: String,
     /// Stable Hyperliquid spot asset id used only when metadata discovery is unavailable.
@@ -66,9 +63,6 @@ impl Default for AggregationConfig {
             bybit_spot_ws_url: "wss://stream.bybit.com/v5/public/spot".to_string(),
             bybit_perp_ws_url: "wss://stream.bybit.com/v5/public/linear".to_string(),
             okx_ws_url: "wss://ws.okx.com:8443/ws/v5/public".to_string(),
-            bitget_ws_url: "wss://ws.bitget.com/v2/ws/public".to_string(),
-            mexc_spot_ws_url: "wss://wbs-api.mexc.com/ws".to_string(),
-            mexc_perp_ws_url: "wss://contract.mexc.com/edge".to_string(),
             hyperliquid_ws_url: "wss://api.hyperliquid.xyz/ws".to_string(),
             hyperliquid_api_url: "https://api.hyperliquid.xyz/info".to_string(),
             hyperliquid_btc_spot_coin: "@142".to_string(),
@@ -529,15 +523,6 @@ impl Config {
                 &self.aggregation.bybit_perp_ws_url,
             ),
             ("aggregation.okx_ws_url", &self.aggregation.okx_ws_url),
-            ("aggregation.bitget_ws_url", &self.aggregation.bitget_ws_url),
-            (
-                "aggregation.mexc_spot_ws_url",
-                &self.aggregation.mexc_spot_ws_url,
-            ),
-            (
-                "aggregation.mexc_perp_ws_url",
-                &self.aggregation.mexc_perp_ws_url,
-            ),
             (
                 "aggregation.hyperliquid_ws_url",
                 &self.aggregation.hyperliquid_ws_url,

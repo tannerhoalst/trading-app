@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 2;
+pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 3;
 
 #[derive(Debug, Clone)]
 pub struct IndicatorConfig {
@@ -153,6 +153,7 @@ impl EnhancedCandlestickBuilder {
                 cumulative_perp_volume_delta: 0.0,
                 cumulative_spot_volume_delta: 0.0,
                 premium: UsdPremium::default(),
+                derivatives: Default::default(),
                 provenance: DataProvenance {
                     candle: MetricSource::FuturesKline,
                     ..DataProvenance::default()
@@ -384,6 +385,7 @@ impl EnhancedCandlestickBuilder {
             cumulative_perp_volume_delta: perp_cvd,
             cumulative_spot_volume_delta: spot_cvd,
             premium: UsdPremium::default(),
+            derivatives: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::LiveStream,
                 bands: if self.band_completed_weight > 0.0 {
@@ -567,6 +569,21 @@ mod tests {
                 .unwrap()
                 .cumulative_perp_volume_delta,
             300.0
+        );
+    }
+
+    #[test]
+    fn rejects_checkpoints_from_the_previous_exchange_universe() {
+        let now = 1_704_121_200_000;
+        let mut source = EnhancedCandlestickBuilder::new(60);
+        let _ = source.process_supplemental_trade(100.0, 2.0, true, now, TradeType::Spot);
+        let mut checkpoint = source.indicator_checkpoint(now + 1);
+        checkpoint.schema_version = 2;
+        let mut restored = EnhancedCandlestickBuilder::new(60);
+        assert!(!restored.restore_indicators(&checkpoint, now + 2));
+        assert_eq!(
+            restored.indicator_checkpoint(now + 3).cumulative_spot_cvd,
+            0.0
         );
     }
 

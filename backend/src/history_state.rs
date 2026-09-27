@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 5;
+pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 6;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct PersistedMinuteRow {
@@ -127,6 +127,7 @@ mod tests {
             cumulative_perp_volume_delta: 2.0,
             cumulative_spot_volume_delta: 3.0,
             premium: UsdPremium::default(),
+            derivatives: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::LiveStream,
                 open_interest: MetricSource::LiveStream,
@@ -135,6 +136,21 @@ mod tests {
                 ..DataProvenance::default()
             },
         }
+    }
+
+    #[test]
+    fn excludes_rows_from_the_previous_exchange_universe() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = 1_704_117_600_000;
+        let path = minute_rows_path(directory.path(), session);
+        let old = PersistedMinuteRow {
+            schema_version: 5,
+            session_start_ms: session,
+            saved_at_ms: session + 1,
+            row: row(session / 1_000, 101.0),
+        };
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(load(&path, session).unwrap().is_empty());
     }
 
     #[test]
@@ -148,5 +164,26 @@ mod tests {
         assert_eq!(loaded[0].provenance.candle, MetricSource::PersistedLive);
         let merged = merge(vec![row(session / 1_000, 100.0)], loaded);
         assert_eq!(merged[0].candle.close, 101.0);
+    }
+    #[test]
+    fn old_minute_rows_remain_readable_and_derivative_corrections_survive_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = 1_704_117_600_000;
+        let path = minute_rows_path(directory.path(), session);
+        let mut live = row(session / 1_000, 101.0);
+        let mut old = serde_json::to_value(&live).unwrap();
+        old.as_object_mut().unwrap().remove("derivatives");
+        let decoded: TotalData = serde_json::from_value(old).unwrap();
+        assert_eq!(decoded.derivatives.funding_rate, None);
+        assert_eq!(decoded.derivatives.liquidations, None);
+        append(&path, session, session + 1, &live).unwrap();
+        live.derivatives.funding_rate = Some(-0.0001);
+        live.derivatives.funding_venues = 3;
+        live.derivatives.liquidations = Some(250.0);
+        live.derivatives.liquidation_venues = 3;
+        append(&path, session, session + 2, &live).unwrap();
+        let loaded = load(&path, session).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].derivatives, live.derivatives);
     }
 }

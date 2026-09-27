@@ -1,6 +1,6 @@
-use crate::math::types::{MetricSource, TotalData, UsdPremium};
+use crate::math::types::{DerivativeMetrics, MetricSource, TotalData, UsdPremium};
 use serde::Serialize;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const WEEKLY_MINUTES: usize = 7 * 24 * 60;
 
@@ -10,6 +10,10 @@ pub struct RollingWeeklyData {
     data: VecDeque<TotalData>,
     #[serde(skip)]
     pending_premium: BTreeMap<u64, UsdPremium>,
+    #[serde(skip)]
+    pending_derivatives: BTreeMap<u64, DerivativeMetrics>,
+    #[serde(skip)]
+    dirty_derivatives: BTreeSet<u64>,
     capacity: usize,
 }
 
@@ -25,6 +29,8 @@ impl RollingWeeklyData {
         Self {
             data: VecDeque::with_capacity(WEEKLY_MINUTES),
             pending_premium: BTreeMap::new(),
+            pending_derivatives: BTreeMap::new(),
+            dirty_derivatives: BTreeSet::new(),
             capacity: WEEKLY_MINUTES,
         }
     }
@@ -34,12 +40,17 @@ impl RollingWeeklyData {
         Self {
             data: VecDeque::with_capacity(capacity),
             pending_premium: BTreeMap::new(),
+            pending_derivatives: BTreeMap::new(),
+            dirty_derivatives: BTreeSet::new(),
             capacity,
         }
     }
 
     /// Insert or replace a minute. Returns true when a new minute was appended.
     pub fn push(&mut self, mut item: TotalData) -> bool {
+        if let Some(metrics) = self.pending_derivatives.remove(&item.candle_open_time) {
+            item.derivatives = metrics;
+        }
         if let Some(premium) = self.pending_premium.remove(&item.candle_open_time) {
             item.premium = premium;
             item.provenance.premium = MetricSource::LiveStream;
@@ -49,23 +60,50 @@ impl RollingWeeklyData {
             .iter_mut()
             .find(|row| row.candle_open_time == item.candle_open_time)
         {
+            // Price-builder updates must not erase independently collected derivatives.
+            if item.derivatives == DerivativeMetrics::default() {
+                item.derivatives = existing.derivatives;
+            }
             *existing = item;
             return false;
         }
         if self.data.len() == self.capacity {
-            let _ = self.data.pop_front();
+            if let Some(evicted) = self.data.pop_front() {
+                self.dirty_derivatives.remove(&evicted.candle_open_time);
+            }
         }
         self.data.push_back(item);
         true
     }
 
-    pub fn replace_all(&mut self, mut rows: Vec<TotalData>) {
-        rows.sort_unstable_by_key(|row| row.candle_open_time);
-        rows.dedup_by_key(|row| row.candle_open_time);
-        if rows.len() > self.capacity {
-            rows.drain(..rows.len() - self.capacity);
+    pub fn replace_all(&mut self, rows: Vec<TotalData>) {
+        let mut merged = rows
+            .into_iter()
+            .map(|row| (row.candle_open_time, row))
+            .collect::<BTreeMap<_, _>>();
+        // History may finish loading after independent live updates. Merge while holding the
+        // buffer lock so an in-flight snapshot cannot erase a candle or derivative correction.
+        for row in &self.data {
+            if row.provenance.candle == MetricSource::LiveStream {
+                merged.insert(row.candle_open_time, row.clone());
+            } else if self.dirty_derivatives.contains(&row.candle_open_time) {
+                if let Some(target) = merged.get_mut(&row.candle_open_time) {
+                    target.derivatives = row.derivatives;
+                }
+            }
         }
-        self.data = rows.into();
+        for (time, row) in &mut merged {
+            if let Some(metrics) = self.pending_derivatives.remove(time) {
+                row.derivatives = metrics;
+                self.dirty_derivatives.insert(*time);
+            }
+        }
+        while merged.len() > self.capacity {
+            merged.pop_first();
+        }
+        self.dirty_derivatives
+            .retain(|time| merged.contains_key(time));
+        self.data = merged.into_values().collect();
         self.pending_premium.clear();
     }
 
@@ -101,8 +139,14 @@ impl RollingWeeklyData {
         let interval_ms = candle_interval_secs.saturating_mul(1_000);
         self.data
             .iter()
-            .filter(|row| row.provenance.candle == MetricSource::LiveStream)
-            .filter(|row| last_candle_open_time.is_none_or(|last| row.candle_open_time > last))
+            .filter(|row| {
+                row.provenance.candle == MetricSource::LiveStream
+                    || self.dirty_derivatives.contains(&row.candle_open_time)
+            })
+            .filter(|row| {
+                last_candle_open_time.is_none_or(|last| row.candle_open_time > last)
+                    || self.dirty_derivatives.contains(&row.candle_open_time)
+            })
             .filter(|row| {
                 let open_ms = if row.candle_open_time < 1_000_000_000_000 {
                     row.candle_open_time.saturating_mul(1_000)
@@ -123,6 +167,36 @@ impl RollingWeeklyData {
     ) -> Option<TotalData> {
         self.completed_live_rows_after(None, now_ms, candle_interval_secs)
             .pop()
+    }
+
+    pub fn update_derivatives(&mut self, time: u64, metrics: DerivativeMetrics) {
+        if let Some(row) = self
+            .data
+            .iter_mut()
+            .rev()
+            .find(|row| row.candle_open_time == time)
+        {
+            if row.derivatives != metrics {
+                row.derivatives = metrics;
+                self.dirty_derivatives.insert(time);
+            }
+        } else {
+            self.pending_derivatives.insert(time, metrics);
+            while self.pending_derivatives.len() > 5 {
+                self.pending_derivatives.pop_first();
+            }
+        }
+    }
+
+    /// Acknowledge only the version written, retaining concurrent late-event corrections.
+    pub fn mark_derivatives_persisted(&mut self, time: u64, metrics: DerivativeMetrics) {
+        if self
+            .data
+            .iter()
+            .any(|row| row.candle_open_time == time && row.derivatives == metrics)
+        {
+            self.dirty_derivatives.remove(&time);
+        }
     }
 
     pub fn update_open_interest_for_candle(
@@ -199,6 +273,7 @@ mod tests {
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
             premium: UsdPremium::default(),
+            derivatives: Default::default(),
             provenance: DataProvenance::default(),
         }
     }
@@ -249,5 +324,67 @@ mod tests {
         let after_cursor = buffer.completed_live_rows_after(Some(1_700_000_000), now_ms, 60);
         assert_eq!(after_cursor.len(), 1);
         assert_eq!(after_cursor[0].candle_open_time, 1_700_000_060);
+    }
+    #[test]
+    fn derivatives_survive_price_replacement_and_late_corrections_are_persisted() {
+        let mut buffer = RollingWeeklyData::new();
+        let time = 1_700_000_000;
+        let metrics = DerivativeMetrics {
+            funding_rate: Some(-0.0001),
+            funding_venues: 3,
+            liquidations: Some(500.0),
+            liquidation_venues: 3,
+            liquidation_partial: true,
+        };
+        buffer.update_derivatives(time, metrics);
+        let mut candle = row(time);
+        candle.provenance.candle = MetricSource::LiveStream;
+        buffer.push(candle.clone());
+        buffer.push(candle);
+        assert_eq!(buffer.get_all_data()[0].derivatives, metrics);
+        buffer.mark_derivatives_persisted(time, metrics);
+        let updated = DerivativeMetrics {
+            liquidations: Some(750.0),
+            ..metrics
+        };
+        buffer.update_derivatives(time, updated);
+        // A writer finishing an older version cannot clear a late update.
+        buffer.mark_derivatives_persisted(time, metrics);
+        assert_eq!(
+            buffer
+                .completed_live_rows_after(Some(time + 60), (time + 120) * 1_000, 60)
+                .len(),
+            1
+        );
+        buffer.mark_derivatives_persisted(time, updated);
+        assert!(buffer
+            .completed_live_rows_after(Some(time + 60), (time + 120) * 1_000, 60)
+            .is_empty());
+    }
+    #[test]
+    fn late_history_keeps_live_and_pending_derivative_observations() {
+        let mut buffer = RollingWeeklyData::new();
+        let first = 1_700_000_000;
+        let metrics = DerivativeMetrics {
+            funding_rate: Some(0.0001),
+            funding_venues: 1,
+            ..Default::default()
+        };
+        buffer.update_derivatives(first, metrics);
+        buffer.replace_all(vec![row(first)]);
+        assert_eq!(buffer.get_all_data()[0].derivatives, metrics);
+        let updated = DerivativeMetrics {
+            funding_rate: Some(0.0002),
+            ..metrics
+        };
+        buffer.update_derivatives(first, updated);
+        buffer.replace_all(vec![row(first)]);
+        assert_eq!(buffer.get_all_data()[0].derivatives, updated);
+        assert_eq!(
+            buffer
+                .completed_live_rows_after(Some(first + 60), (first + 120) * 1_000, 60)
+                .len(),
+            1
+        );
     }
 }

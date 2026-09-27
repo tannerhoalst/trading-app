@@ -29,14 +29,14 @@ This document summarizes metric sources, update cadence, and known caveats.
 ## Aggregate open-interest metrics
 - `aggregate_open_interest_btc{venue="all"}` is the transmitted BTC-normalized total.
 - `aggregate_open_interest_btc{venue="..."}` exposes the latest normalized contribution from
-  Binance, Bybit, OKX, Bitget, MEXC, and Hyperliquid so the total can be reconciled directly.
+  Binance, Bybit, OKX, and Hyperliquid so the total can be reconciled directly.
 - `aggregate_open_interest_age_seconds{venue="..."}` and
   `aggregate_open_interest_fresh{venue="..."}` expose freshness independently for every venue.
 - `aggregate_open_interest_updates_total{venue="...",status="accepted|rejected"}` records parser
   and ordering outcomes. Rejected observations are invalid or older than the latest accepted
   observation and never change the aggregate.
 - `aggregate_venue_coverage{leg="open_interest"}` is the number of fresh OI contributors. A healthy
-  six-venue deployment reports `6`.
+  four-venue deployment reports `4`.
 
 ## Known gaps and follow-ups
 - Metrics are sampled on a fixed interval; spikes between ticks can be missed.

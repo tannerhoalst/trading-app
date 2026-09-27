@@ -11,12 +11,16 @@ These policies were checked against the exchanges' official public API documenta
 
 | Venue | Published rule relevant to this application | Backend policy |
 | --- | --- | --- |
-| Binance | Spot streams allow 5 incoming client control messages/s, 1024 streams/connection, and 300 connection attempts/5 min/IP. REST request weights are product and endpoint specific. | Existing connection manager uses exponential backoff; two combined market-stream connections stay far below stream/message limits. REST calls pass through conservative per-endpoint limiters. |
-| Bybit | At most 500 connections/5 min per WebSocket domain; Spot accepts at most 10 subscription args/request; heartbeat recommended every 20s. | One Spot and one Linear connection, one subscription message each, 20s heartbeat, reconnect floor 1s plus exponential backoff. |
-| OKX | At most 3 connection requests/s/IP and 480 subscribe/unsubscribe/login requests/hour/connection; ping must be sent before 30s of inactivity. | One connection, one three-argument subscription, 20s heartbeat, reconnect floor 1s plus exponential backoff. |
-| Bitget | At most 10 client messages/s/connection, 240 subscriptions/hour/connection, up to 1000 channels (50 recommended), ping every 30s. | One connection, one three-argument subscription, 25s heartbeat, reconnect floor 1s plus exponential backoff. |
-| MEXC | Spot permits 100 client messages/s and 30 streams/connection; Futures supports application ping/pong and publishes the ticker once per second. | One Spot stream and one Futures connection, at most two one-shot subscription messages, 15–20s heartbeat, reconnect floor 1s plus exponential backoff. |
+| Binance | Spot streams allow 5 incoming client control messages/s, 1024 streams/connection, and 300 connection attempts/5 min/IP. REST request weights are product and endpoint specific. | Existing connection manager uses exponential backoff; two combined market-stream connections plus a liquidation connection stay far below stream/message limits. REST calls pass through conservative per-endpoint limiters. |
+| Bybit | At most 500 connections/5 min per WebSocket domain; Spot accepts at most 10 subscription args/request; heartbeat recommended every 20s. | One Spot and two Linear connections (trades/ticker and liquidations), one subscription message each, 20s heartbeat, reconnect floor 1s plus exponential backoff. |
+| OKX | At most 3 connection requests/s/IP and 480 subscribe/unsubscribe/login requests/hour/connection; ping must be sent before 30s of inactivity. | Two connections (trades/OI and liquidations), one subscription message on each, 20s heartbeat, reconnect floor 1s plus exponential backoff. |
 | Hyperliquid | 10 active WebSocket connections, 30 new connections/min/IP, 1000 subscriptions, and 2000 client messages/min across connections; REST has 1200 weight/min/IP. | One connection, three subscriptions, application ping every 30s, 2.5s reconnect floor (24/min maximum before exponential backoff). Spot metadata is fetched once per process rather than on every reconnect. |
+
+Funding collectors poll once per 60 seconds per venue: three Binance REST requests, one Bybit,
+two OKX, and one Hyperliquid metadata/context request. Each poll has a 10-second request timeout;
+failed polls do not trigger rapid retries, and estimates expire after three minutes. Liquidation
+connections use 20-second heartbeats and exponential reconnect delays from 1 to 60 seconds.
+OKX contract metadata is loaded before liquidation subscription to normalize contract sizes.
 
 Official references:
 
@@ -24,8 +28,6 @@ Official references:
 - [Binance REST limits](https://developers.binance.com/en/docs/products/spot/rest-api)
 - [Bybit rate limits](https://bybit-exchange.github.io/docs/v5/rate-limit) and [WebSocket connection rules](https://bybit-exchange.github.io/docs/v5/ws/connect)
 - [OKX API/WebSocket limits](https://www.okx.com/docs-v5/en/)
-- [Bitget WebSocket limits](https://www.bitget.com/api-doc/classic/quickStart/websocket-intro)
-- [MEXC Spot API and WebSocket limits](https://mexcdevelop.github.io/apidocs/spot_v3_en/) and [Futures WebSocket protocol](https://mexcdevelop.github.io/apidocs/contract_v1_en/)
 - [Hyperliquid rate limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits) and [heartbeat rules](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/timeouts-and-heartbeats)
 
 If an exchange changes a published limit, update both this table and the corresponding policy in

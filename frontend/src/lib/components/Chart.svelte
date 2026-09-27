@@ -15,6 +15,7 @@
 	import { validatedPremiumBasisPoints } from '$lib/utils/premium.js';
 	import {
 		MarketDataClient,
+		derivativeMetricsToBar,
 		historicalRowToBar,
 		mergeHistoricalAndLiveBars,
 		openInterestProfileMessageToState
@@ -97,6 +98,11 @@
 			perpCvd: existing?.perpCvd ?? previous?.perpCvd ?? null,
 			spotCvd: existing?.spotCvd ?? previous?.spotCvd ?? null,
 			premium: existing?.premium ?? previous?.premium ?? null,
+			fundingRate: existing?.fundingRate ?? null,
+			fundingVenues: existing?.fundingVenues ?? 0,
+			liquidations: existing?.liquidations ?? null,
+			liquidationVenues: existing?.liquidationVenues ?? 0,
+			liquidationPartial: existing?.liquidationPartial ?? true,
 			...pendingIndicators.get(time)
 		};
 		pendingIndicators.delete(time);
@@ -172,7 +178,9 @@
 		}
 		if (payload.type === 'system') return handleSystemEvent(payload);
 		const time = toEpochMilliseconds(payload.time);
-		if (payload.type === 'oi') {
+		if (payload.type === 'derivatives') {
+			updateIndicators(time, derivativeMetricsToBar(payload));
+		} else if (payload.type === 'oi') {
 			const value = Number(payload.value);
 			if (Number.isFinite(value)) updateIndicators(time, { openInterest: value });
 		} else if (payload.type === 'cvd') {
