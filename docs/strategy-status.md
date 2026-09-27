@@ -11,7 +11,7 @@ Active data products:
 - OI-weighted aggregate perpetual premium against aggregate spot VWAP
 - aggregate deviation bands
 - aggregate open-interest profile
-- volume-weighted implied funding, normalized to eight hours
+- OI-weighted implied funding, normalized to eight hours
 - reported BTC perpetual liquidations per candle
 
 Trade-based and funding aggregates use Binance, Bybit, OKX, and Hyperliquid subject to freshness,

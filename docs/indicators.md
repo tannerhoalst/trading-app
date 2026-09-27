@@ -28,30 +28,39 @@ Each trade contributes signed quote notional:
 `signed_notional = price × BTC quantity × (buyer initiated ? +1 : -1)`
 
 The panel draws spot CVD in blue, perpetual CVD in red, and their sum in yellow on one shared,
-zero-centered quote-notional scale. Both legs reset at the configured weekly session anchor.
+zero-centered quote-notional scale. Matching blue, red, and yellow value badges on the right axis
+show each line's closing visible value; nearby badges are spaced to remain readable. Both legs reset
+at the configured weekly session anchor.
 The sum is unavailable when either leg is missing. Larger chart timeframes use closing cumulative
 values, not a sum of cumulative minute values. Binance continues to own the displayed OHLC candle.
 
 ## Aggregate implied funding
 
 This is the current estimated funding rate, not the last settled payment or the perpetual premium.
-Each exchange supplies its current rate using its own funding calculation. The collector polls
-those public estimates and 24-hour BTC perpetual base volumes every 60 seconds:
+Each exchange supplies its current rate using its own funding calculation. Rates are polled every
+60 seconds and normalized to an eight-hour equivalent. Each publisher tick combines those rates
+with the latest fresh BTC open interest from the same venue:
 
 `rate_8h = exchange_rate × 8 / exchange_funding_interval_hours`
 
-`aggregate_rate_8h = sum(rate_8h × volume_24h_btc) / sum(volume_24h_btc)`
+`aggregate_rate_8h(t) = sum(rate_8h_i(t) × OI_i(t)) / sum(OI_i(t))`
 
-Binance, Bybit, and OKX intervals come from contract/funding metadata; Hyperliquid
-rates are hourly. Binance's documented default is eight hours when its successful funding-info
-response contains no adjustment for BTCUSDT. Weights use BTC base volume consistently; OKX uses
-`volCcy24h`, not contract counts.
-Zero and negative rates are valid. Invalid observations and observations older than three minutes
-are excluded. If no venue qualifies, the rate is unavailable.
+Weights use BTC open interest, not 24-hour trading volume. A venue contributes only when both its
+rate and OI are available: rates expire after three minutes, and OI uses the configured freshness
+limit (120 seconds by default). Missing, stale, nonpositive, or future OI is excluded. Zero and
+negative funding rates are valid. If no venue qualifies, the rate is unavailable.
 
-The purple line displays percent per eight hours and the pane shows contributor coverage out of
-four exchanges. Each chart candle uses the last minute's estimate; rates are not summed across time.
-Rates can move between settlements, and the displayed estimate is not a promised settlement rate.
+Binance, Bybit, and OKX intervals come from funding metadata; Hyperliquid rates are hourly.
+Binance's default is eight hours when its successful funding-info response contains no adjustment.
+
+Each minute retains its last observed OI-weighted estimate. Later OI updates affect the current
+minute, never previously completed minutes. Larger chart candles use their closing minute's
+estimate, so historical candles are not reweighted using today's OI. Historical OI is not inferred
+for periods before collection began.
+
+Funding is drawn as bars: green for positive, red for negative, and neutral for zero. The axis shows
+percent per eight hours and fits the visible range. Rates can move between settlements; an implied
+estimate is not a promised settlement rate. Coverage remains in the data payload without a caption.
 
 Sources: [Binance market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data),
 [Bybit tickers](https://bybit-exchange.github.io/docs/v5/market/tickers),
@@ -60,9 +69,19 @@ and [Hyperliquid funding](https://hyperliquid.gitbook.io/hyperliquid-docs/tradin
 
 ## Aggregate liquidations
 
-Orange bars sum reported BTC perpetual liquidation quote notional for each chart candle, including
-both long and short liquidations. USD and USDT notionals are treated at parity. Larger timeframes
-sum minute totals; repeated live updates replace a minute's total rather than adding it again.
+Liquidations show two independent reported BTC perpetual quote-notional totals per chart candle:
+**short liquidations extend upward in green** and **long liquidations extend downward in red**
+from a centered zero line. Both bars share the candle's horizontal position, so neither side is
+cancelled out when both occur. Matching right-axis badges show each side's amount in dollars.
+The direction identifies the liquidated position; stored amounts are always nonnegative.
+
+USD and USDT notionals are treated at parity. Larger timeframes sum longs and shorts separately.
+Repeated live updates replace that minute's totals rather than adding them again. These are dollar
+notionals, not counts of accounts or orders. Funding and premium keep their separate bar layouts.
+
+Binance `SELL` closing orders mean long liquidations and `BUY` means short liquidations. Bybit
+reports position side: `Buy` means long and `Sell` means short. OKX uses `posSide`; for `net`
+positions, `sell` closes longs and `buy` closes shorts. Unknown side values are rejected.
 
 | Feed | Contract | Quote-notional calculation |
 | --- | --- | --- |
@@ -74,12 +93,12 @@ These are **reported, sampled totals**, not complete global liquidations. Binanc
 latest liquidation per symbol per second; OKX explicitly does not provide all liquidations. Bybit's
 all-liquidation stream is used instead of its deprecated sampled stream. Hyperliquid's standard
 public trade feed does not identify liquidations, and its liquidation/user-fill subscriptions are
-account-specific. It is excluded from these totals and labelled unavailable; adding market-wide
-Hyperliquid liquidations requires a node/provider feed.
+account-specific. It is excluded from these totals; adding market-wide Hyperliquid liquidations
+requires a node/provider feed.
 
-The pane shows coverage out of three supported feeds. Muted bars and a partial-candle label indicate
-startup during a candle, a disconnected feed, or missing minute data. A healthy observed minute with
-no events is zero; unobserved history is unavailable. Exact duplicate reports are filtered, and
+Coverage and partial-candle flags remain in the data payload without on-chart captions. Muted bars
+indicate startup during a candle, a disconnected feed, or missing minute data. A healthy observed
+minute with no events is zero; unobserved history is unavailable. Exact duplicate reports are filtered, and
 late events within three minutes update their original event-time minute and are persisted again.
 Events predating this collector run are excluded to avoid replaying saved history on restart.
 
@@ -90,20 +109,33 @@ and [Hyperliquid subscriptions](https://hyperliquid.gitbook.io/hyperliquid-docs/
 
 ## Aggregate perpetual premium
 
-The spot reference is a trailing volume-weighted price across fresh spot trades. Each venue's
-perpetual basis is weighted by that venue's fresh BTC open interest. The transmitted value is:
+The spot reference first calculates a trailing VWAP within each exchange, then combines those
+venue prices with each exchange's fresh BTC perpetual OI. Perpetual prices use the same OI weighting
+across eligible venues. Trade volume is used only inside each venue's spot VWAP, not as the weight
+between exchanges. The transmitted value is:
 
-`basis_bps = (OI-weighted perpetual price / spot VWAP - 1) × 10,000`
+`basis_bps = (OI-weighted perpetual price / OI-weighted spot reference - 1) × 10,000`
 
-The chart converts basis points to percent. A positive value means perpetuals trade above spot and
-is drawn upward in red. A negative value means perpetuals trade below spot and is drawn downward in
-green. The visible scale uses the actual high and low, so zero is not forced to the center.
+Each minute retains the last observed value with that minute's weights; larger chart candles use
+their closing minute. The chart converts basis points to percent. Positive premium bars are red;
+negative bars are green. The visible minimum sits at the bottom and maximum at the top; zero is
+not forced into the range, and no midline is drawn. Flat data receives a small range for readability.
 
 ## Aggregate deviation bands
 
-Anchored VWAP and variance use quote-notional-weighted perpetual trades from all supported venues.
-Only completed minute moments enter the displayed bands. The outer bands use the configured
-multiplier and the inner bands sit halfway between VWAP and each outer band.
+The anchored center and variance use each completed minute's closing per-venue price/OI snapshot:
+
+`center = sum_over_minutes_and_venues(OI × price) / sum_over_minutes_and_venues(OI)`
+
+`variance = sum(OI × price²) / sum(OI) - center²`
+
+Live updates replace the forming minute's moments, so high message counts do not add weight.
+Each minute is committed once. The outer bands use the configured standard-deviation multiplier;
+inner bands sit halfway between the center and each outer band. The legacy wire field `vwap` now
+holds this OI-weighted center. Independently anchored user-drawn VWAP overlays keep their separate
+candle-volume definition.
+
+CVD, liquidation totals, and total open interest remain sums, not weighted averages.
 
 ## Aggregate open-interest profile
 
@@ -119,10 +151,13 @@ aggregate minute is persisted and restored on restart; a late startup snapshot i
 updates instead of replacing them. Missing observations from before the multi-venue collector ran
 remain unavailable rather than being reconstructed from OHLC candles or labelled as multi-venue.
 
-The four-exchange release starts a new aggregate history: `indicator_state.v3.json` and
-`minute_metrics.v6.<session>.jsonl`. Older aggregate files are retained on disk but not loaded,
-because their cumulative totals contain contributions from exchanges outside the selected set.
-CVD and deviation bands start fresh at deployment; Binance price history is still available.
-Subsequent restarts restore the new four-exchange state normally. WebSocket schema 12 defines
-bits 0–3 as Binance, Bybit, OKX, and Hyperliquid; rebuild/deploy backend and frontend together,
-then reload existing browser tabs. Custom configs must remove obsolete exchange URL settings.
+The OI-weighting release starts a new aggregate history: `indicator_state.v4.json` and
+`minute_metrics.v7.<session>.jsonl`. Older files remain on disk but are excluded because they
+contain different weighting methods or venue sets. Aggregate CVD/band state starts fresh at this
+upgrade; Binance price history remains available. Subsequent restarts restore the new state.
+WebSocket schema 14 uses bits 0–3 for Binance, Bybit, OKX, and Hyperliquid. Rebuild/deploy backend
+and frontend together, then reload existing browser tabs.
+
+Long/short fields are additive to minute-history schema 7. Older total-only rows remain readable,
+but their directional bars stay unavailable because their side cannot be reconstructed. New
+observed minutes with no events have zero for both sides. Mixed old/new timeframe bars are partial.

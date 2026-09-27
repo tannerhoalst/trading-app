@@ -6,14 +6,14 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 
 ## Responsibilities
 
-- Aggregate BTC spot/perpetual taker flow and BTC-normalized perpetual open interest across all six
+- Aggregate BTC spot/perpetual taker flow and BTC-normalized perpetual open interest across all four
   venues; retain Binance order-book, candle, and liquidation feeds.
-- Calculate spot VWAP from rolling cross-venue trade volume, weight perpetual premium by venue
-  open interest, and build deviation bands from all normalized perpetual trades.
+- Weight venue spot VWAPs, perpetual prices, funding, and deviation-band moments by fresh BTC
+  open interest for each minute; keep CVD, liquidations, and total OI as sums.
 - Build canonical one-minute candles and the Pecker-derived decision metrics.
 - Bootstrap paired spot/perpetual kline history and five-minute open-interest history.
 - Persist raw events, completed live metric rows, and cumulative metric checkpoints.
-- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v10.
+- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v14.
 
 The service is read-only with respect to the exchange. It has no order-placement path.
 
@@ -65,8 +65,8 @@ All runtime files live below `storage.data_dir` and are ignored by Git:
 
 - Hourly JSONL trade partitions
 - `futures_trades/`, a separate BTCUSDT perpetual-print store used for reconciliation
-- `indicator_state.v3.json`, the aggregate CVD and deviation-band checkpoint
-- `minute_metrics.v6.<session>.jsonl`, append-only completed live indicator rows
+- `indicator_state.v4.json`, the aggregate CVD and deviation-band checkpoint
+- `minute_metrics.v7.<session>.jsonl`, append-only completed live indicator rows
 
 Historical rows carry field-level provenance. Exchange history remains authoritative for closed
 OHLCV; locally persisted live rows enrich aggregate indicator fields after

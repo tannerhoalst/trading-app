@@ -81,6 +81,8 @@ struct SpotBucket {
 pub struct AggregateSnapshot {
     pub spot_vwap: f64,
     pub oi_weighted_perp_price: f64,
+    /// OI-weighted mean squared venue price for deviation-band moments.
+    pub perp_price_second_moment: f64,
     pub open_interest_btc: f64,
     /// OI represented by venues that also have a fresh perpetual price for profile placement.
     pub profile_open_interest_btc: f64,
@@ -103,8 +105,8 @@ pub struct VenueOpenInterestSnapshot {
 
 /// Normalized live state shared by all public exchange adapters.
 ///
-/// Spot prices are weighted by actual BTC trade volume inside a rolling window. Perpetual prices
-/// are weighted by each venue's BTC-denominated open interest against that single spot VWAP.
+/// Each venue's rolling spot VWAP and latest perpetual price are weighted by fresh BTC open
+/// interest. Trade volume only weights trades within an individual venue's spot VWAP.
 pub struct MarketAggregator {
     states: BTreeMap<Venue, VenueState>,
     spot_buckets: BTreeMap<(u64, Venue), SpotBucket>,
@@ -218,9 +220,7 @@ impl MarketAggregator {
         let btc_reference_price = median(&mut fresh_perpetual_prices)?;
         let cutoff_ms = now_ms.saturating_sub(self.spot_vwap_window_ms);
         let cutoff_second = cutoff_ms / 1_000;
-        let mut spot_base = 0.0;
-        let mut spot_quote = 0.0;
-        let mut spot_venues = BTreeMap::<Venue, ()>::new();
+        let mut venue_spot = BTreeMap::<Venue, SpotBucket>::new();
         for (&(second, venue), bucket) in self.spot_buckets.range((cutoff_second, Venue::Binance)..)
         {
             if second.saturating_mul(1_000) > now_ms {
@@ -231,20 +231,35 @@ impl MarketAggregator {
             };
             if !is_fresh(state.spot, now_ms, self.stale_after_ms)
                 || !price_matches_reference(state.spot.value, btc_reference_price)
+                || !is_fresh(
+                    state.open_interest_btc,
+                    now_ms,
+                    self.open_interest_stale_after_ms,
+                )
             {
                 continue;
             }
-            spot_base += bucket.base_volume_btc;
-            spot_quote += bucket.quote_volume;
-            let _ = spot_venues.insert(venue, ());
+            let total = venue_spot.entry(venue).or_default();
+            total.base_volume_btc += bucket.base_volume_btc;
+            total.quote_volume += bucket.quote_volume;
         }
-        if spot_base <= 0.0 || spot_quote <= 0.0 {
+        let mut spot_weight = 0.0;
+        let mut spot_weighted_price = 0.0;
+        for (venue, bucket) in &venue_spot {
+            let oi = self.states[venue].open_interest_btc.value;
+            if bucket.base_volume_btc > 0.0 {
+                spot_weighted_price += (bucket.quote_volume / bucket.base_volume_btc) * oi;
+                spot_weight += oi;
+            }
+        }
+        if spot_weight <= 0.0 {
             return None;
         }
-        let spot_vwap = spot_quote / spot_base;
+        let spot_vwap = spot_weighted_price / spot_weight;
 
         let mut total_oi = 0.0;
         let mut weighted_perp = 0.0;
+        let mut weighted_perp_squared = 0.0;
         let mut weighted_perp_oi = 0.0;
         let mut oi_venues = 0usize;
         let mut perp_venues = 0usize;
@@ -269,6 +284,8 @@ impl MarketAggregator {
                 && price_matches_reference(state.perpetual.value, btc_reference_price)
             {
                 weighted_perp += state.perpetual.value * state.open_interest_btc.value;
+                weighted_perp_squared +=
+                    state.perpetual.value.powi(2) * state.open_interest_btc.value;
                 weighted_perp_oi += state.open_interest_btc.value;
                 perp_venues += 1;
                 profile_venue_mask |= venue.bit();
@@ -282,11 +299,36 @@ impl MarketAggregator {
         if !spot_vwap.is_finite()
             || !oi_weighted_perp_price.is_finite()
             || !premium_basis_bps.is_finite()
+            || !weighted_perp_squared.is_finite()
         {
             return None;
         }
 
-        let venue_open_interest = Venue::ALL.map(|venue| {
+        let venue_open_interest = self.open_interest_snapshot(now_ms);
+
+        Some(AggregateSnapshot {
+            spot_vwap,
+            oi_weighted_perp_price,
+            perp_price_second_moment: weighted_perp_squared / weighted_perp_oi,
+            open_interest_btc: total_oi,
+            profile_open_interest_btc: weighted_perp_oi,
+            premium_basis_bps,
+            spot_venue_count: venue_spot.len(),
+            perp_venue_count: perp_venues,
+            open_interest_venue_count: oi_venues,
+            open_interest_venue_mask: oi_venue_mask,
+            profile_venue_mask,
+            venue_open_interest,
+        })
+    }
+
+    /// Fresh BTC open interest independent of price/trade availability, sampled at this instant.
+    #[must_use]
+    pub fn open_interest_snapshot(
+        &self,
+        now_ms: u64,
+    ) -> [VenueOpenInterestSnapshot; Venue::ALL.len()] {
+        Venue::ALL.map(|venue| {
             let value = self
                 .states
                 .get(&venue)
@@ -297,20 +339,6 @@ impl MarketAggregator {
                 age_ms: (value.timestamp_ms > 0).then(|| now_ms.saturating_sub(value.timestamp_ms)),
                 fresh: is_fresh(value, now_ms, self.open_interest_stale_after_ms),
             }
-        });
-
-        Some(AggregateSnapshot {
-            spot_vwap,
-            oi_weighted_perp_price,
-            open_interest_btc: total_oi,
-            profile_open_interest_btc: weighted_perp_oi,
-            premium_basis_bps,
-            spot_venue_count: spot_venues.len(),
-            perp_venue_count: perp_venues,
-            open_interest_venue_count: oi_venues,
-            open_interest_venue_mask: oi_venue_mask,
-            profile_venue_mask,
-            venue_open_interest,
         })
     }
 
@@ -325,7 +353,7 @@ impl MarketAggregator {
 fn is_fresh(value: TimedValue, now_ms: u64, stale_after_ms: u64) -> bool {
     value.value > 0.0
         && value.timestamp_ms > 0
-        && value.timestamp_ms <= now_ms.saturating_add(5_000)
+        && value.timestamp_ms <= now_ms
         && now_ms.saturating_sub(value.timestamp_ms) <= stale_after_ms
 }
 
@@ -395,11 +423,11 @@ mod tests {
     }
 
     #[test]
-    fn spot_is_volume_weighted_and_premium_is_open_interest_weighted() {
+    fn spot_and_perpetual_prices_use_oi_instead_of_cross_venue_volume() {
         let now = 1_000_000;
         let mut aggregate = MarketAggregator::new(60, 15, 120);
         assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
-        assert!(aggregate.record_trade(trade(Venue::Bybit, MarketKind::Spot, 110.0, 3.0, now)));
+        assert!(aggregate.record_trade(trade(Venue::Bybit, MarketKind::Spot, 110.0, 999.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 104.0, now));
         assert!(aggregate.update_open_interest(Venue::Binance, 1.0, now));
         assert!(aggregate.update_perpetual_price(Venue::Bybit, 108.0, now));
@@ -418,6 +446,19 @@ mod tests {
             snapshot.open_interest_venue_mask,
             snapshot.profile_venue_mask
         );
+    }
+
+    #[test]
+    fn oi_weights_expire_and_future_observations_are_not_used_for_a_candle() {
+        let now = 1_000_000;
+        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        assert!(aggregate.update_open_interest(Venue::Binance, 10.0, now));
+        assert!(aggregate.update_open_interest(Venue::Bybit, 20.0, now + 1));
+        let current = aggregate.open_interest_snapshot(now);
+        assert!(current[0].fresh);
+        assert!(!current[1].fresh);
+        assert!(aggregate.open_interest_snapshot(now + 1)[1].fresh);
+        assert!(!aggregate.open_interest_snapshot(now + 120_001)[0].fresh);
     }
 
     #[test]

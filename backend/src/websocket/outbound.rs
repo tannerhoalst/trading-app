@@ -95,7 +95,7 @@ pub enum WebSocketMessage {
     },
 }
 
-pub const WS_SCHEMA_VERSION: u16 = 12;
+pub const WS_SCHEMA_VERSION: u16 = 14;
 
 #[derive(Serialize)]
 struct VersionedMessage<'a> {
@@ -274,7 +274,7 @@ mod tests {
         .to_json()
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["schema_version"], 12);
+        assert_eq!(value["schema_version"], 14);
         assert_eq!(value["type"], "cvd");
     }
 }

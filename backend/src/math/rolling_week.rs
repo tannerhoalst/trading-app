@@ -333,6 +333,8 @@ mod tests {
             funding_rate: Some(-0.0001),
             funding_venues: 3,
             liquidations: Some(500.0),
+            long_liquidations: Some(200.0),
+            short_liquidations: Some(300.0),
             liquidation_venues: 3,
             liquidation_partial: true,
         };
@@ -345,6 +347,7 @@ mod tests {
         buffer.mark_derivatives_persisted(time, metrics);
         let updated = DerivativeMetrics {
             liquidations: Some(750.0),
+            long_liquidations: Some(450.0),
             ..metrics
         };
         buffer.update_derivatives(time, updated);

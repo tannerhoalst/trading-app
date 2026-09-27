@@ -101,6 +101,8 @@
 			fundingRate: existing?.fundingRate ?? null,
 			fundingVenues: existing?.fundingVenues ?? 0,
 			liquidations: existing?.liquidations ?? null,
+			longLiquidations: existing?.longLiquidations ?? null,
+			shortLiquidations: existing?.shortLiquidations ?? null,
 			liquidationVenues: existing?.liquidationVenues ?? 0,
 			liquidationPartial: existing?.liquidationPartial ?? true,
 			...pendingIndicators.get(time)

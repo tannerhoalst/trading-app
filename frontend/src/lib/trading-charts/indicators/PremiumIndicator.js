@@ -24,13 +24,16 @@ export function premiumPercentRange(basisPointValues) {
 		.filter((value) => Number.isFinite(value));
 	if (percentages.length === 0) return { min: -0.01, max: 0.01 };
 
-	const min = Math.min(0, ...percentages);
-	const max = Math.max(0, ...percentages);
-	if (min === max) return { min: -0.01, max: 0.01 };
+	const min = Math.min(...percentages);
+	const max = Math.max(...percentages);
+	if (min === max) {
+		const padding = Math.max(0.0001, Math.abs(min) * 0.01);
+		return { min: min - padding, max: max + padding };
+	}
 	return { min, max };
 }
 
-/** Zero-anchored OI-weighted perpetual premium relative to aggregate spot VWAP. */
+/** Signed bars scaled to the visible minimum and maximum, without a zero guide. */
 export class PremiumIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
@@ -47,6 +50,14 @@ export class PremiumIndicator extends IndicatorRenderer {
 		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
 		this.minPercent = -0.01;
 		this.maxPercent = 0.01;
+	}
+
+	readBasisPoints(bar) {
+		return finitePremiumBasisPoints(bar);
+	}
+
+	formatAxisValue(percent) {
+		return formatPremiumPercent(percent);
 	}
 
 	updateRange(basisPointValues) {
@@ -71,7 +82,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 
 	getCursorReadout(localY, height) {
 		const value = this.paneYToPercent(localY, height);
-		return Number.isFinite(value) ? { value, text: formatPremiumPercent(value) } : null;
+		return Number.isFinite(value) ? { value, text: this.formatAxisValue(value) } : null;
 	}
 
 	colorForValue(value) {
@@ -79,7 +90,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 	}
 
 	axisValues() {
-		const values = new Set([this.minPercent, 0, this.maxPercent]);
+		const values = new Set([this.minPercent, this.maxPercent]);
 		for (let step = 1; step < AXIS_STEPS; step++) {
 			values.add(this.minPercent + ((this.maxPercent - this.minPercent) * step) / AXIS_STEPS);
 		}
@@ -93,7 +104,6 @@ export class PremiumIndicator extends IndicatorRenderer {
 		const visible = this.timeScale?.getVisibleData();
 		const bars = this.visiblePremiumBars(visible);
 		this.updateRange(bars.map((bar) => bar.basisPoints));
-		this.renderGuides(ctx, x, y, chartWidth, height);
 		this.renderPremiumBars(ctx, x, y, chartWidth, height, bars);
 		this.renderYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height, bars);
 	}
@@ -103,44 +113,23 @@ export class PremiumIndicator extends IndicatorRenderer {
 		const fromIndex = visible.fromIndex ?? 0;
 		const bars = [];
 		for (let offset = 0; offset < visible.data.length; offset++) {
-			const basisPoints = finitePremiumBasisPoints(visible.data[offset]);
+			const basisPoints = this.readBasisPoints(visible.data[offset]);
 			const x = this.timeScale.indexToX(fromIndex + offset);
 			if (basisPoints === null || !Number.isFinite(x)) continue;
-			bars.push({ basisPoints, percent: basisPointsToPercent(basisPoints), x });
+			bars.push({
+				basisPoints,
+				percent: basisPointsToPercent(basisPoints),
+				x,
+				isLast: offset === visible.data.length - 1
+			});
 		}
 		return bars;
 	}
 
-	renderGuides(ctx, x, y, width, height) {
-		ctx.save();
-		ctx.beginPath();
-		ctx.rect(x, y, width, height);
-		ctx.clip();
-		for (const value of this.axisValues()) {
-			if (value === 0) continue;
-			ctx.strokeStyle = 'rgba(148, 163, 184, 0.11)';
-			ctx.lineWidth = 1;
-			ctx.setLineDash([2, 5]);
-			const guideY = this.percentToPaneY(value, y, height);
-			ctx.beginPath();
-			ctx.moveTo(x, guideY);
-			ctx.lineTo(x + width, guideY);
-			ctx.stroke();
-		}
-
-		const zeroY = this.percentToPaneY(0, y, height);
-		ctx.strokeStyle = 'rgba(226, 232, 240, 0.58)';
-		ctx.setLineDash([3, 3]);
-		ctx.beginPath();
-		ctx.moveTo(x, zeroY);
-		ctx.lineTo(x + width, zeroY);
-		ctx.stroke();
-		ctx.restore();
-	}
-
 	renderPremiumBars(ctx, x, y, chartWidth, height, bars) {
 		if (bars.length === 0) return;
-		const zeroY = this.percentToPaneY(0, y, height);
+		const baseline = Math.max(this.minPercent, Math.min(this.maxPercent, 0));
+		const zeroY = this.percentToPaneY(baseline, y, height);
 		const barWidth = Math.max(1, Math.min(12, (this.timeScale.getBarWidth?.() || 3) * 0.72));
 		ctx.save();
 		ctx.beginPath();
@@ -166,7 +155,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 		ctx.font = '10px monospace';
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
-		const latest = bars.at(-1);
+		const latest = bars.at(-1)?.isLast === false ? null : bars.at(-1);
 		const desiredY = latest ? this.percentToPaneY(latest.percent, y, height) : null;
 		const boxHeight = 20;
 		const boxY = Number.isFinite(desiredY)
@@ -181,7 +170,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 			}
 		);
 		for (const label of labels) {
-			ctx.fillText(formatPremiumPercent(label.value), x + width - 5, label.y);
+			ctx.fillText(this.formatAxisValue(label.value), x + width - 5, label.y);
 		}
 
 		if (!latest || !Number.isFinite(boxY)) return;
@@ -197,6 +186,6 @@ export class PremiumIndicator extends IndicatorRenderer {
 		ctx.fillStyle = this.valueBoxTextColor;
 		ctx.font = 'bold 10px monospace';
 		ctx.textAlign = 'center';
-		ctx.fillText(formatPremiumPercent(latest.percent), x + width / 2 + 3, boxY + boxHeight / 2);
+		ctx.fillText(this.formatAxisValue(latest.percent), x + width / 2 + 3, boxY + boxHeight / 2);
 	}
 }

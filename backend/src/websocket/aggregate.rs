@@ -314,13 +314,6 @@ async fn apply_updates(ctx: &BinanceContext, updates: ParsedUpdates) {
             MarketKind::Perpetual => TradeType::Perp,
         };
         let mut builder = ctx.builder.lock().await;
-        if matches!(trade.market, MarketKind::Perpetual) {
-            let _ = builder.process_aggregate_deviation_trade(
-                trade.price,
-                trade.quantity_btc,
-                trade.timestamp_ms,
-            );
-        }
         let _ = builder.process_supplemental_trade(
             trade.price,
             trade.quantity_btc,
@@ -411,6 +404,16 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
                 "Aggregate BTC indicators are live"
             );
             announced = true;
+        }
+
+        {
+            let mut builder = ctx.builder.lock().await;
+            let _ = builder.process_aggregate_deviation_sample(
+                snapshot.oi_weighted_perp_price,
+                snapshot.perp_price_second_moment,
+                snapshot.profile_open_interest_btc,
+                now,
+            );
         }
 
         let candle_open_time = (now / 60_000) * 60;

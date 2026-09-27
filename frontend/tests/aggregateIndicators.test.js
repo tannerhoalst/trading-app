@@ -95,6 +95,8 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			fundingVenues: 3,
 			liquidations: 100,
 			liquidationVenues: 7,
+			longLiquidations: 0,
+			shortLiquidations: 0,
 			liquidationPartial: false
 		}),
 		candle(60000, {
@@ -102,6 +104,8 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			fundingVenues: 7,
 			liquidations: 250,
 			liquidationVenues: 7,
+			longLiquidations: 0,
+			shortLiquidations: 0,
 			liquidationPartial: false
 		}),
 		candle(120000, {
@@ -109,6 +113,8 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			fundingVenues: 7,
 			liquidations: 0,
 			liquidationVenues: 7,
+			longLiquidations: 0,
+			shortLiquidations: 0,
 			liquidationPartial: false
 		}),
 		candle(300000, {
@@ -116,6 +122,8 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			fundingVenues: 7,
 			liquidations: 50,
 			liquidationVenues: 7,
+			longLiquidations: 0,
+			shortLiquidations: 0,
 			liquidationPartial: false
 		})
 	];
@@ -167,11 +175,18 @@ test('chart storage and history merge retain explicit unavailability and absolut
 test('indicator labels and axes use funding percent and liquidation dollars', () => {
 	const funding = new FundingIndicator();
 	assert.equal(funding.formatDisplayValue(0.0001), '+0.0100%');
-	funding.updateRange([-0.0002, 0.0001]);
-	assert.ok(funding.currentMax < 0.001);
+	funding.updateRange([-2, 1]);
+	assert.equal(funding.minPercent, -0.02);
+	assert.equal(funding.maxPercent, 0.01);
+	assert.equal(funding.readBasisPoints({ fundingRate: 0.0001 }), 1);
+	assert.equal(funding.colorForValue(0.01), '#22c55e');
+	assert.equal(funding.colorForValue(-0.01), '#ef4444');
 	const liquidations = new LiquidationsIndicator();
-	liquidations.updateRange([0, 1000]);
-	assert.equal(liquidations.currentMin, 0);
+	liquidations.setTimeScale({
+		getVisibleData: () => ({ data: [{ longLiquidations: 1000, shortLiquidations: 500 }] })
+	});
+	liquidations.updateRange();
+	assert.equal(liquidations.currentMin, -liquidations.currentMax);
 	assert.ok(liquidations.currentMax > 1000);
 	assert.equal(liquidations.formatDisplayValue(1000), '$1K');
 });
@@ -193,4 +208,74 @@ test('six panes cover the canvas without overlaps', () => {
 		bottom += panel.height;
 	}
 	assert.equal(bottom, 701);
+});
+
+test('long and short liquidations survive history, corrections, and timeframe aggregation separately', () => {
+	const metrics = derivativeMetricsToBar({
+		liquidations: 500,
+		long_liquidations: 200,
+		short_liquidations: 300,
+		liquidation_venues: 7,
+		liquidation_partial: false
+	});
+	const data = new DataSeries();
+	data.addBar(candle(0, metrics));
+	data.addBar(
+		candle(60000, { ...metrics, liquidations: 100, longLiquidations: 0, shortLiquidations: 100 })
+	);
+	let grouped = aggregateCandles(data.bars, '5m')[0];
+	assert.equal(grouped.longLiquidations, 200);
+	assert.equal(grouped.shortLiquidations, 400);
+	assert.equal(grouped.liquidations, 600);
+	assert.equal(grouped.liquidationPartial, false);
+	data.addBar(candle(0, { ...metrics, liquidations: 550, longLiquidations: 250 }));
+	grouped = aggregateCandles(data.bars, '5m')[0];
+	assert.equal(grouped.longLiquidations, 250);
+	assert.equal(grouped.shortLiquidations, 400);
+	const legacy = derivativeMetricsToBar({ liquidations: 1000, liquidation_venues: 7 });
+	assert.equal(legacy.longLiquidations, null);
+	assert.equal(legacy.shortLiquidations, null);
+	assert.equal(
+		derivativeMetricsToBar({ long_liquidations: -1, liquidation_venues: 7 }).longLiquidations,
+		null
+	);
+	const mixed = aggregateCandles([candle(0, legacy), candle(60000, metrics)], '5m')[0];
+	assert.equal(mixed.longLiquidations, 200);
+	assert.equal(mixed.shortLiquidations, 300);
+	assert.equal(mixed.liquidationPartial, true);
+});
+
+test('liquidation bars share a centered baseline and show both sides at the same candle x', () => {
+	const indicator = new LiquidationsIndicator();
+	const visible = {
+		data: [{ longLiquidations: 200, shortLiquidations: 300, liquidationPartial: false }]
+	};
+	indicator.setTimeScale({
+		getVisibleData: () => visible,
+		indexToX: () => 40,
+		getBarWidth: () => 10
+	});
+	indicator.updateRange();
+	assert.equal(indicator.valueToPaneY(0, 0, 100), 50);
+	const rectangles = [];
+	const ctx = {
+		save() {},
+		restore() {},
+		beginPath() {},
+		rect() {},
+		clip() {},
+		fillRect(x, y, width, height) {
+			rectangles.push({ x, y, width, height, color: this.fillStyle });
+		}
+	};
+	indicator.renderValues(ctx, 0, 0, 100, 100, visible);
+	assert.equal(rectangles.length, 2);
+	const [shorts, longs] = rectangles;
+	assert.equal(shorts.color, '#22c55e');
+	assert.equal(longs.color, '#ef4444');
+	assert.equal(shorts.x, longs.x);
+	assert.equal(shorts.y + shorts.height, 50);
+	assert.equal(longs.y, 50);
+	assert.ok(longs.height > 0 && shorts.height > 0);
+	assert.equal(indicator.formatDisplayValue(-200), '$200');
 });

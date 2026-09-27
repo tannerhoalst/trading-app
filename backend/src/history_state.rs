@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 6;
+pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 7;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct PersistedMinuteRow {
@@ -180,6 +180,8 @@ mod tests {
         live.derivatives.funding_rate = Some(-0.0001);
         live.derivatives.funding_venues = 3;
         live.derivatives.liquidations = Some(250.0);
+        live.derivatives.long_liquidations = Some(100.0);
+        live.derivatives.short_liquidations = Some(150.0);
         live.derivatives.liquidation_venues = 3;
         append(&path, session, session + 2, &live).unwrap();
         let loaded = load(&path, session).unwrap();

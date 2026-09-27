@@ -1,6 +1,6 @@
 import { validatedPremiumBasisPoints } from '../utils/premium.js';
 
-export const SUPPORTED_SCHEMA_VERSION = 12;
+export const SUPPORTED_SCHEMA_VERSION = 14;
 
 export function parseMarketMessage(raw) {
 	let payload;
@@ -89,6 +89,8 @@ export const DERIVATIVE_FIELDS = [
 	'fundingRate',
 	'fundingVenues',
 	'liquidations',
+	'longLiquidations',
+	'shortLiquidations',
 	'liquidationVenues',
 	'liquidationPartial'
 ];
@@ -103,11 +105,17 @@ export function derivativeMetricsToBar(metrics) {
 	const fundingVenues = mask(metrics?.funding_venues, 15);
 	const liquidationVenues = mask(metrics?.liquidation_venues, 7);
 	const liquidations = finite(metrics?.liquidations);
+	const sideTotal = (value) => {
+		const amount = finite(value);
+		return liquidationVenues && amount !== null && amount >= 0 ? amount : null;
+	};
 	return {
 		fundingRate: fundingVenues ? finite(metrics?.funding_rate) : null,
 		fundingVenues,
 		liquidations:
 			liquidationVenues && liquidations !== null && liquidations >= 0 ? liquidations : null,
+		longLiquidations: sideTotal(metrics?.long_liquidations),
+		shortLiquidations: sideTotal(metrics?.short_liquidations),
 		liquidationVenues,
 		liquidationPartial: metrics?.liquidation_partial !== false || liquidationVenues !== 7
 	};

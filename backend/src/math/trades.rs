@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 3;
+pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 4;
 
 #[derive(Debug, Clone)]
 pub struct IndicatorConfig {
@@ -271,20 +271,24 @@ impl EnhancedCandlestickBuilder {
         true
     }
 
-    /// Record one cross-venue perpetual trade in the anchored deviation-band distribution.
-    pub fn process_aggregate_deviation_trade(
+    /// Replace this minute's OI-weighted price moments; commit once when the next minute starts.
+    pub fn process_aggregate_deviation_sample(
         &mut self,
         price: f64,
-        quantity_btc: f64,
-        trade_time_ms: u64,
+        price_second_moment: f64,
+        open_interest_btc: f64,
+        sample_time_ms: u64,
     ) -> bool {
         if !self.aggregate_deviation_bands
-            || !valid_trade(price, quantity_btc, trade_time_ms)
-            || !self.ensure_session(trade_time_ms)
+            || !valid_trade(price, open_interest_btc, sample_time_ms)
+            || !price_second_moment.is_finite()
+            || price_second_moment < price * price * (1.0 - 1e-12)
+            || !(price_second_moment * open_interest_btc).is_finite()
+            || !self.ensure_session(sample_time_ms)
         {
             return false;
         }
-        let timestamp = trade_time_ms / 1_000;
+        let timestamp = sample_time_ms / 1_000;
         let interval_start = timestamp - timestamp % self.interval.as_secs();
         match self.band_current_interval {
             None => self.band_current_interval = Some(interval_start),
@@ -301,10 +305,9 @@ impl EnhancedCandlestickBuilder {
             }
             Some(_) => return false,
         }
-        let weight = price * quantity_btc;
-        self.band_current_weight += weight;
-        self.band_current_weighted_price += price * weight;
-        self.band_current_weighted_squared += price * price * weight;
+        self.band_current_weight = open_interest_btc;
+        self.band_current_weighted_price = price * open_interest_btc;
+        self.band_current_weighted_squared = price_second_moment * open_interest_btc;
         true
     }
 
@@ -534,17 +537,18 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_bands_use_all_perpetual_notional() {
+    fn aggregate_bands_use_closing_oi_moments_once_per_minute() {
         let start = 1_704_121_200_000;
         let config = IndicatorConfig {
             aggregate_deviation_bands: true,
             ..IndicatorConfig::default()
         };
         let mut builder = EnhancedCandlestickBuilder::with_config(60, &config);
-        assert!(builder.process_aggregate_deviation_trade(100.0, 2.0, start));
-        assert!(builder.process_aggregate_deviation_trade(200.0, 1.0, start + 1_000));
+        assert!(builder.process_aggregate_deviation_sample(100.0, 10_000.0, 999.0, start));
+        // Final minute snapshot: prices 100 and 200 with equal OI. Earlier snapshots are replaced.
+        assert!(builder.process_aggregate_deviation_sample(150.0, 25_000.0, 2.0, start + 1_000));
         let _ = builder.process_trade(150.0, 1.0, true, start, TradeType::Perp);
-        assert!(builder.process_aggregate_deviation_trade(150.0, 1.0, start + 60_000));
+        assert!(builder.process_aggregate_deviation_sample(150.0, 22_500.0, 1.0, start + 60_000));
         let finalized = builder
             .process_trade(151.0, 1.0, true, start + 60_000, TradeType::Perp)
             .unwrap();
@@ -596,7 +600,7 @@ mod tests {
         };
         let mut source = EnhancedCandlestickBuilder::with_config(60, &config);
         let _ = source.process_supplemental_trade(100.0, 2.0, true, now, TradeType::Spot);
-        let _ = source.process_aggregate_deviation_trade(100.0, 1.0, now);
+        let _ = source.process_aggregate_deviation_sample(100.0, 10_000.0, 1.0, now);
         let checkpoint = source.indicator_checkpoint(now + 1_000);
 
         let mut restored = EnhancedCandlestickBuilder::with_config(60, &config);

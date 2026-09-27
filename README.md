@@ -55,10 +55,11 @@ Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime ma
 in `trade_data/` and is preserved between launches.
 
 Aggregate CVD begins with live public trades. Aggregate open interest is normalized to BTC. The
-premium uses a rolling cross-exchange spot VWAP and an open-interest-weighted perpetual price.
+premium uses an OI-weighted composite of venue spot VWAPs and an OI-weighted perpetual price.
 Spot CVD (blue), perpetual CVD (red), and their sum (yellow) share one pane. Implied funding uses
-24-hour BTC volume weights and an eight-hour rate equivalent. Liquidation bars show reported
-quote-notional totals per candle, with feed coverage and partial-data indicators.
+each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
+bars. Liquidation bars show shorts in green above zero and longs in red below zero, with separate
+reported dollar totals per candle; muted bars indicate partial data.
 Binance remains the source of reconstructed historical candles because the other venues do not all
 offer equivalent public taker-flow history.
 

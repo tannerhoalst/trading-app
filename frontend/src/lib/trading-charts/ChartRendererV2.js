@@ -50,8 +50,8 @@ const INDICATOR_LABELS = {
 	openInterest: 'Aggregate Open Interest',
 	cvd: 'Aggregate CVD · weekly cumulative',
 	premium: 'Aggregate Perpetual Premium',
-	funding: 'Aggregate Implied Funding · 8h · volume weighted',
-	liquidations: 'Aggregate Liquidations · reported USD / candle'
+	funding: 'Aggregate Implied Funding · 8h · OI weighted',
+	liquidations: 'Aggregate Liquidations · shorts ↑ / longs ↓ · USD'
 };
 
 export class ChartRendererV2 {

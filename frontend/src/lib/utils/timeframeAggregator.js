@@ -49,9 +49,15 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			aggregate.fundingRate = candle.fundingRate ?? null;
 			aggregate.fundingVenues = candle.fundingVenues ?? 0;
 			aggregate.liquidations = candle.liquidations ?? null;
+			aggregate.longLiquidations = candle.longLiquidations ?? null;
+			aggregate.shortLiquidations = candle.shortLiquidations ?? null;
 			aggregate.liquidationVenues = candle.liquidationVenues ?? 0;
 			aggregate.liquidationPartial =
-				candle.liquidationPartial !== false || candle.liquidations == null || candle.time !== time;
+				candle.liquidationPartial !== false ||
+				candle.liquidations == null ||
+				candle.longLiquidations == null ||
+				candle.shortLiquidations == null ||
+				candle.time !== time;
 			aggregate.lastMinute = candle.time;
 			grouped.set(time, aggregate);
 			continue;
@@ -64,10 +70,15 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		current.fundingVenues = candle.fundingVenues ?? 0;
 		if (Number.isFinite(candle.liquidations))
 			current.liquidations = (current.liquidations ?? 0) + candle.liquidations;
+		for (const field of ['longLiquidations', 'shortLiquidations']) {
+			if (Number.isFinite(candle[field])) current[field] = (current[field] ?? 0) + candle[field];
+		}
 		current.liquidationVenues |= candle.liquidationVenues ?? 0;
 		current.liquidationPartial ||=
 			candle.liquidationPartial !== false ||
 			candle.liquidations == null ||
+			candle.longLiquidations == null ||
+			candle.shortLiquidations == null ||
 			candle.time - current.lastMinute !== 60_000;
 		current.lastMinute = candle.time;
 		for (const field of CLOSING_FIELDS) {

@@ -881,12 +881,6 @@ fn spawn_futures_trade_pipeline(
                     let mut builder = ctx_aggregate.builder.lock().await;
                     let mut buffer = ctx_aggregate.buffer.lock().await;
 
-                    let _ = builder.process_aggregate_deviation_trade(
-                        trade.price,
-                        trade.quantity,
-                        trade.timestamp,
-                    );
-
                     if let Some(total_data) = builder.process_trade(
                         trade.price,
                         trade.quantity,
