@@ -37,9 +37,9 @@ const debug = (...args) => {
 
 // Panel height configuration
 const PANEL_CONFIG = {
-	price: { ratio: 0.6 },
-	openInterest: { ratio: 0.08 },
-	cvd: { ratio: 0.14 },
+	price: { ratio: 0.64 },
+	openInterest: { ratio: 0.09 },
+	cvd: { ratio: 0.09 },
 	funding: { ratio: 0.09 },
 	liquidations: { ratio: 0.09 }
 };
@@ -47,7 +47,7 @@ const PANEL_CONFIG = {
 const INDICATOR_LABELS = {
 	openInterest: 'Aggregate Open Interest',
 	cvd: 'Aggregate CVD',
-	funding: 'Aggregate Funding, OI weighted',
+	funding: 'Aggregate Funding · OI weighted',
 	liquidations: 'Aggregate Liquidations'
 };
 

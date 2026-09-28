@@ -29,7 +29,7 @@ export class FundingIndicator extends IndicatorRenderer {
 			yAxisWidth: options.rightMargin || 80,
 			...options
 		});
-		this.name = 'Aggregate Funding, OI weighted';
+		this.name = 'Aggregate Funding · OI weighted';
 		this.positiveColor = options.positiveColor || '#22c55e';
 		this.negativeColor = options.negativeColor || '#ef4444';
 		this.zeroColor = options.zeroColor || '#94a3b8';
