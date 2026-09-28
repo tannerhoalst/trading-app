@@ -1,5 +1,5 @@
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
-import { drawAxisValueLabel } from '../AxisValueLabel.js';
+import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from '../AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 const AXIS_STEPS = 4;
@@ -148,7 +148,7 @@ export class FundingIndicator extends IndicatorRenderer {
 		ctx.textBaseline = 'middle';
 		const latest = bars.at(-1)?.isLast === false ? null : bars.at(-1);
 		const desiredY = latest ? this.percentToPaneY(latest.percent, y, height) : null;
-		const boxHeight = 20;
+		const boxHeight = AXIS_VALUE_LABEL_HEIGHT;
 		const boxY = Number.isFinite(desiredY)
 			? Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2))
 			: null;
@@ -172,8 +172,6 @@ export class FundingIndicator extends IndicatorRenderer {
 			x,
 			y: boxY,
 			width,
-			height: boxHeight,
-			targetY: desiredY,
 			text: this.formatAxisValue(latest.percent),
 			color: this.colorForValue(latest.percent),
 			textColor: this.valueBoxTextColor

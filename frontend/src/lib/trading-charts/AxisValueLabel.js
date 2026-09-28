@@ -1,23 +1,11 @@
+export const AXIS_VALUE_LABEL_HEIGHT = 20;
+
 /** The price axis and indicator axes share one full-height chevron label. */
-export function drawAxisValueLabel(
-	ctx,
-	{
-		x,
-		y,
-		width,
-		height = 20,
-		targetY = y + height / 2,
-		text,
-		color,
-		textColor = '#ffffff',
-		fontSize = 11,
-		fontFamily = 'monospace'
-	}
-) {
+export function drawAxisValueLabel(ctx, { x, y, width, text, color, textColor = '#ffffff' }) {
+	const height = AXIS_VALUE_LABEL_HEIGHT;
 	const pointerWidth = 6;
-	// Keep displaced labels' pointers inside the label instead of stretching into adjacent labels.
-	const inset = Math.min(4, height / 2);
-	const pointerY = Math.max(y + inset, Math.min(y + height - inset, targetY));
+	// Keep the chevron symmetric even when the label moves to avoid overlap or pane edges.
+	const pointerY = y + height / 2;
 	ctx.save();
 	ctx.fillStyle = color;
 	ctx.beginPath();
@@ -29,7 +17,7 @@ export function drawAxisValueLabel(
 	ctx.closePath();
 	ctx.fill();
 	ctx.fillStyle = textColor;
-	ctx.font = `bold ${fontSize}px ${fontFamily}`;
+	ctx.font = 'bold 11px monospace';
 	ctx.textAlign = 'center';
 	ctx.textBaseline = 'middle';
 	ctx.fillText(text, x + (width + pointerWidth) / 2, y + height / 2);

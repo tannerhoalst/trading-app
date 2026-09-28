@@ -1,6 +1,6 @@
 export { FundingIndicator } from './FundingIndicator.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
-import { drawAxisValueLabel } from '../AxisValueLabel.js';
+import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from '../AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 export const CVD_SERIES = [
@@ -42,10 +42,7 @@ export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 		.map((badge) => ({ ...badge, targetY: indicator.valueToPaneY(badge.value, y, height) }))
 		.sort((left, right) => left.targetY - right.targetY);
 	const gap = 2;
-	const boxHeight = Math.min(
-		20,
-		Math.max(1, (height - gap * Math.max(0, badges.length - 1)) / Math.max(1, badges.length))
-	);
+	const boxHeight = AXIS_VALUE_LABEL_HEIGHT;
 	// Keep readings legible when values meet, including at pane edges.
 	for (let index = 0; index < badges.length; index++) {
 		const badge = badges[index];
@@ -87,8 +84,6 @@ export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 			x,
 			y: badge.top,
 			width,
-			height: boxHeight,
-			targetY: badge.targetY,
 			text: indicator.formatDisplayValue(badge.value),
 			color: badge.color
 		});

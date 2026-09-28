@@ -1,7 +1,7 @@
 // YAxis.js - Handles y-axis rendering for charts and indicators
 
 import { generateInteriorTicks } from '../utils/axisTicks.js';
-import { drawAxisValueLabel } from './AxisValueLabel.js';
+import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from './AxisValueLabel.js';
 
 export class YAxis {
 	constructor(options = {}) {
@@ -249,14 +249,11 @@ export class YAxis {
 
 			drawAxisValueLabel(ctx, {
 				x,
-				y: currentY - 10,
+				y: currentY - AXIS_VALUE_LABEL_HEIGHT / 2,
 				width: this.width,
-				targetY: currentY,
 				text: this.formatValue(this.currentValue, formatOptions),
 				color: this.currentPriceBoxColor,
-				textColor: this.currentPriceTextColor,
-				fontSize: this.fontSize,
-				fontFamily: this.fontFamily
+				textColor: this.currentPriceTextColor
 			});
 
 			// Reset text alignment for other labels
