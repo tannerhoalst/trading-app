@@ -1,6 +1,6 @@
 export { FundingIndicator } from './FundingIndicator.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
-import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from '../AxisValueLabel.js';
+import { drawAxisValuePointer } from '../AxisValuePointer.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 export const CVD_SERIES = [
@@ -35,28 +35,10 @@ function renderTrace(indicator, ctx, visible, field, color, y, height) {
 
 export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 	if (height <= 0) return;
-	const badges = values
-		.filter(({ value }) => value !== null)
-		.map((badge) => ({ ...badge, targetY: indicator.valueToPaneY(badge.value, y, height) }))
-		.sort((left, right) => left.targetY - right.targetY);
-	const gap = 2;
-	const boxHeight = AXIS_VALUE_LABEL_HEIGHT;
-	// Keep readings legible when values meet, including at pane edges.
-	for (let index = 0; index < badges.length; index++) {
-		const badge = badges[index];
-		badge.top = Math.max(
-			y,
-			badge.targetY - boxHeight / 2,
-			index > 0 ? badges[index - 1].top + boxHeight + gap : y
-		);
-	}
-	for (let index = badges.length - 1; index >= 0; index--) {
-		badges[index].top = Math.min(
-			badges[index].top,
-			(index + 1 < badges.length ? badges[index + 1].top - gap : y + height) - boxHeight
-		);
-	}
 	ctx.save();
+	ctx.beginPath();
+	ctx.rect(x, y, width, height);
+	ctx.clip();
 	ctx.fillStyle = '#0E1013';
 	ctx.fillRect(x, y, width, height);
 	ctx.fillStyle = '#808080';
@@ -70,20 +52,19 @@ export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 		})),
 		{
 			top: y,
-			bottom: y + height,
-			blockedRanges: badges.map(({ top }) => ({ min: top - 7, max: top + boxHeight + 7 }))
+			bottom: y + height
 		}
 	);
 	for (const label of labels) {
 		ctx.fillText(indicator.formatDisplayValue(label.value), x + width - 5, label.y);
 	}
-	for (const badge of badges) {
-		drawAxisValueLabel(ctx, {
-			x,
-			y: badge.top,
-			width,
-			text: indicator.formatDisplayValue(badge.value),
-			color: badge.color
+	for (const [index, marker] of values.entries()) {
+		if (!Number.isFinite(marker.value)) continue;
+		// Horizontal slots keep nearby markers visible without shifting their values.
+		drawAxisValuePointer(ctx, {
+			x: x + index * 9,
+			y: indicator.valueToPaneY(marker.value, y, height),
+			color: marker.color
 		});
 	}
 	ctx.restore();
@@ -156,14 +137,7 @@ export class AggregateCvdIndicator extends SignedFlowIndicator {
 			if (value === null) continue;
 			const pointerY = this.valueToPaneY(value, y, height);
 			// Separate horizontal slots keep both colors visible when the values coincide.
-			const pointerX = x + index * 9;
-			ctx.fillStyle = series.color;
-			ctx.beginPath();
-			ctx.moveTo(pointerX, pointerY);
-			ctx.lineTo(pointerX + 6, pointerY - 4);
-			ctx.lineTo(pointerX + 6, pointerY + 4);
-			ctx.closePath();
-			ctx.fill();
+			drawAxisValuePointer(ctx, { x: x + index * 9, y: pointerY, color: series.color });
 		}
 		ctx.restore();
 	}

@@ -1,5 +1,5 @@
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
-import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from '../AxisValueLabel.js';
+import { drawAxisValuePointer } from '../AxisValuePointer.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 const AXIS_STEPS = 4;
@@ -34,7 +34,6 @@ export class FundingIndicator extends IndicatorRenderer {
 		this.positiveColor = options.positiveColor || '#22c55e';
 		this.negativeColor = options.negativeColor || '#ef4444';
 		this.zeroColor = options.zeroColor || '#94a3b8';
-		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
 		this.minPercent = -0.01;
 		this.maxPercent = 0.01;
 	}
@@ -140,6 +139,11 @@ export class FundingIndicator extends IndicatorRenderer {
 	}
 
 	renderYAxis(ctx, x, y, width, height, bars) {
+		if (height <= 0) return;
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(x, y, width, height);
+		ctx.clip();
 		ctx.fillStyle = '#0E1013';
 		ctx.fillRect(x, y, width, height);
 		ctx.fillStyle = '#808080';
@@ -148,10 +152,6 @@ export class FundingIndicator extends IndicatorRenderer {
 		ctx.textBaseline = 'middle';
 		const latest = bars.at(-1)?.isLast === false ? null : bars.at(-1);
 		const desiredY = latest ? this.percentToPaneY(latest.percent, y, height) : null;
-		const boxHeight = AXIS_VALUE_LABEL_HEIGHT;
-		const boxY = Number.isFinite(desiredY)
-			? Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2))
-			: null;
 		const labels = selectSpacedAxisLabels(
 			generateInteriorTicks(this.minPercent, this.maxPercent, 5).map((value) => ({
 				value,
@@ -159,22 +159,20 @@ export class FundingIndicator extends IndicatorRenderer {
 			})),
 			{
 				top: y,
-				bottom: y + height,
-				blockedRanges: Number.isFinite(boxY) ? [{ min: boxY - 2, max: boxY + boxHeight + 2 }] : []
+				bottom: y + height
 			}
 		);
 		for (const label of labels) {
 			ctx.fillText(this.formatAxisValue(label.value), x + width - 5, label.y);
 		}
 
-		if (!latest || !Number.isFinite(boxY)) return;
-		drawAxisValueLabel(ctx, {
-			x,
-			y: boxY,
-			width,
-			text: this.formatAxisValue(latest.percent),
-			color: this.colorForValue(latest.percent),
-			textColor: this.valueBoxTextColor
-		});
+		if (latest && Number.isFinite(desiredY)) {
+			drawAxisValuePointer(ctx, {
+				x,
+				y: desiredY,
+				color: this.colorForValue(latest.percent)
+			});
+		}
+		ctx.restore();
 	}
 }
