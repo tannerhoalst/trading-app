@@ -15,8 +15,7 @@ function fieldValue(bar, field) {
 
 function renderTrace(indicator, ctx, visible, field, color, y, height) {
 	ctx.strokeStyle = color;
-	ctx.fillStyle = color;
-	ctx.lineWidth = 1.5;
+	ctx.lineWidth = 1;
 	ctx.beginPath();
 	let previous = false;
 	for (let index = 0; index < visible.data.length; index++) {
@@ -29,7 +28,6 @@ function renderTrace(indicator, ctx, visible, field, color, y, height) {
 		const pointY = indicator.valueToPaneY(value, y, height);
 		if (previous) ctx.lineTo(x, pointY);
 		else ctx.moveTo(x, pointY);
-		ctx.fillRect(x - 1, pointY - 1, 2, 2);
 		previous = true;
 	}
 	ctx.stroke();
@@ -136,19 +134,38 @@ export class AggregateCvdIndicator extends SignedFlowIndicator {
 	}
 
 	renderYAxis(ctx, x, y, width, height, bars) {
+		if (height <= 0) return;
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(x, y, width, height);
+		ctx.clip();
+		ctx.fillStyle = '#0E1013';
+		ctx.fillRect(x, y, width, height);
+		ctx.fillStyle = '#808080';
+		ctx.font = '11px monospace';
+		ctx.textAlign = 'right';
+		ctx.textBaseline = 'middle';
+		for (const value of [0, 50, 100]) {
+			const labelY = Math.max(y + 7, Math.min(y + height - 7, this.valueToPaneY(value, y, height)));
+			ctx.fillText(this.formatDisplayValue(value), x + width - 5, labelY);
+		}
+
 		const last = bars.at(-1);
-		renderValueAxis(
-			this,
-			ctx,
-			x,
-			y,
-			width,
-			height,
-			CVD_SERIES.map((series) => ({
-				...series,
-				value: this.normalizedValue(last, series.field)
-			}))
-		);
+		for (const [index, series] of CVD_SERIES.entries()) {
+			const value = this.normalizedValue(last, series.field);
+			if (value === null) continue;
+			const pointerY = this.valueToPaneY(value, y, height);
+			// Separate horizontal slots keep both colors visible when the values coincide.
+			const pointerX = x + index * 9;
+			ctx.fillStyle = series.color;
+			ctx.beginPath();
+			ctx.moveTo(pointerX, pointerY);
+			ctx.lineTo(pointerX + 6, pointerY - 4);
+			ctx.lineTo(pointerX + 6, pointerY + 4);
+			ctx.closePath();
+			ctx.fill();
+		}
+		ctx.restore();
 	}
 }
 
@@ -221,7 +238,7 @@ export class LiquidationsIndicator extends SignedFlowIndicator {
 			LIQUIDATION_SERIES.map((series) => ({
 				...series,
 				value: liquidationValue(last, series)
-			}))
+			})).filter(({ value }) => value !== 0)
 		);
 	}
 }
