@@ -8,7 +8,6 @@ Active data products:
 - Binance BTCUSDT perpetual OHLCV price candles
 - aggregate BTC open interest
 - aggregate perpetual and spot cumulative volume delta
-- OI-weighted aggregate perpetual premium against aggregate spot VWAP
 - aggregate deviation bands
 - aggregate open-interest profile
 - OI-weighted implied funding, normalized to eight hours

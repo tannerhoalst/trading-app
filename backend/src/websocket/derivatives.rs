@@ -447,6 +447,8 @@ fn parse_funding(venue: Venue, rate: &Value, info: &Value, now: u64) -> Option<F
     FundingObservation::new(rate, hours, now)
 }
 
+// Only the explicitly allowed USDT-margined BTC contracts enter these totals.
+// In particular, OKX broadcasts inverse swaps on the same subscription.
 fn parse_liquidations(venue: Venue, value: &Value, contract_btc: Option<f64>) -> Vec<Liquidation> {
     let mut events = Vec::new();
     let mut add =
@@ -925,6 +927,26 @@ mod tests {
         state.connections.insert(Venue::Okx, 180_002);
         state.sample(180_003);
         assert!(state.minutes[&180_000].metrics.liquidation_partial);
+    }
+
+    #[test]
+    fn coin_margined_liquidations_are_excluded() {
+        for instrument in ["BTCUSD_PERP", "BTCUSD_260925"] {
+            let message = json!({"e":"forceOrder","o":{"s":instrument,"S":"SELL","T":120000,"ap":"100","z":"2"}});
+            assert!(parse_liquidations(Venue::Binance, &message, None).is_empty());
+        }
+        for topic in ["allLiquidation.BTCUSD", "allLiquidation.BTCUSDT"] {
+            let message = json!({"topic":topic,"data":[{"s":"BTCUSD","S":"Buy","T":120000,"p":"100","v":"3"}]});
+            assert!(parse_liquidations(Venue::Bybit, &message, None).is_empty());
+        }
+        let message = json!({"arg":{"channel":"liquidation-orders"},"data":[
+            {"instId":"BTC-USD-SWAP","details":[{"posSide":"long","ts":"120000","bkPx":"100","sz":"999"}]},
+            {"instId":"BTC-USDT-SWAP","details":[{"posSide":"short","ts":"120000","bkPx":"100","sz":"200"}]}
+        ]});
+        let events = parse_liquidations(Venue::Okx, &message, Some(0.01));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].notional, 200.0);
+        assert_eq!(events[0].side, LiquidatedSide::Short);
     }
 
     #[test]

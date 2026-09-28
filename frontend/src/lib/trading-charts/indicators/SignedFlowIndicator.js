@@ -46,6 +46,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 			yAxisWidth: options.rightMargin || 80,
 			...options
 		});
+		this.showMidline = options.showMidline ?? true;
 		this.fixedRange = options.fixedRange ?? null;
 		this.decimalValues = options.decimalValues ?? false;
 		this.valueBoxColor = options.valueBoxColor || '#155e75';
@@ -111,6 +112,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 		ctx.rect(x, y, width, height);
 		ctx.clip();
 		for (const value of this.axisValues()) {
+			if (!this.showMidline && value === (this.currentMin + this.currentMax) / 2) continue;
 			const isZero = Math.abs(value) < Number.EPSILON;
 			ctx.strokeStyle = isZero ? 'rgba(148, 163, 184, 0.34)' : 'rgba(148, 163, 184, 0.11)';
 			ctx.lineWidth = 1;

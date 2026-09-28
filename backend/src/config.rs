@@ -32,7 +32,6 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AggregationConfig {
-    pub spot_vwap_window_secs: u64,
     pub stale_after_secs: u64,
     pub open_interest_stale_after_secs: u64,
     pub publish_interval_ms: u64,
@@ -52,7 +51,6 @@ pub struct AggregationConfig {
 impl Default for AggregationConfig {
     fn default() -> Self {
         Self {
-            spot_vwap_window_secs: 60,
             stale_after_secs: 15,
             open_interest_stale_after_secs: 120,
             publish_interval_ms: 1_000,
@@ -500,8 +498,7 @@ impl Config {
                 "Binance reconnect, heartbeat, timeout, and backfill settings must be positive and internally consistent".to_string(),
             ));
         }
-        if self.aggregation.spot_vwap_window_secs == 0
-            || self.aggregation.stale_after_secs == 0
+        if self.aggregation.stale_after_secs == 0
             || self.aggregation.open_interest_stale_after_secs < self.aggregation.stale_after_secs
             || self.aggregation.publish_interval_ms == 0
             || self.aggregation.reconnect_delay_ms == 0

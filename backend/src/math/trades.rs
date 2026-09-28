@@ -1,9 +1,10 @@
 use crate::math::types::{
-    Candle, DataProvenance, DeviationBand, HistoricalMinute, MetricSource, TotalData, UsdPremium,
+    Candle, DataProvenance, DeviationBand, HistoricalMinute, MetricSource, OpenInterestOhlc,
+    TotalData,
 };
 use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 4;
 
@@ -75,6 +76,7 @@ pub struct EnhancedCandlestickBuilder {
     session_start: NaiveTime,
     active_session_start_ms: u64,
     latest_open_interest: f64,
+    open_interest_candles: BTreeMap<u64, OpenInterestOhlc>,
     cumulative_perp_cvd: f64,
     cumulative_spot_cvd: f64,
     cvd_current_interval: Option<u64>,
@@ -108,6 +110,7 @@ impl EnhancedCandlestickBuilder {
             session_start: config.weekly_session_start_utc,
             active_session_start_ms: 0,
             latest_open_interest: 0.0,
+            open_interest_candles: BTreeMap::new(),
             cumulative_perp_cvd: 0.0,
             cumulative_spot_cvd: 0.0,
             cvd_current_interval: None,
@@ -150,9 +153,9 @@ impl EnhancedCandlestickBuilder {
                 candle: minute.candle.clone(),
                 bands: DeviationBand::default(),
                 open_interest: 0.0,
+                open_interest_ohlc: None,
                 cumulative_perp_volume_delta: 0.0,
                 cumulative_spot_volume_delta: 0.0,
-                premium: UsdPremium::default(),
                 derivatives: Default::default(),
                 provenance: DataProvenance {
                     candle: MetricSource::FuturesKline,
@@ -175,6 +178,11 @@ impl EnhancedCandlestickBuilder {
         self.seed_price_history(&candles);
         if latest.provenance.open_interest.is_available() {
             self.latest_open_interest = latest.open_interest;
+            if let Some(ohlc) = latest.open_interest_ohlc {
+                self.open_interest_candles
+                    .entry(latest.candle_open_time)
+                    .or_insert(ohlc);
+            }
         }
         if latest.provenance.perp_cvd.is_available() {
             self.cumulative_perp_cvd = latest.cumulative_perp_volume_delta;
@@ -184,10 +192,29 @@ impl EnhancedCandlestickBuilder {
         }
     }
 
-    pub fn update_open_interest(&mut self, open_interest: f64) {
-        if open_interest.is_finite() && open_interest > 0.0 {
-            self.latest_open_interest = open_interest;
+    pub fn update_open_interest(&mut self, value: f64, time_ms: u64) -> Option<OpenInterestOhlc> {
+        if !value.is_finite() || value <= 0.0 {
+            return None;
         }
+        let minute = time_ms / 60_000 * 60;
+        if self
+            .open_interest_candles
+            .last_key_value()
+            .is_some_and(|(&last, _)| minute < last)
+        {
+            return None;
+        }
+        let candle = self
+            .open_interest_candles
+            .entry(minute)
+            .or_insert_with(|| OpenInterestOhlc::new(value));
+        candle.observe(value);
+        let result = *candle;
+        self.latest_open_interest = value;
+        while self.open_interest_candles.len() > 3 {
+            self.open_interest_candles.pop_first();
+        }
+        Some(result)
     }
 
     #[must_use]
@@ -384,10 +411,13 @@ impl EnhancedCandlestickBuilder {
             current_time: current_unix_time(),
             candle,
             bands: self.last_computed_bands.clone(),
-            open_interest: self.latest_open_interest,
+            open_interest: self
+                .open_interest_candles
+                .get(&candle_open_time)
+                .map_or(self.latest_open_interest, |candle| candle.close),
+            open_interest_ohlc: self.open_interest_candles.get(&candle_open_time).copied(),
             cumulative_perp_volume_delta: perp_cvd,
             cumulative_spot_volume_delta: spot_cvd,
-            premium: UsdPremium::default(),
             derivatives: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::LiveStream,
@@ -403,7 +433,6 @@ impl EnhancedCandlestickBuilder {
                 },
                 perp_cvd: MetricSource::LiveStream,
                 spot_cvd: MetricSource::LiveStream,
-                premium: MetricSource::Unavailable,
             },
         }
     }
@@ -518,6 +547,42 @@ fn current_unix_time() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_interest_candles_preserve_extremes_and_minute_boundaries() {
+        let mut builder = EnhancedCandlestickBuilder::new(60);
+        for value in [100.0, 120.0, 90.0, 110.0] {
+            builder.update_open_interest(value, 120_000).unwrap();
+        }
+        let first = builder.open_interest_candles[&120];
+        assert_eq!(
+            first,
+            OpenInterestOhlc {
+                open: 100.0,
+                high: 120.0,
+                low: 90.0,
+                close: 110.0
+            }
+        );
+        let next = builder.update_open_interest(150.0, 180_000).unwrap();
+        assert_eq!(next, OpenInterestOhlc::new(150.0));
+        assert_eq!(builder.open_interest_candles[&120], first);
+        assert!(builder.update_open_interest(f64::NAN, 180_000).is_none());
+        assert!(builder.update_open_interest(500.0, 120_000).is_none());
+        let mut row = builder.row(120, Candle::default());
+        assert_eq!(row.open_interest, 110.0);
+        assert_eq!(row.open_interest_ohlc, Some(first));
+        row.provenance.open_interest = MetricSource::LiveStream;
+        let encoded = serde_json::to_string(&row).unwrap();
+        let decoded: TotalData = serde_json::from_str(&encoded).unwrap();
+        let mut restored = EnhancedCandlestickBuilder::new(60);
+        restored.seed_enriched_history(&[decoded]);
+        let updated = restored.update_open_interest(105.0, 120_001).unwrap();
+        assert_eq!(updated.open, 100.0);
+        assert_eq!(updated.high, 120.0);
+        assert_eq!(updated.low, 90.0);
+        assert_eq!(updated.close, 105.0);
+    }
 
     #[test]
     fn secondary_trades_update_cvd_without_repricing_primary_candle() {

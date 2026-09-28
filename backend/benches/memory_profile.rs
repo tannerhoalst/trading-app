@@ -1,5 +1,5 @@
 use backend::math::rolling_week::RollingWeeklyData;
-use backend::math::types::{Candle, DataProvenance, DeviationBand, TotalData, UsdPremium};
+use backend::math::types::{Candle, DataProvenance, DeviationBand, TotalData};
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ fn make_total_data(timestamp: u64) -> TotalData {
             inner_lower: 0.0,
         },
         open_interest: 0.0,
-        premium: UsdPremium::default(),
+        open_interest_ohlc: None,
         derivatives: Default::default(),
         cumulative_perp_volume_delta: 0.0,
         cumulative_spot_volume_delta: 0.0,

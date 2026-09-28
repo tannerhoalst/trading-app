@@ -3,9 +3,9 @@ import { DERIVATIVE_FIELDS } from '../protocol/marketDataClient.js';
 const INDICATOR_FIELDS = [
 	...DERIVATIVE_FIELDS,
 	'openInterest',
+	'openInterestOhlc',
 	'perpCvd',
 	'spotCvd',
-	'premium',
 	'vwap',
 	'bandStd',
 	'upperBand',
@@ -144,10 +144,10 @@ export class DataSeries {
 			low: row.candle?.low ?? row.low,
 			close: row.candle?.close ?? row.close,
 			volume: row.candle?.volume ?? row.volume ?? 0,
+			openInterestOhlc: row.open_interest_ohlc ?? row.openInterestOhlc ?? null,
 			openInterest: row.open_interest ?? row.openInterest ?? null,
 			perpCvd: row.cumulative_perp_volume_delta ?? row.perpCvd ?? null,
 			spotCvd: row.cumulative_spot_volume_delta ?? row.spotCvd ?? null,
-			premium: row.premium?.basis_bps ?? row.premium ?? null,
 			vwap: row.bands?.vwap ?? row.vwap ?? null,
 			bandStd: row.bands?.std ?? row.bandStd ?? null,
 			upperBand: row.bands?.outer_upper ?? row.upperBand ?? null,
@@ -191,8 +191,7 @@ export class DataSeries {
 					isPlaceholder: true,
 					openInterest: previous.openInterest,
 					perpCvd: previous.perpCvd,
-					spotCvd: previous.spotCvd,
-					premium: previous.premium
+					spotCvd: previous.spotCvd
 				};
 				for (const field of INDICATOR_FIELDS) {
 					if (!(field in placeholder)) placeholder[field] = previous[field] ?? null;

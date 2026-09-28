@@ -1,3 +1,5 @@
+import { openInterestCandle } from './openInterest.js';
+
 export const TIMEFRAMES = {
 	'1m': 60,
 	'5m': 300,
@@ -14,7 +16,6 @@ const CLOSING_FIELDS = [
 	'openInterest',
 	'perpCvd',
 	'spotCvd',
-	'premium',
 	'vwap',
 	'bandStd',
 	'upperBand',
@@ -46,6 +47,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				volume: candle.volume || 0
 			};
 			for (const field of CLOSING_FIELDS) aggregate[field] = candle[field] ?? null;
+			aggregate.openInterestOhlc = openInterestCandle(candle);
 			aggregate.fundingRate = candle.fundingRate ?? null;
 			aggregate.fundingVenues = candle.fundingVenues ?? 0;
 			aggregate.liquidations = candle.liquidations ?? null;
@@ -61,6 +63,18 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			aggregate.lastMinute = candle.time;
 			grouped.set(time, aggregate);
 			continue;
+		}
+		const oi = openInterestCandle(candle);
+		if (oi) {
+			const previous = current.openInterestOhlc;
+			current.openInterestOhlc = previous
+				? {
+						open: previous.open,
+						high: Math.max(previous.high, oi.high),
+						low: Math.min(previous.low, oi.low),
+						close: oi.close
+					}
+				: oi;
 		}
 		current.high = Math.max(current.high, candle.high);
 		current.low = Math.min(current.low, candle.low);

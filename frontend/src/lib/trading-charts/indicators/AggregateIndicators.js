@@ -1,21 +1,14 @@
-import { PremiumIndicator } from './PremiumIndicator.js';
+export { FundingIndicator } from './FundingIndicator.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 export const CVD_SERIES = [
 	{ field: 'spotCvd', label: 'Spot', color: '#3b82f6' },
-	{ field: 'perpCvd', label: 'Perp', color: '#ef4444' },
-	{ field: 'combinedCvd', label: 'Sum', color: '#facc15' }
+	{ field: 'perpCvd', label: 'Perp', color: '#ef4444' }
 ];
 
-export function combinedCvd(bar) {
-	return Number.isFinite(bar?.spotCvd) && Number.isFinite(bar?.perpCvd)
-		? bar.spotCvd + bar.perpCvd
-		: null;
-}
-
 function fieldValue(bar, field) {
-	const value = field === 'combinedCvd' ? combinedCvd(bar) : bar?.[field];
+	const value = bar?.[field];
 	return Number.isFinite(value) ? value : null;
 }
 
@@ -26,7 +19,7 @@ function renderTrace(indicator, ctx, visible, field, color, y, height) {
 	ctx.beginPath();
 	let previous = false;
 	for (let index = 0; index < visible.data.length; index++) {
-		const value = fieldValue(visible.data[index], field);
+		const value = indicator.normalizedValue(visible.data[index], field);
 		const x = indicator.timeScale.indexToX((visible.fromIndex ?? 0) + index);
 		if (value === null || !Number.isFinite(x)) {
 			previous = false;
@@ -41,7 +34,7 @@ function renderTrace(indicator, ctx, visible, field, color, y, height) {
 	ctx.stroke();
 }
 
-function renderValueAxis(indicator, ctx, x, y, width, height, values) {
+export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 	if (height <= 0) return;
 	const badges = values
 		.filter(({ value }) => value !== null)
@@ -90,7 +83,7 @@ function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 		ctx.lineTo(x + 6, badge.top + boxHeight / 2 + 4);
 		ctx.closePath();
 		ctx.fill();
-		ctx.fillStyle = badge.field === 'combinedCvd' ? '#111827' : '#ffffff';
+		ctx.fillStyle = '#ffffff';
 		ctx.font = 'bold 10px monospace';
 		ctx.textAlign = 'center';
 		ctx.fillText(
@@ -102,16 +95,37 @@ function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 	ctx.restore();
 }
 
-export class CombinedCvdIndicator extends SignedFlowIndicator {
+export class AggregateCvdIndicator extends SignedFlowIndicator {
 	constructor(options = {}) {
-		super({ ...options, field: 'combinedCvd', valueBoxColor: '#854d0e' });
+		super({ ...options, field: 'spotCvd', showMidline: false });
+		this.seriesRanges = new Map();
+		this.currentMin = 0;
+		this.currentMax = 100;
 		this.name = 'Aggregate CVD';
 	}
 
 	updateRange() {
 		const bars = this.timeScale?.getVisibleData()?.data ?? [];
-		const values = bars.flatMap((bar) => CVD_SERIES.map(({ field }) => fieldValue(bar, field)));
-		super.updateRange(values);
+		this.currentMin = 0;
+		this.currentMax = 100;
+		for (const { field } of CVD_SERIES) {
+			const values = bars.map((bar) => fieldValue(bar, field)).filter(Number.isFinite);
+			this.seriesRanges.set(
+				field,
+				values.length ? { min: Math.min(...values), max: Math.max(...values) } : null
+			);
+		}
+	}
+
+	normalizedValue(bar, field) {
+		const value = fieldValue(bar, field);
+		const range = this.seriesRanges.get(field);
+		if (value === null || !range) return null;
+		return range.max === range.min ? 50 : ((value - range.min) / (range.max - range.min)) * 100;
+	}
+
+	formatDisplayValue(value) {
+		return `${value.toFixed(0)}%`;
 	}
 
 	renderValues(ctx, x, y, width, height, visible) {
@@ -136,28 +150,9 @@ export class CombinedCvdIndicator extends SignedFlowIndicator {
 			height,
 			CVD_SERIES.map((series) => ({
 				...series,
-				value: fieldValue(last, series.field)
+				value: this.normalizedValue(last, series.field)
 			}))
 		);
-	}
-}
-
-export class FundingIndicator extends PremiumIndicator {
-	constructor(options = {}) {
-		super({ ...options, field: 'fundingRate', positiveColor: '#22c55e', negativeColor: '#ef4444' });
-		this.name = 'Aggregate Implied Funding';
-	}
-
-	readBasisPoints(bar) {
-		return Number.isFinite(bar?.fundingRate) ? bar.fundingRate * 10000 : null;
-	}
-
-	formatDisplayValue(value) {
-		return `${value > 0 ? '+' : ''}${(value * 100).toFixed(4)}%`;
-	}
-
-	formatAxisValue(percent) {
-		return this.formatDisplayValue(percent / 100);
 	}
 }
 
@@ -173,7 +168,7 @@ function liquidationValue(bar, series) {
 
 export class LiquidationsIndicator extends SignedFlowIndicator {
 	constructor(options = {}) {
-		super({ ...options, field: 'liquidations', valueBoxColor: '#15803d' });
+		super({ ...options, field: 'liquidations', valueBoxColor: '#15803d', showMidline: false });
 		this.name = 'Aggregate Liquidations';
 	}
 

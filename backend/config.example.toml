@@ -26,7 +26,6 @@ pong_timeout_secs = 10
 max_backfill_window_ms = 3600000
 
 [aggregation]
-spot_vwap_window_secs = 60
 stale_after_secs = 15
 open_interest_stale_after_secs = 120  # OI is a slower level feed; do not apply the price timeout
 publish_interval_ms = 1000

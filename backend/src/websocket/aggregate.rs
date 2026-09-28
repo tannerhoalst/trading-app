@@ -91,7 +91,6 @@ struct ParsedUpdates {
 pub async fn start_aggregate_streams(ctx: Arc<BinanceContext>) {
     info!(
         venues = "binance,bybit,okx,hyperliquid",
-        spot_vwap_window_secs = ctx.aggregation.spot_vwap_window_secs,
         "Starting aggregate BTC market-data streams"
     );
 
@@ -344,7 +343,7 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
     let mut interval =
         tokio::time::interval(Duration::from_millis(ctx.aggregation.publish_interval_ms));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut last_open_interest = None::<f64>;
+    let mut last_open_interest = None::<(u64, f64)>;
     let mut last_profile_venue_mask = None::<u8>;
     let mut announced = false;
     loop {
@@ -364,8 +363,6 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
         let Some(snapshot) = snapshot else {
             continue;
         };
-        metrics::gauge!("aggregate_venue_coverage", "leg" => "spot")
-            .set(snapshot.spot_venue_count as f64);
         metrics::gauge!("aggregate_venue_coverage", "leg" => "perpetual")
             .set(snapshot.perp_venue_count as f64);
         metrics::gauge!("aggregate_venue_coverage", "leg" => "open_interest")
@@ -393,12 +390,9 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
             )
             .set(if observation.fresh { 1.0 } else { 0.0 });
         }
-        metrics::gauge!("aggregate_spot_vwap").set(snapshot.spot_vwap);
         metrics::gauge!("aggregate_perpetual_price").set(snapshot.oi_weighted_perp_price);
-        metrics::gauge!("aggregate_premium_basis_points").set(snapshot.premium_basis_bps);
         if !announced {
             info!(
-                spot_venues = snapshot.spot_venue_count,
                 perp_venues = snapshot.perp_venue_count,
                 open_interest_venues = snapshot.open_interest_venue_count,
                 "Aggregate BTC indicators are live"
@@ -417,26 +411,30 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
         }
 
         let candle_open_time = (now / 60_000) * 60;
-        let oi_changed = last_open_interest
-            .is_none_or(|previous| (previous - snapshot.open_interest_btc).abs() > 0.000_001);
+        let oi_changed = last_open_interest.is_none_or(|(minute, previous)| {
+            minute != candle_open_time || (previous - snapshot.open_interest_btc).abs() > 0.000_001
+        });
         if oi_changed {
-            {
-                let mut builder = ctx.builder.lock().await;
-                builder.update_open_interest(snapshot.open_interest_btc);
+            let ohlc = ctx
+                .builder
+                .lock()
+                .await
+                .update_open_interest(snapshot.open_interest_btc, now);
+            if let Some(ohlc) = ohlc {
+                ctx.buffer
+                    .lock()
+                    .await
+                    .update_open_interest_for_candle(candle_open_time, ohlc);
+                let message = WebSocketMessage::OpenInterestUpdate {
+                    time: super::binance::wire_time(candle_open_time),
+                    value: snapshot.open_interest_btc,
+                    ohlc,
+                };
+                if let Ok(json) = message.to_json() {
+                    let _ = ctx.live_tx.send(json);
+                }
+                last_open_interest = Some((candle_open_time, snapshot.open_interest_btc));
             }
-            {
-                let mut buffer = ctx.buffer.lock().await;
-                buffer
-                    .update_open_interest_for_candle(candle_open_time, snapshot.open_interest_btc);
-            }
-            let message = WebSocketMessage::OpenInterestUpdate {
-                time: super::binance::wire_time(candle_open_time),
-                value: snapshot.open_interest_btc,
-            };
-            if let Ok(json) = message.to_json() {
-                let _ = ctx.live_tx.send(json);
-            }
-            last_open_interest = Some(snapshot.open_interest_btc);
         }
 
         let profile_snapshot = {
@@ -457,27 +455,6 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
         };
         if let Some(profile) = profile_snapshot {
             let message = WebSocketMessage::OpenInterestProfileUpdate { profile };
-            if let Ok(json) = message.to_json() {
-                let _ = ctx.live_tx.send(json);
-            }
-        }
-
-        let premium = {
-            let mut buffer = ctx.buffer.lock().await;
-            buffer.update_usd_premium_for_candle(
-                candle_open_time,
-                snapshot.premium_basis_bps,
-                snapshot.oi_weighted_perp_price,
-                snapshot.spot_vwap,
-            )
-        };
-        if let Some(premium) = premium {
-            let message = WebSocketMessage::PremiumUpdate {
-                time: super::binance::wire_time(candle_open_time),
-                basis_bps: premium.basis_bps,
-                perp_price: premium.perp_price,
-                spot_price: premium.spot_price,
-            };
             if let Ok(json) = message.to_json() {
                 let _ = ctx.live_tx.send(json);
             }

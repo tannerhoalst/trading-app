@@ -129,14 +129,9 @@ pub fn init_metrics() {
         "aggregate_open_interest_updates_total",
         "Accepted and rejected open-interest observations by venue"
     );
-    describe_gauge!("aggregate_spot_vwap", "Aggregate BTC spot VWAP in USDT");
     describe_gauge!(
         "aggregate_perpetual_price",
         "Open-interest-weighted aggregate BTC perpetual price in USDT"
-    );
-    describe_gauge!(
-        "aggregate_premium_basis_points",
-        "Aggregate BTC perpetual premium relative to spot in basis points"
     );
     describe_histogram!("candle_completion_time", "Time to complete a candle");
 }

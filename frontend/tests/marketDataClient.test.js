@@ -36,13 +36,13 @@ test('historical rows expose only active aggregate indicators', () => {
 	assert.equal(bar.openInterest, 999);
 	assert.equal(bar.perpCvd, 750);
 	assert.equal(bar.spotCvd, null);
-	assert.equal(bar.premium, -4.5);
+	assert.equal('premium' in bar, false);
 	assert.equal(bar.bandStd, 2.25);
 });
 
 test('late history preserves live bars and consumes pending indicator updates', () => {
 	const pending = new Map([
-		[1000, { openInterest: 12, premium: -3 }],
+		[1000, { openInterest: 12 }],
 		[3000, { openInterest: 99 }]
 	]);
 	const merged = mergeHistoricalAndLiveBars(
@@ -76,7 +76,6 @@ test('late history preserves live bars and consumes pending indicator updates', 
 	assert.equal(merged[0].close, 102);
 	assert.equal(merged[0].perpCvd, 50);
 	assert.equal(merged[0].openInterest, 12);
-	assert.equal(merged[0].premium, -3);
 	assert.equal(merged[1].time, 2000);
 	assert.deepEqual(Array.from(pending.keys()), [3000]);
 });

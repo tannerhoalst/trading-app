@@ -18,8 +18,7 @@ test('aggregation uses closing aggregate indicator observations', () => {
 				volume: 1,
 				openInterest: 10,
 				perpCvd: 20,
-				spotCvd: 60,
-				premium: -3.5
+				spotCvd: 60
 			},
 			{
 				time: 60_000,
@@ -30,8 +29,7 @@ test('aggregation uses closing aggregate indicator observations', () => {
 				volume: 2,
 				openInterest: 12,
 				perpCvd: -20,
-				spotCvd: 40,
-				premium: 2.25
+				spotCvd: 40
 			}
 		],
 		'5m'
@@ -49,7 +47,6 @@ test('aggregation uses closing aggregate indicator observations', () => {
 	assert.equal(result.openInterest, 12);
 	assert.equal(result.perpCvd, -20);
 	assert.equal(result.spotCvd, 40);
-	assert.equal(result.premium, 2.25);
 	assert.equal('perpDelta' in result, false);
 });
 

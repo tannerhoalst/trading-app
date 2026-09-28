@@ -9,7 +9,7 @@ evidence are complete—not merely that an initial implementation exists.
 
 - [x] Collect Binance BTCUSDT spot and perpetual live market data.
 - [x] Build one-minute perpetual candle state.
-- [x] Calculate aggregate spot/perpetual CVD, open interest, premium, VWAP bands, and
+- [x] Calculate aggregate spot/perpetual CVD, open interest, VWAP bands, and
   open-interest profile.
 - [x] Attach field-level provenance and stale/unavailable behavior to historical/live metrics.
 - [x] Persist raw spot and futures trades and completed live minutes.

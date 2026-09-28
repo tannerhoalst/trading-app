@@ -12,7 +12,6 @@
 	} from '$lib/utils/timeframeAggregator.js';
 	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
 	import { DEFAULT_CANDLE_COLOR_MODE } from '$lib/utils/candleColors.js';
-	import { validatedPremiumBasisPoints } from '$lib/utils/premium.js';
 	import {
 		MarketDataClient,
 		derivativeMetricsToBar,
@@ -97,7 +96,6 @@
 			openInterest: existing?.openInterest ?? previous?.openInterest ?? null,
 			perpCvd: existing?.perpCvd ?? previous?.perpCvd ?? null,
 			spotCvd: existing?.spotCvd ?? previous?.spotCvd ?? null,
-			premium: existing?.premium ?? previous?.premium ?? null,
 			fundingRate: existing?.fundingRate ?? null,
 			fundingVenues: existing?.fundingVenues ?? 0,
 			liquidations: existing?.liquidations ?? null,
@@ -184,7 +182,8 @@
 			updateIndicators(time, derivativeMetricsToBar(payload));
 		} else if (payload.type === 'oi') {
 			const value = Number(payload.value);
-			if (Number.isFinite(value)) updateIndicators(time, { openInterest: value });
+			if (Number.isFinite(value))
+				updateIndicators(time, { openInterest: value, openInterestOhlc: payload.ohlc ?? null });
 		} else if (payload.type === 'cvd') {
 			const perpCvd = Number(payload.perp_cvd);
 			const spotCvd = Number(payload.spot_cvd);
@@ -192,13 +191,6 @@
 				perpCvd: Number.isFinite(perpCvd) ? perpCvd : null,
 				spotCvd: Number.isFinite(spotCvd) ? spotCvd : null
 			});
-		} else if (payload.type === 'premium') {
-			const premium = validatedPremiumBasisPoints(
-				payload.basis_bps,
-				payload.perp_price,
-				payload.spot_price
-			);
-			if (premium !== null) updateIndicators(time, { premium });
 		} else if (payload.type === 'bands') {
 			updateIndicators(time, {
 				vwap: Number(payload.vwap),
@@ -261,9 +253,7 @@
 				usSessionRangeEnabled,
 				lastPriceEnabled,
 				openInterestColor: '#38bdf8',
-				openInterestWidth: 1.25,
-				premiumPositiveColor: '#ef4444',
-				premiumNegativeColor: '#22c55e'
+				openInterestWidth: 1.25
 			});
 			overlayInstance = new OverlayCanvasV2(overlayCanvas, chartInstance);
 			overlayInstance.setCrosshairEnabled(crosshairEnabled);

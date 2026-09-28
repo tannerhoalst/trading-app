@@ -66,28 +66,18 @@ struct TimedValue {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct VenueState {
-    spot: TimedValue,
     perpetual: TimedValue,
     open_interest_btc: TimedValue,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct SpotBucket {
-    base_volume_btc: f64,
-    quote_volume: f64,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct AggregateSnapshot {
-    pub spot_vwap: f64,
     pub oi_weighted_perp_price: f64,
     /// OI-weighted mean squared venue price for deviation-band moments.
     pub perp_price_second_moment: f64,
     pub open_interest_btc: f64,
     /// OI represented by venues that also have a fresh perpetual price for profile placement.
     pub profile_open_interest_btc: f64,
-    pub premium_basis_bps: f64,
-    pub spot_venue_count: usize,
     pub perp_venue_count: usize,
     pub open_interest_venue_count: usize,
     pub open_interest_venue_mask: u8,
@@ -105,31 +95,22 @@ pub struct VenueOpenInterestSnapshot {
 
 /// Normalized live state shared by all public exchange adapters.
 ///
-/// Each venue's rolling spot VWAP and latest perpetual price are weighted by fresh BTC open
-/// interest. Trade volume only weights trades within an individual venue's spot VWAP.
+/// Perpetual prices are weighted by fresh BTC open interest for deviation bands and the OI profile.
 pub struct MarketAggregator {
     states: BTreeMap<Venue, VenueState>,
-    spot_buckets: BTreeMap<(u64, Venue), SpotBucket>,
-    spot_vwap_window_ms: u64,
     stale_after_ms: u64,
     open_interest_stale_after_ms: u64,
 }
 
 impl MarketAggregator {
     #[must_use]
-    pub fn new(
-        spot_vwap_window_secs: u64,
-        stale_after_secs: u64,
-        open_interest_stale_after_secs: u64,
-    ) -> Self {
+    pub fn new(stale_after_secs: u64, open_interest_stale_after_secs: u64) -> Self {
         let states = Venue::ALL
             .into_iter()
             .map(|venue| (venue, VenueState::default()))
             .collect();
         Self {
             states,
-            spot_buckets: BTreeMap::new(),
-            spot_vwap_window_ms: spot_vwap_window_secs.saturating_mul(1_000),
             stale_after_ms: stale_after_secs.saturating_mul(1_000),
             open_interest_stale_after_ms: open_interest_stale_after_secs.saturating_mul(1_000),
         }
@@ -143,18 +124,7 @@ impl MarketAggregator {
             return false;
         };
         match trade.market {
-            MarketKind::Spot => {
-                if trade.timestamp_ms >= state.spot.timestamp_ms {
-                    state.spot = TimedValue {
-                        value: trade.price,
-                        timestamp_ms: trade.timestamp_ms,
-                    };
-                }
-                let second = trade.timestamp_ms / 1_000;
-                let bucket = self.spot_buckets.entry((second, trade.venue)).or_default();
-                bucket.base_volume_btc += trade.quantity_btc;
-                bucket.quote_volume += trade.price * trade.quantity_btc;
-            }
+            MarketKind::Spot => {}
             MarketKind::Perpetual => {
                 if trade.timestamp_ms >= state.perpetual.timestamp_ms {
                     state.perpetual = TimedValue {
@@ -164,7 +134,6 @@ impl MarketAggregator {
                 }
             }
         }
-        self.prune_spot_buckets(trade.timestamp_ms);
         true
     }
 
@@ -208,7 +177,6 @@ impl MarketAggregator {
     }
 
     pub fn snapshot(&mut self, now_ms: u64) -> Option<AggregateSnapshot> {
-        self.prune_spot_buckets(now_ms);
         let mut fresh_perpetual_prices = self
             .states
             .values()
@@ -218,45 +186,6 @@ impl MarketAggregator {
             })
             .collect::<Vec<_>>();
         let btc_reference_price = median(&mut fresh_perpetual_prices)?;
-        let cutoff_ms = now_ms.saturating_sub(self.spot_vwap_window_ms);
-        let cutoff_second = cutoff_ms / 1_000;
-        let mut venue_spot = BTreeMap::<Venue, SpotBucket>::new();
-        for (&(second, venue), bucket) in self.spot_buckets.range((cutoff_second, Venue::Binance)..)
-        {
-            if second.saturating_mul(1_000) > now_ms {
-                continue;
-            }
-            let Some(state) = self.states.get(&venue) else {
-                continue;
-            };
-            if !is_fresh(state.spot, now_ms, self.stale_after_ms)
-                || !price_matches_reference(state.spot.value, btc_reference_price)
-                || !is_fresh(
-                    state.open_interest_btc,
-                    now_ms,
-                    self.open_interest_stale_after_ms,
-                )
-            {
-                continue;
-            }
-            let total = venue_spot.entry(venue).or_default();
-            total.base_volume_btc += bucket.base_volume_btc;
-            total.quote_volume += bucket.quote_volume;
-        }
-        let mut spot_weight = 0.0;
-        let mut spot_weighted_price = 0.0;
-        for (venue, bucket) in &venue_spot {
-            let oi = self.states[venue].open_interest_btc.value;
-            if bucket.base_volume_btc > 0.0 {
-                spot_weighted_price += (bucket.quote_volume / bucket.base_volume_btc) * oi;
-                spot_weight += oi;
-            }
-        }
-        if spot_weight <= 0.0 {
-            return None;
-        }
-        let spot_vwap = spot_weighted_price / spot_weight;
-
         let mut total_oi = 0.0;
         let mut weighted_perp = 0.0;
         let mut weighted_perp_squared = 0.0;
@@ -295,25 +224,17 @@ impl MarketAggregator {
             return None;
         }
         let oi_weighted_perp_price = weighted_perp / weighted_perp_oi;
-        let premium_basis_bps = (oi_weighted_perp_price / spot_vwap - 1.0) * 10_000.0;
-        if !spot_vwap.is_finite()
-            || !oi_weighted_perp_price.is_finite()
-            || !premium_basis_bps.is_finite()
-            || !weighted_perp_squared.is_finite()
-        {
+        if !oi_weighted_perp_price.is_finite() || !weighted_perp_squared.is_finite() {
             return None;
         }
 
         let venue_open_interest = self.open_interest_snapshot(now_ms);
 
         Some(AggregateSnapshot {
-            spot_vwap,
             oi_weighted_perp_price,
             perp_price_second_moment: weighted_perp_squared / weighted_perp_oi,
             open_interest_btc: total_oi,
             profile_open_interest_btc: weighted_perp_oi,
-            premium_basis_bps,
-            spot_venue_count: venue_spot.len(),
             perp_venue_count: perp_venues,
             open_interest_venue_count: oi_venues,
             open_interest_venue_mask: oi_venue_mask,
@@ -340,13 +261,6 @@ impl MarketAggregator {
                 fresh: is_fresh(value, now_ms, self.open_interest_stale_after_ms),
             }
         })
-    }
-
-    fn prune_spot_buckets(&mut self, now_ms: u64) {
-        let oldest_second =
-            now_ms.saturating_sub(self.spot_vwap_window_ms.saturating_add(1_000)) / 1_000;
-        self.spot_buckets
-            .retain(|(second, _), _| *second >= oldest_second);
     }
 }
 
@@ -407,14 +321,13 @@ mod tests {
             ["binance", "bybit", "okx", "hyperliquid"]
         );
         let now = 1_000_000;
-        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        let mut aggregate = MarketAggregator::new(15, 120);
         for venue in Venue::ALL {
             assert!(aggregate.record_trade(trade(venue, MarketKind::Spot, 100.0, 1.0, now)));
             assert!(aggregate.update_perpetual_price(venue, 101.0, now));
             assert!(aggregate.update_open_interest(venue, 10.0, now));
         }
         let snapshot = aggregate.snapshot(now).unwrap();
-        assert_eq!(snapshot.spot_venue_count, 4);
         assert_eq!(snapshot.perp_venue_count, 4);
         assert_eq!(snapshot.open_interest_venue_count, 4);
         assert_eq!(snapshot.open_interest_btc, 40.0);
@@ -423,9 +336,9 @@ mod tests {
     }
 
     #[test]
-    fn spot_and_perpetual_prices_use_oi_instead_of_cross_venue_volume() {
+    fn perpetual_prices_use_oi_instead_of_cross_venue_volume() {
         let now = 1_000_000;
-        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        let mut aggregate = MarketAggregator::new(15, 120);
         assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
         assert!(aggregate.record_trade(trade(Venue::Bybit, MarketKind::Spot, 110.0, 999.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 104.0, now));
@@ -434,11 +347,8 @@ mod tests {
         assert!(aggregate.update_open_interest(Venue::Bybit, 3.0, now));
 
         let snapshot = aggregate.snapshot(now).expect("aggregate snapshot");
-        assert_eq!(snapshot.spot_vwap, 107.5);
         assert_eq!(snapshot.oi_weighted_perp_price, 107.0);
         assert!((snapshot.open_interest_btc - 4.0).abs() < f64::EPSILON);
-        assert!((snapshot.premium_basis_bps - (-46.511_627_906_976_93)).abs() < 1e-9);
-        assert_eq!(snapshot.spot_venue_count, 2);
         assert_eq!(snapshot.perp_venue_count, 2);
         assert_eq!(snapshot.open_interest_venue_count, 2);
         assert_eq!(snapshot.profile_open_interest_btc, 4.0);
@@ -451,7 +361,7 @@ mod tests {
     #[test]
     fn oi_weights_expire_and_future_observations_are_not_used_for_a_candle() {
         let now = 1_000_000;
-        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        let mut aggregate = MarketAggregator::new(15, 120);
         assert!(aggregate.update_open_interest(Venue::Binance, 10.0, now));
         assert!(aggregate.update_open_interest(Venue::Bybit, 20.0, now + 1));
         let current = aggregate.open_interest_snapshot(now);
@@ -463,7 +373,7 @@ mod tests {
 
     #[test]
     fn stale_venue_open_interest_is_excluded() {
-        let mut aggregate = MarketAggregator::new(60, 10, 10);
+        let mut aggregate = MarketAggregator::new(10, 10);
         let old = 1_000_000;
         let now = old + 20_000;
         assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
@@ -475,7 +385,7 @@ mod tests {
     #[test]
     fn profile_uses_only_open_interest_with_a_fresh_venue_price() {
         let now = 1_000_000;
-        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        let mut aggregate = MarketAggregator::new(15, 120);
         assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 101.0, now));
         assert!(aggregate.update_open_interest(Venue::Binance, 10.0, now));
@@ -491,38 +401,22 @@ mod tests {
     }
 
     #[test]
-    fn wrong_symbol_spot_price_cannot_corrupt_premium() {
+    fn perpetual_indicators_do_not_require_spot_trades() {
         let now = 1_000_000;
-        let mut aggregate = MarketAggregator::new(60, 15, 120);
-        assert!(aggregate.record_trade(trade(
-            Venue::Binance,
-            MarketKind::Spot,
-            80_000.0,
-            1.0,
-            now
-        )));
-        // Simulates accidentally subscribing to HYPE/USDC as though it were BTC/USDC.
-        assert!(aggregate.record_trade(trade(
-            Venue::Hyperliquid,
-            MarketKind::Spot,
-            30.0,
-            10_000.0,
-            now
-        )));
-        assert!(aggregate.update_perpetual_price(Venue::Binance, 79_960.0, now));
+        let mut aggregate = MarketAggregator::new(15, 120);
+        assert!(aggregate.update_perpetual_price(Venue::Binance, 80_000.0, now));
         assert!(aggregate.update_open_interest(Venue::Binance, 100.0, now));
-
-        let snapshot = aggregate.snapshot(now).expect("aggregate snapshot");
-        assert_eq!(snapshot.spot_vwap, 80_000.0);
-        assert_eq!(snapshot.spot_venue_count, 1);
-        assert!((snapshot.premium_basis_bps - (-5.0)).abs() < 1e-9);
+        let snapshot = aggregate.snapshot(now).expect("no spot dependency");
+        assert_eq!(snapshot.oi_weighted_perp_price, 80_000.0);
+        assert_eq!(snapshot.open_interest_btc, 100.0);
+        assert_eq!(snapshot.perp_price_second_moment, 80_000.0 * 80_000.0);
     }
 
     #[test]
     fn open_interest_uses_its_slower_freshness_window() {
         let observed_at = 1_000_000;
         let now = observed_at + 20_000;
-        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        let mut aggregate = MarketAggregator::new(15, 120);
         assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 101.0, now));
         assert!(aggregate.update_open_interest(Venue::Binance, 10.0, observed_at));
@@ -536,7 +430,7 @@ mod tests {
 
     #[test]
     fn older_open_interest_cannot_overwrite_a_live_observation() {
-        let mut aggregate = MarketAggregator::new(60, 15, 120);
+        let mut aggregate = MarketAggregator::new(15, 120);
         assert!(aggregate.update_open_interest(Venue::Binance, 100.0, 2_000));
         assert!(!aggregate.update_open_interest(Venue::Binance, 50.0, 1_000));
         assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, 2_000)));

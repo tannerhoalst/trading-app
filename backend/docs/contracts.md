@@ -10,18 +10,16 @@ Messages:
 - `protocol`: `{ schema_version, type, symbol, timestamp_unit }`
 - `historical`: `{ schema_version, type, count, data }`; omitted when no rows exist
 - `candle`: `{ time, open, high, low, close, volume }`
-- `oi`: `{ time, value }`
+- `oi`: `{ time, value, ohlc: { open, high, low, close } }`
 - `cvd`: `{ time, perp_cvd, spot_cvd }`
-- `premium`: `{ time, basis_bps, perp_price, spot_price }`
 - `derivatives`: `{ time, funding_rate, funding_venues, liquidations, long_liquidations, short_liquidations, liquidation_venues, liquidation_partial }`
 - `bands`: `{ time, vwap, std, outer_upper, outer_lower, inner_upper, inner_lower }`
 - `open_interest_profile`: aggregate profile metadata and bins
 - `system`: maintenance lifecycle events
 
-Historical minute rows contain `candle`, `bands`, `open_interest`,
-`cumulative_perp_volume_delta`, `cumulative_spot_volume_delta`, `premium`, `derivatives`, and `provenance`.
-Provenance is tracked independently for `candle`, `bands`, `open_interest`, `perp_cvd`, `spot_cvd`,
-and `premium`; `unavailable` values must remain blank in clients.
+Historical minute rows contain `candle`, `bands`, `open_interest`, optional `open_interest_ohlc`,
+`cumulative_perp_volume_delta`, `cumulative_spot_volume_delta`, `derivatives`, and `provenance`.
+Provenance is tracked independently for `candle`, `bands`, `open_interest`, optional `open_interest_ohlc`, `perp_cvd`, and `spot_cvd`; `unavailable` values must remain blank in clients.
 
 The historical `derivatives` object has the same fields as the live message except `time`.
 `funding_rate`, `liquidations`, `long_liquidations`, and `short_liquidations` are nullable; null is unavailable and zero is an observed zero.
@@ -33,10 +31,9 @@ absolute minute totals, including late corrections, so clients must replace rath
 ## Units
 
 - time: Unix milliseconds on the wire
-- price and premium reference prices: USDT per BTC
+- price: USDT per BTC
 - candle volume and CVD: USDT quote notional
 - open interest: BTC
-- premium: basis points (`100 bps = 1%`)
 - implied funding: decimal rate per eight hours (`0.0001 = 0.01%`), weighted by fresh BTC open interest at that minute
 - liquidations: total reported USD/USDT quote notional per minute (USD and USDT at parity)
 
@@ -59,3 +56,5 @@ payload only when at least one row exists.
 For new observed minutes, their sum equals `liquidations`. Older rows without direction keep null
 side totals. Clients plot shorts upward and longs downward; the negative plotting coordinate is
 not a negative stored amount. Multi-minute candles sum each side independently.
+
+Legacy premium fields in saved rows are ignored and are no longer calculated or published.

@@ -1,26 +1,12 @@
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
-import {
-	basisPointsToPercent,
-	formatPremiumPercent,
-	MAX_ABSOLUTE_PREMIUM_BASIS_POINTS
-} from '../../utils/premium.js';
 import { selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 const AXIS_STEPS = 4;
 const VERTICAL_PADDING = 5;
 
-function finitePremiumBasisPoints(bar) {
-	const rawValue = bar?.premium;
-	if (rawValue === null || rawValue === undefined || rawValue === '') return null;
-	const value = Number(rawValue);
-	return Number.isFinite(value) && Math.abs(value) <= MAX_ABSOLUTE_PREMIUM_BASIS_POINTS
-		? value
-		: null;
-}
-
-export function premiumPercentRange(basisPointValues) {
+export function fundingPercentRange(basisPointValues) {
 	const percentages = basisPointValues
-		.map(basisPointsToPercent)
+		.map((value) => (value === null || value === undefined ? NaN : value / 100))
 		.filter((value) => Number.isFinite(value));
 	if (percentages.length === 0) return { min: -0.01, max: 0.01 };
 
@@ -34,18 +20,18 @@ export function premiumPercentRange(basisPointValues) {
 }
 
 /** Signed bars scaled to the visible minimum and maximum, without a zero guide. */
-export class PremiumIndicator extends IndicatorRenderer {
+export class FundingIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
 			type: 'custom',
-			field: 'premium',
+			field: 'fundingRate',
 			showYAxis: true,
 			yAxisWidth: options.rightMargin || 80,
 			...options
 		});
-		this.name = 'Aggregate Perpetual Premium';
-		this.positiveColor = options.positiveColor || '#ef4444';
-		this.negativeColor = options.negativeColor || '#22c55e';
+		this.name = 'Aggregate Funding, OI weighted';
+		this.positiveColor = options.positiveColor || '#22c55e';
+		this.negativeColor = options.negativeColor || '#ef4444';
 		this.zeroColor = options.zeroColor || '#94a3b8';
 		this.valueBoxTextColor = options.valueBoxTextColor || '#ffffff';
 		this.minPercent = -0.01;
@@ -53,15 +39,19 @@ export class PremiumIndicator extends IndicatorRenderer {
 	}
 
 	readBasisPoints(bar) {
-		return finitePremiumBasisPoints(bar);
+		return Number.isFinite(bar?.fundingRate) ? bar.fundingRate * 10000 : null;
+	}
+
+	formatDisplayValue(value) {
+		return `${value > 0 ? '+' : ''}${(value * 100).toFixed(4)}%`;
 	}
 
 	formatAxisValue(percent) {
-		return formatPremiumPercent(percent);
+		return this.formatDisplayValue(percent / 100);
 	}
 
 	updateRange(basisPointValues) {
-		const range = premiumPercentRange(basisPointValues);
+		const range = fundingPercentRange(basisPointValues);
 		this.minPercent = range.min;
 		this.maxPercent = range.max;
 	}
@@ -102,13 +92,13 @@ export class PremiumIndicator extends IndicatorRenderer {
 		ctx.fillRect(x, y, width, height);
 		const chartWidth = width - this.yAxisWidth;
 		const visible = this.timeScale?.getVisibleData();
-		const bars = this.visiblePremiumBars(visible);
+		const bars = this.visibleFundingBars(visible);
 		this.updateRange(bars.map((bar) => bar.basisPoints));
-		this.renderPremiumBars(ctx, x, y, chartWidth, height, bars);
+		this.renderFundingBars(ctx, x, y, chartWidth, height, bars);
 		this.renderYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height, bars);
 	}
 
-	visiblePremiumBars(visible) {
+	visibleFundingBars(visible) {
 		if (!visible?.data?.length || !this.timeScale) return [];
 		const fromIndex = visible.fromIndex ?? 0;
 		const bars = [];
@@ -118,7 +108,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 			if (basisPoints === null || !Number.isFinite(x)) continue;
 			bars.push({
 				basisPoints,
-				percent: basisPointsToPercent(basisPoints),
+				percent: basisPoints / 100,
 				x,
 				isLast: offset === visible.data.length - 1
 			});
@@ -126,7 +116,7 @@ export class PremiumIndicator extends IndicatorRenderer {
 		return bars;
 	}
 
-	renderPremiumBars(ctx, x, y, chartWidth, height, bars) {
+	renderFundingBars(ctx, x, y, chartWidth, height, bars) {
 		if (bars.length === 0) return;
 		const baseline = Math.max(this.minPercent, Math.min(this.maxPercent, 0));
 		const zeroY = this.percentToPaneY(baseline, y, height);

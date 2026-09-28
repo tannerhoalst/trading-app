@@ -1,6 +1,6 @@
 # Active indicators
 
-The terminal displays five lower panes: open interest, combined CVD, perpetual premium, implied
+The terminal displays four lower panes: open interest, CVD,
 funding, and liquidations. Funding and trade-based indicators cover Binance, Bybit, OKX,
 and Hyperliquid when fresh data is available. Liquidations use the three public feeds listed
 below. Price-chart overlays remain available.
@@ -19,22 +19,30 @@ Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 Open interest is normalized to BTC before summing fresh perpetual-market observations. Venues with
 stale or invalid observations are excluded. OI uses a longer freshness window than prices because
 it is a slowly changing level feed; a quiet venue must not look like an instantaneous closure of all
-its contracts. The pane displays the latest aggregate BTC value.
+its contracts. The pane draws OHLC candles in BTC: blue bodies when close >= open, red when close < open,
+and gray wicks for the observed high/low. The axis fits visible candle extremes. Each minute's
+first observed OI opens the candle; subsequent samples update its high, low, and close. Larger
+timeframes combine those minute candles. Live `oi` messages include `ohlc`, and persisted rows
+include optional `open_interest_ohlc`. Legacy minutes contain only closing samples, so their
+intraminute ranges cannot be reconstructed; larger historical candles use the available samples.
 
-## Combined aggregate CVD
+## Aggregate CVD
 
 Each trade contributes signed quote notional:
 
 `signed_notional = price × BTC quantity × (buyer initiated ? +1 : -1)`
 
-The panel draws spot CVD in blue, perpetual CVD in red, and their sum in yellow on one shared,
-zero-centered quote-notional scale. Matching blue, red, and yellow value badges on the right axis
-show each line's closing visible value; nearby badges are spaced to remain readable. Both legs reset
-at the configured weekly session anchor.
-The sum is unavailable when either leg is missing. Larger chart timeframes use closing cumulative
-values, not a sum of cumulative minute values. Binance continues to own the displayed OHLC candle.
+The panel draws spot CVD in blue and perpetual CVD in red. Each series is independently
+normalized over the visible candles: `100 × (value − visible minimum) / (visible maximum − visible minimum)`.
+Both use a 0–100% axis: each line's own low is at the bottom and high at the top. Percentages
+represent position within the visible range, not percentage returns or raw dollar amounts.
+Panning and zooming recompute both ranges. Flat series sit at 50%; missing values break the trace.
+The yellow sum and its frontend calculation are removed; the backend maintains only the two legs.
+There is no dotted midline. Both legs reset at the configured weekly session anchor. Larger
+chart timeframes use closing cumulative values, not a sum of cumulative minute values.
+Binance continues to own the displayed price OHLC candle.
 
-## Aggregate implied funding
+## Aggregate Funding, OI weighted
 
 This is the current estimated funding rate, not the last settled payment or the perpetual premium.
 Each exchange supplies its current rate using its own funding calculation. Rates are polled every
@@ -71,13 +79,15 @@ and [Hyperliquid funding](https://hyperliquid.gitbook.io/hyperliquid-docs/tradin
 
 Liquidations show two independent reported BTC perpetual quote-notional totals per chart candle:
 **short liquidations extend upward in green** and **long liquidations extend downward in red**
-from a centered zero line. Both bars share the candle's horizontal position, so neither side is
+from a centered zero baseline without a dotted midline. Both bars share the candle's horizontal position, so neither side is
 cancelled out when both occur. Matching right-axis badges show each side's amount in dollars.
 The direction identifies the liquidated position; stored amounts are always nonnegative.
 
+Only USDT-margined BTC perpetual contracts are included; coin-margined/inverse contracts
+(such as BTCUSD_PERP, BTCUSD, and BTC-USD-SWAP) are rejected by the symbol filters.
 USD and USDT notionals are treated at parity. Larger timeframes sum longs and shorts separately.
 Repeated live updates replace that minute's totals rather than adding them again. These are dollar
-notionals, not counts of accounts or orders. Funding and premium keep their separate bar layouts.
+notionals, not counts of accounts or orders. Funding keeps its separate bar layout.
 
 Binance `SELL` closing orders mean long liquidations and `BUY` means short liquidations. Bybit
 reports position side: `Buy` means long and `Sell` means short. OKX uses `posSide`; for `net`
@@ -107,20 +117,6 @@ Sources: [Binance liquidation stream](https://developers.binance.com/docs/deriva
 [OKX liquidation orders](https://app.okx.com/docs-v5/en/#public-data-websocket-liquidation-orders-channel),
 and [Hyperliquid subscriptions](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions).
 
-## Aggregate perpetual premium
-
-The spot reference first calculates a trailing VWAP within each exchange, then combines those
-venue prices with each exchange's fresh BTC perpetual OI. Perpetual prices use the same OI weighting
-across eligible venues. Trade volume is used only inside each venue's spot VWAP, not as the weight
-between exchanges. The transmitted value is:
-
-`basis_bps = (OI-weighted perpetual price / OI-weighted spot reference - 1) × 10,000`
-
-Each minute retains the last observed value with that minute's weights; larger chart candles use
-their closing minute. The chart converts basis points to percent. Positive premium bars are red;
-negative bars are green. The visible minimum sits at the bottom and maximum at the top; zero is
-not forced into the range, and no midline is drawn. Flat data receives a small range for readability.
-
 ## Aggregate deviation bands
 
 The anchored center and variance use each completed minute's closing per-venue price/OI snapshot:
@@ -145,7 +141,7 @@ false open-interest activity. The point of control and value area use absolute O
 
 ## Historical availability
 
-Binance closed perpetual klines provide price history. Aggregate CVD, premium, open interest,
+Binance closed perpetual klines provide price history. Aggregate CVD, open interest,
 deviation bands, implied funding, liquidations, and the profile begin where aggregate observations are available. Every completed
 aggregate minute is persisted and restored on restart; a late startup snapshot is merged with live
 updates instead of replacing them. Missing observations from before the multi-venue collector ran
@@ -161,3 +157,9 @@ and frontend together, then reload existing browser tabs.
 Long/short fields are additive to minute-history schema 7. Older total-only rows remain readable,
 but their directional bars stay unavailable because their side cannot be reconstructed. New
 observed minutes with no events have zero for both sides. Mixed old/new timeframe bars are partial.
+
+The perpetual premium pane and its backend calculations have been removed, including rolling
+spot VWAP aggregation, premium messages/metrics, and `spot_vwap_window_secs` configuration.
+Remove that setting from custom configuration files. Older saved rows remain readable; their
+premium fields are ignored. Funding still reads exchange-reported rates (including Binance's
+`premiumIndex` endpoint); no local perpetual premium calculation is required.

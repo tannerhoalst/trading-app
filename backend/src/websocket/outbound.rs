@@ -49,13 +49,10 @@ pub enum WebSocketMessage {
         volume: f64,
     },
     #[serde(rename = "oi")]
-    OpenInterestUpdate { time: u64, value: f64 },
-    #[serde(rename = "premium")]
-    PremiumUpdate {
+    OpenInterestUpdate {
         time: u64,
-        basis_bps: f64,
-        perp_price: f64,
-        spot_price: f64,
+        value: f64,
+        ohlc: crate::math::types::OpenInterestOhlc,
     },
     #[serde(rename = "cvd")]
     CvdUpdate {

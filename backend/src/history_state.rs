@@ -109,7 +109,7 @@ fn valid_row(row: &TotalData) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::types::{Candle, DataProvenance, DeviationBand, MetricSource, UsdPremium};
+    use crate::math::types::{Candle, DataProvenance, DeviationBand, MetricSource};
 
     fn row(time: u64, close: f64) -> TotalData {
         TotalData {
@@ -124,9 +124,9 @@ mod tests {
             },
             bands: DeviationBand::default(),
             open_interest: 1.0,
+            open_interest_ohlc: None,
             cumulative_perp_volume_delta: 2.0,
             cumulative_spot_volume_delta: 3.0,
-            premium: UsdPremium::default(),
             derivatives: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::LiveStream,
@@ -173,10 +173,25 @@ mod tests {
         let mut live = row(session / 1_000, 101.0);
         let mut old = serde_json::to_value(&live).unwrap();
         old.as_object_mut().unwrap().remove("derivatives");
+        old.as_object_mut().unwrap().remove("open_interest_ohlc");
+        // Removed fields in existing history remain readable but are never emitted again.
+        old["premium"] =
+            serde_json::json!({"basis_bps": -5.0, "perp_price": 99.95, "spot_price": 100.0});
+        old["provenance"]["premium"] = serde_json::json!("persisted_live");
         let decoded: TotalData = serde_json::from_value(old).unwrap();
+        let serialized = serde_json::to_value(&decoded).unwrap();
+        assert!(serialized.get("premium").is_none());
+        assert!(serialized["provenance"].get("premium").is_none());
         assert_eq!(decoded.derivatives.funding_rate, None);
         assert_eq!(decoded.derivatives.liquidations, None);
+        assert_eq!(decoded.open_interest_ohlc, None);
         append(&path, session, session + 1, &live).unwrap();
+        live.open_interest_ohlc = Some(crate::math::types::OpenInterestOhlc {
+            open: 1.0,
+            high: 2.0,
+            low: 0.5,
+            close: 1.0,
+        });
         live.derivatives.funding_rate = Some(-0.0001);
         live.derivatives.funding_venues = 3;
         live.derivatives.liquidations = Some(250.0);
@@ -187,5 +202,6 @@ mod tests {
         let loaded = load(&path, session).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].derivatives, live.derivatives);
+        assert_eq!(loaded[0].open_interest_ohlc, live.open_interest_ohlc);
     }
 }

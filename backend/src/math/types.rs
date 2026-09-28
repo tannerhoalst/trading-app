@@ -18,7 +18,7 @@ impl MetricSource {
     }
 }
 
-/// Provenance for the six values consumed by the active terminal.
+/// Provenance for the values consumed by the active terminal.
 #[derive(Debug, Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DataProvenance {
     pub candle: MetricSource,
@@ -26,7 +26,6 @@ pub struct DataProvenance {
     pub open_interest: MetricSource,
     pub perp_cvd: MetricSource,
     pub spot_cvd: MetricSource,
-    pub premium: MetricSource,
 }
 
 impl DataProvenance {
@@ -37,7 +36,6 @@ impl DataProvenance {
             &mut self.open_interest,
             &mut self.perp_cvd,
             &mut self.spot_cvd,
-            &mut self.premium,
         ] {
             if *source == MetricSource::LiveStream {
                 *source = MetricSource::PersistedLive;
@@ -85,15 +83,6 @@ where
     serializer.serialize_f64(if value.is_finite() { *value } else { 0.0 })
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct UsdPremium {
-    /// OI-weighted aggregate perpetual dislocation from aggregate spot VWAP, in basis points.
-    pub basis_bps: f64,
-    pub perp_price: f64,
-    pub spot_price: f64,
-}
-
 /// Derivative observations. Missing history remains unavailable, never fabricated as zero.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -112,6 +101,32 @@ pub struct DerivativeMetrics {
     pub liquidation_partial: bool,
 }
 
+/// OHLC of observed aggregate BTC open interest within a minute.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub struct OpenInterestOhlc {
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+}
+
+impl OpenInterestOhlc {
+    pub fn new(value: f64) -> Self {
+        Self {
+            open: value,
+            high: value,
+            low: value,
+            close: value,
+        }
+    }
+
+    pub fn observe(&mut self, value: f64) {
+        self.high = self.high.max(value);
+        self.low = self.low.min(value);
+        self.close = value;
+    }
+}
+
 /// One-minute state consumed by the current chart and its indicator panes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
@@ -120,9 +135,10 @@ pub struct TotalData {
     pub candle: Candle,
     pub bands: DeviationBand,
     pub open_interest: f64,
+    #[serde(default)]
+    pub open_interest_ohlc: Option<OpenInterestOhlc>,
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
-    pub premium: UsdPremium,
     #[serde(default)]
     pub derivatives: DerivativeMetrics,
     #[serde(default)]

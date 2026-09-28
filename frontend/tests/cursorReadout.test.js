@@ -4,10 +4,6 @@ import test from 'node:test';
 import { ScalingEngine } from '../src/lib/trading-charts/ScalingEngine.js';
 import { OpenInterestIndicator } from '../src/lib/trading-charts/indicators/OpenInterestIndicator.js';
 import {
-	PremiumIndicator,
-	premiumPercentRange
-} from '../src/lib/trading-charts/indicators/PremiumIndicator.js';
-import {
 	cvdRange,
 	isCvdRising,
 	PerpCvdIndicator,
@@ -72,20 +68,4 @@ test('CVD line direction follows the interval change, not the cumulative sign', 
 	assert.equal(isCvdRising(150_000_000, 124_800_000), true);
 	assert.equal(isCvdRising(-20_000_000, -10_000_000), false);
 	assert.equal(isCvdRising(-5_000_000, -10_000_000), true);
-});
-
-test('premium percentage scale is asymmetric around zero when visible extremes are asymmetric', () => {
-	assert.deepEqual(premiumPercentRange([-25, 100]), { min: -0.25, max: 1 });
-
-	const indicator = new PremiumIndicator();
-	indicator.updateRange([-25, 100]);
-	const zeroY = indicator.percentToPaneY(0, 0, 100);
-
-	assert.ok(indicator.percentToPaneY(1, 0, 100) < zeroY);
-	assert.ok(indicator.percentToPaneY(-0.25, 0, 100) > zeroY);
-	assert.equal(indicator.getCursorReadout(5, 100).text, '+1.00%');
-	assert.equal(indicator.getCursorReadout(95, 100).text, '-0.250%');
-	assert.ok(Math.abs(indicator.getCursorReadout(zeroY, 100).value) < 1e-12);
-	assert.equal(indicator.colorForValue(-0.1), '#22c55e');
-	assert.equal(indicator.colorForValue(0.1), '#ef4444');
 });

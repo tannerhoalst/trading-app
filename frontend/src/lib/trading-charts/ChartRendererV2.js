@@ -15,9 +15,8 @@ import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from './DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from './IndependentAnchoredVwap.js';
 import { OpenInterestIndicator } from './indicators/OpenInterestIndicator.js';
-import { PremiumIndicator } from './indicators/PremiumIndicator.js';
 import {
-	CombinedCvdIndicator,
+	AggregateCvdIndicator,
 	FundingIndicator,
 	LiquidationsIndicator
 } from './indicators/AggregateIndicators.js';
@@ -38,20 +37,18 @@ const debug = (...args) => {
 
 // Panel height configuration
 const PANEL_CONFIG = {
-	price: { ratio: 0.52 },
+	price: { ratio: 0.6 },
 	openInterest: { ratio: 0.08 },
 	cvd: { ratio: 0.14 },
-	premium: { ratio: 0.08 },
 	funding: { ratio: 0.09 },
 	liquidations: { ratio: 0.09 }
 };
 
 const INDICATOR_LABELS = {
 	openInterest: 'Aggregate Open Interest',
-	cvd: 'Aggregate CVD · weekly cumulative',
-	premium: 'Aggregate Perpetual Premium',
-	funding: 'Aggregate Implied Funding · 8h · OI weighted',
-	liquidations: 'Aggregate Liquidations · shorts ↑ / longs ↓ · USD'
+	cvd: 'Aggregate CVD',
+	funding: 'Aggregate Funding, OI weighted',
+	liquidations: 'Aggregate Liquidations'
 };
 
 export class ChartRendererV2 {
@@ -131,14 +128,9 @@ export class ChartRendererV2 {
 				lineWidth: config.openInterestWidth || 1.25,
 				valueBoxColor: config.openInterestValueColor || '#075985'
 			}),
-			cvd: new CombinedCvdIndicator({ rightMargin: this.rightMargin }),
+			cvd: new AggregateCvdIndicator({ rightMargin: this.rightMargin }),
 			funding: new FundingIndicator({ rightMargin: this.rightMargin }),
-			liquidations: new LiquidationsIndicator({ rightMargin: this.rightMargin }),
-			premium: new PremiumIndicator({
-				rightMargin: this.rightMargin,
-				positiveColor: config.premiumPositiveColor || '#ef4444',
-				negativeColor: config.premiumNegativeColor || '#22c55e'
-			})
+			liquidations: new LiquidationsIndicator({ rightMargin: this.rightMargin })
 		};
 
 		// Rendering state
@@ -412,7 +404,6 @@ export class ChartRendererV2 {
 		this.renderPricePanel(ctx);
 		this.renderIndicatorPanel(ctx, 'openInterest');
 		this.renderIndicatorPanel(ctx, 'cvd');
-		this.renderIndicatorPanel(ctx, 'premium');
 		this.renderIndicatorPanel(ctx, 'funding');
 		this.renderIndicatorPanel(ctx, 'liquidations');
 

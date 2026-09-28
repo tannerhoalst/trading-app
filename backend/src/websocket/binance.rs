@@ -629,8 +629,7 @@ fn spawn_spot_trade_pipeline(
                     let timer = PerfTimer::new("spot_trade_processing");
 
                     // Historical trades have already passed through persistence. They must not
-                    // mutate live prices or cumulative analytics: doing so briefly pairs a stale
-                    // spot price with the live perpetual price and creates a false premium spike.
+                    // mutate live cumulative analytics, which would count those trades again.
                     if !envelope.policy.aggregate_trade_metrics {
                         ctx_aggregate.metrics.record_trade(
                             "spot_backfill",

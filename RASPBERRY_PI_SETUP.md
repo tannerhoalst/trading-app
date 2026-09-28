@@ -353,6 +353,6 @@ with `/mnt/market-data` as shown above. This builds both dashboard and backend a
 service. Reload browser tabs afterward because the WebSocket protocol changed.
 
 This release starts fresh aggregate CVD/band checkpoints and minute history to exclude the old
-exchange set and volume-based weighting. Funding, premium, and aggregate price/bands now use each
+exchange set and volume-based weighting. Funding and aggregate price/bands now use each
 minute's fresh exchange open interest; CVD, liquidations, and total OI remain sums. Older files remain on the SSD, and Binance price history remains available. New
 aggregate observations persist across subsequent restarts.

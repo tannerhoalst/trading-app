@@ -1,4 +1,4 @@
-use crate::math::types::{DerivativeMetrics, MetricSource, TotalData, UsdPremium};
+use crate::math::types::{DerivativeMetrics, MetricSource, OpenInterestOhlc, TotalData};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -8,8 +8,6 @@ const WEEKLY_MINUTES: usize = 7 * 24 * 60;
 #[derive(Debug, Clone, Serialize)]
 pub struct RollingWeeklyData {
     data: VecDeque<TotalData>,
-    #[serde(skip)]
-    pending_premium: BTreeMap<u64, UsdPremium>,
     #[serde(skip)]
     pending_derivatives: BTreeMap<u64, DerivativeMetrics>,
     #[serde(skip)]
@@ -28,7 +26,6 @@ impl RollingWeeklyData {
     pub fn new() -> Self {
         Self {
             data: VecDeque::with_capacity(WEEKLY_MINUTES),
-            pending_premium: BTreeMap::new(),
             pending_derivatives: BTreeMap::new(),
             dirty_derivatives: BTreeSet::new(),
             capacity: WEEKLY_MINUTES,
@@ -39,7 +36,6 @@ impl RollingWeeklyData {
     fn with_capacity_for_test(capacity: usize) -> Self {
         Self {
             data: VecDeque::with_capacity(capacity),
-            pending_premium: BTreeMap::new(),
             pending_derivatives: BTreeMap::new(),
             dirty_derivatives: BTreeSet::new(),
             capacity,
@@ -50,10 +46,6 @@ impl RollingWeeklyData {
     pub fn push(&mut self, mut item: TotalData) -> bool {
         if let Some(metrics) = self.pending_derivatives.remove(&item.candle_open_time) {
             item.derivatives = metrics;
-        }
-        if let Some(premium) = self.pending_premium.remove(&item.candle_open_time) {
-            item.premium = premium;
-            item.provenance.premium = MetricSource::LiveStream;
         }
         if let Some(existing) = self
             .data
@@ -104,7 +96,6 @@ impl RollingWeeklyData {
         self.dirty_derivatives
             .retain(|time| merged.contains_key(time));
         self.data = merged.into_values().collect();
-        self.pending_premium.clear();
     }
 
     #[must_use]
@@ -202,7 +193,7 @@ impl RollingWeeklyData {
     pub fn update_open_interest_for_candle(
         &mut self,
         candle_open_time: u64,
-        open_interest: f64,
+        ohlc: OpenInterestOhlc,
     ) -> bool {
         let Some(row) = self
             .data
@@ -212,43 +203,10 @@ impl RollingWeeklyData {
         else {
             return false;
         };
-        row.open_interest = open_interest;
+        row.open_interest = ohlc.close;
+        row.open_interest_ohlc = Some(ohlc);
         row.provenance.open_interest = MetricSource::LiveStream;
         true
-    }
-
-    pub fn update_usd_premium_for_candle(
-        &mut self,
-        candle_open_time: u64,
-        basis_bps: f64,
-        perp_price: f64,
-        spot_price: f64,
-    ) -> Option<UsdPremium> {
-        if !basis_bps.is_finite()
-            || !perp_price.is_finite()
-            || !spot_price.is_finite()
-            || perp_price <= 0.0
-            || spot_price <= 0.0
-        {
-            return None;
-        }
-        let premium = UsdPremium {
-            basis_bps,
-            perp_price,
-            spot_price,
-        };
-        if let Some(row) = self
-            .data
-            .iter_mut()
-            .rev()
-            .find(|row| row.candle_open_time == candle_open_time)
-        {
-            row.premium = premium;
-            row.provenance.premium = MetricSource::LiveStream;
-        } else {
-            self.pending_premium.insert(candle_open_time, premium);
-        }
-        Some(premium)
     }
 }
 
@@ -270,9 +228,9 @@ mod tests {
             },
             bands: DeviationBand::default(),
             open_interest: 0.0,
+            open_interest_ohlc: None,
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
-            premium: UsdPremium::default(),
             derivatives: Default::default(),
             provenance: DataProvenance::default(),
         }
@@ -291,17 +249,6 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].candle_open_time, 2);
         assert_eq!(rows[0].candle.close, 105.0);
-    }
-
-    #[test]
-    fn pending_premium_attaches_when_candle_arrives() {
-        let mut buffer = RollingWeeklyData::new();
-        let premium = buffer
-            .update_usd_premium_for_candle(1, -5.0, 99.95, 100.0)
-            .unwrap();
-        assert_eq!(premium.basis_bps, -5.0);
-        assert!(buffer.push(row(1)));
-        assert_eq!(buffer.get_all_data()[0].premium.basis_bps, -5.0);
     }
 
     #[test]

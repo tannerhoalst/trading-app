@@ -71,7 +71,7 @@ tools separately when required.
 ## Storage behavior
 
 The Pi profile sets `persist_raw_trades = false`. Live trades from all configured exchanges still
-feed aggregate spot CVD, perpetual CVD, premium, deviation bands, and open interest in memory. The
+feed aggregate spot CVD, perpetual CVD, deviation bands, and open interest in memory. The
 completed aggregate minute rows and current cumulative checkpoint remain durable across restarts.
 
 This compact mode avoids the large write rate and storage growth caused by retaining every Binance

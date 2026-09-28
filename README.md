@@ -54,12 +54,13 @@ the [complete Raspberry Pi setup guide](RASPBERRY_PI_SETUP.md). The shorter
 Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime market data is stored
 in `trade_data/` and is preserved between launches.
 
-Aggregate CVD begins with live public trades. Aggregate open interest is normalized to BTC. The
-premium uses an OI-weighted composite of venue spot VWAPs and an OI-weighted perpetual price.
-Spot CVD (blue), perpetual CVD (red), and their sum (yellow) share one pane. Implied funding uses
+Aggregate CVD begins with live public trades. Aggregate open interest is normalized to BTC and
+drawn as blue/red candles with gray wicks.
+Spot CVD (blue) and perpetual CVD (red) share one pane, each independently scaled from its
+visible minimum (0%) to maximum (100%). Funding uses
 each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
 bars. Liquidation bars show shorts in green above zero and longs in red below zero, with separate
-reported dollar totals per candle; muted bars indicate partial data.
+reported dollar totals per candle for USDT-margined BTC contracts only; muted bars indicate partial data.
 Binance remains the source of reconstructed historical candles because the other venues do not all
 offer equivalent public taker-flow history.
 

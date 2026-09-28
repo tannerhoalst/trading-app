@@ -1,5 +1,3 @@
-import { validatedPremiumBasisPoints } from '../utils/premium.js';
-
 export const SUPPORTED_SCHEMA_VERSION = 14;
 
 export function parseMarketMessage(raw) {
@@ -142,18 +140,14 @@ export function historicalRowToBar(row) {
 		openInterest: isMetricAvailable(row, 'open_interest')
 			? positiveOrNull(row.open_interest)
 			: null,
+		openInterestOhlc: isMetricAvailable(row, 'open_interest')
+			? (row.open_interest_ohlc ?? null)
+			: null,
 		perpCvd: isMetricAvailable(row, 'perp_cvd')
 			? numberOrNull(row.cumulative_perp_volume_delta)
 			: null,
 		spotCvd: isMetricAvailable(row, 'spot_cvd')
 			? numberOrNull(row.cumulative_spot_volume_delta)
-			: null,
-		premium: isMetricAvailable(row, 'premium')
-			? validatedPremiumBasisPoints(
-					row.premium?.basis_bps,
-					row.premium?.perp_price,
-					row.premium?.spot_price
-				)
 			: null,
 		vwap: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.vwap) : null,
 		bandStd: isMetricAvailable(row, 'bands') ? numberOrNull(row.bands?.std) : null,
@@ -166,9 +160,9 @@ export function historicalRowToBar(row) {
 
 const HISTORICAL_INDICATOR_FIELDS = [
 	'openInterest',
+	'openInterestOhlc',
 	'perpCvd',
 	'spotCvd',
-	'premium',
 	'vwap',
 	'bandStd',
 	'upperBand',

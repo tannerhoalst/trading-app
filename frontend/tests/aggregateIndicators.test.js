@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	CombinedCvdIndicator,
+	AggregateCvdIndicator,
 	FundingIndicator,
 	LiquidationsIndicator,
-	combinedCvd,
 	CVD_SERIES
 } from '../src/lib/trading-charts/indicators/AggregateIndicators.js';
 import {
@@ -25,17 +24,67 @@ const candle = (time, metrics = {}) => ({
 	...metrics
 });
 
-test('combined CVD sums signed series on a shared scale', () => {
-	assert.equal(combinedCvd({ spotCvd: 200, perpCvd: -50 }), 150);
-	assert.equal(combinedCvd({ spotCvd: null, perpCvd: 100 }), null);
-	assert.equal(combinedCvd({ spotCvd: 0, perpCvd: 0 }), 0);
-	const indicator = new CombinedCvdIndicator();
-	indicator.setTimeScale({ getVisibleData: () => ({ data: [{ spotCvd: 200, perpCvd: 100 }] }) });
+test('CVD independently normalizes both visible ranges and removes the total series', () => {
+	const indicator = new AggregateCvdIndicator();
+	const data = [
+		{ spotCvd: -200, perpCvd: 10000 },
+		{ spotCvd: -100, perpCvd: 30000 },
+		{ spotCvd: 0, perpCvd: 20000 }
+	];
+	indicator.setTimeScale({ getVisibleData: () => ({ data }) });
 	indicator.updateRange();
-	assert.equal(indicator.currentMax, 300);
-	assert.equal(indicator.currentMin, -300);
+	assert.equal(indicator.currentMax, 100);
+	assert.equal(indicator.currentMin, 0);
+	assert.deepEqual(
+		data.map((bar) => indicator.normalizedValue(bar, 'spotCvd')),
+		[0, 50, 100]
+	);
+	assert.deepEqual(
+		data.map((bar) => indicator.normalizedValue(bar, 'perpCvd')),
+		[0, 100, 50]
+	);
+	assert.deepEqual(
+		CVD_SERIES.map(({ field }) => field),
+		['spotCvd', 'perpCvd']
+	);
 	assert.equal(CVD_SERIES[0].color, '#3b82f6');
 	assert.equal(CVD_SERIES[1].color, '#ef4444');
+	assert.equal(indicator.getCursorReadout(50, 100).text, '50%');
+	// Zooming rescales each line against only its newly visible values.
+	data.shift();
+	indicator.updateRange();
+	assert.equal(indicator.normalizedValue(data[0], 'spotCvd'), 0);
+	assert.equal(indicator.normalizedValue(data[1], 'perpCvd'), 0);
+});
+
+test('flat CVD centers at 50% while missing values stay unavailable', () => {
+	const indicator = new AggregateCvdIndicator();
+	indicator.setTimeScale({ getVisibleData: () => ({ data: [{ spotCvd: 0 }, { spotCvd: 0 }] }) });
+	indicator.updateRange();
+	assert.equal(indicator.normalizedValue({ spotCvd: 0 }, 'spotCvd'), 50);
+	assert.equal(indicator.normalizedValue({ spotCvd: null }, 'spotCvd'), null);
+	assert.equal(indicator.normalizedValue({}, 'perpCvd'), null);
+});
+
+test('CVD and liquidation guides omit their midlines', () => {
+	for (const indicator of [new AggregateCvdIndicator(), new LiquidationsIndicator()]) {
+		const guides = [];
+		const ctx = {
+			save() {},
+			restore() {},
+			beginPath() {},
+			rect() {},
+			clip() {},
+			setLineDash() {},
+			lineTo() {},
+			stroke() {},
+			moveTo(x, y) {
+				guides.push(y);
+			}
+		};
+		indicator.renderGuides(ctx, 0, 0, 100, 100);
+		assert.ok(!guides.includes(50));
+	}
 });
 
 test('derivatives distinguish observed zero from unavailable history', () => {
@@ -191,14 +240,13 @@ test('indicator labels and axes use funding percent and liquidation dollars', ()
 	assert.equal(liquidations.formatDisplayValue(1000), '$1K');
 });
 
-test('six panes cover the canvas without overlaps', () => {
+test('five panes cover the canvas without overlaps', () => {
 	const chart = { height: 701 };
 	ChartRendererV2.prototype.updatePanelHeights.call(chart);
 	assert.deepEqual(Object.keys(chart.panels), [
 		'price',
 		'openInterest',
 		'cvd',
-		'premium',
 		'funding',
 		'liquidations'
 	]);

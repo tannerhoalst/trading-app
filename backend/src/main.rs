@@ -711,7 +711,6 @@ async fn main() -> Result<()> {
 
     let daily_settings = DailyReconciliationSettings::from_config(&app.config.data_management);
     let market_aggregator = Arc::new(Mutex::new(MarketAggregator::new(
-        app.config.aggregation.spot_vwap_window_secs,
         app.config.aggregation.stale_after_secs,
         app.config.aggregation.open_interest_stale_after_secs,
     )));
