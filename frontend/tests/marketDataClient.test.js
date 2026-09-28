@@ -29,6 +29,7 @@ test('historical rows expose only active aggregate indicators', () => {
 		candle: { open: 100, high: 102, low: 99, close: 101, volume: 500 },
 		bands: { vwap: 100.5, std: 2.25, outer_upper: 105, outer_lower: 95 },
 		open_interest: 999,
+		open_interest_ohlc: { open: 999, high: 999, low: 999, close: 999, coverage_complete: true },
 		cumulative_perp_volume_delta: 750,
 		cumulative_spot_volume_delta: 900,
 		premium: { basis_bps: -4.5, perp_price: 99.955, spot_price: 100 }

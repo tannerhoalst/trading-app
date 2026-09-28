@@ -17,6 +17,7 @@ test('aggregation uses closing aggregate indicator observations', () => {
 				close: 100,
 				volume: 1,
 				openInterest: 10,
+				openInterestOhlc: { open: 10, high: 10, low: 10, close: 10, coverage_complete: true },
 				perpCvd: 20,
 				spotCvd: 60
 			},
@@ -28,6 +29,7 @@ test('aggregation uses closing aggregate indicator observations', () => {
 				close: 101,
 				volume: 2,
 				openInterest: 12,
+				openInterestOhlc: { open: 12, high: 12, low: 12, close: 12, coverage_complete: true },
 				perpCvd: -20,
 				spotCvd: 40
 			}

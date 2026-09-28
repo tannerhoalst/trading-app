@@ -104,6 +104,9 @@ pub struct DerivativeMetrics {
 /// OHLC of observed aggregate BTC open interest within a minute.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 pub struct OpenInterestOhlc {
+    /// Every included sample had fresh OI from all configured venues. Legacy candles are unverified.
+    #[serde(default)]
+    pub coverage_complete: bool,
     pub open: f64,
     pub high: f64,
     pub low: f64,
@@ -113,6 +116,7 @@ pub struct OpenInterestOhlc {
 impl OpenInterestOhlc {
     pub fn new(value: f64) -> Self {
         Self {
+            coverage_complete: true,
             open: value,
             high: value,
             low: value,

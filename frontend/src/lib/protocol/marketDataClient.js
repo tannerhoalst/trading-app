@@ -1,3 +1,4 @@
+import { openInterestCandle } from '../utils/openInterest.js';
 export const SUPPORTED_SCHEMA_VERSION = 14;
 
 export function parseMarketMessage(raw) {
@@ -129,6 +130,12 @@ export function historicalRowToBar(row) {
 		const number = numberOrNull(value);
 		return number !== null && number > 0 ? number : null;
 	};
+	const oi = isMetricAvailable(row, 'open_interest')
+		? openInterestCandle({
+				openInterest: positiveOrNull(row.open_interest),
+				openInterestOhlc: row.open_interest_ohlc
+			})
+		: null;
 	return {
 		...derivativeMetricsToBar(row.derivatives),
 		time: row.candle_open_time,
@@ -137,12 +144,8 @@ export function historicalRowToBar(row) {
 		low: Number(row.candle.low),
 		close: Number(row.candle.close),
 		volume: Number(row.candle.volume) || 0,
-		openInterest: isMetricAvailable(row, 'open_interest')
-			? positiveOrNull(row.open_interest)
-			: null,
-		openInterestOhlc: isMetricAvailable(row, 'open_interest')
-			? (row.open_interest_ohlc ?? null)
-			: null,
+		openInterest: oi?.close ?? null,
+		openInterestOhlc: oi,
 		perpCvd: isMetricAvailable(row, 'perp_cvd')
 			? numberOrNull(row.cumulative_perp_volume_delta)
 			: null,

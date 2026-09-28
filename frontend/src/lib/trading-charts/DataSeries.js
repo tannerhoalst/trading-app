@@ -189,7 +189,8 @@ export class DataSeries {
 					close: previous.close,
 					volume: 0,
 					isPlaceholder: true,
-					openInterest: previous.openInterest,
+					openInterest: null,
+					openInterestOhlc: null,
 					perpCvd: previous.perpCvd,
 					spotCvd: previous.spotCvd
 				};

@@ -1,6 +1,7 @@
 export { FundingIndicator } from './FundingIndicator.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
-import { selectSpacedAxisLabels } from '../../utils/axisTicks.js';
+import { drawAxisValueLabel } from '../AxisValueLabel.js';
+import { generateInteriorTicks, selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 export const CVD_SERIES = [
 	{ field: 'spotCvd', label: 'Spot', color: '#3b82f6' },
@@ -40,31 +41,38 @@ export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 		.filter(({ value }) => value !== null)
 		.map((badge) => ({ ...badge, targetY: indicator.valueToPaneY(badge.value, y, height) }))
 		.sort((left, right) => left.targetY - right.targetY);
-	const boxHeight = Math.min(20, height / Math.max(1, badges.length));
+	const gap = 2;
+	const boxHeight = Math.min(
+		20,
+		Math.max(1, (height - gap * Math.max(0, badges.length - 1)) / Math.max(1, badges.length))
+	);
 	// Keep readings legible when values meet, including at pane edges.
 	for (let index = 0; index < badges.length; index++) {
 		const badge = badges[index];
 		badge.top = Math.max(
 			y,
 			badge.targetY - boxHeight / 2,
-			index > 0 ? badges[index - 1].top + boxHeight : y
+			index > 0 ? badges[index - 1].top + boxHeight + gap : y
 		);
 	}
 	for (let index = badges.length - 1; index >= 0; index--) {
 		badges[index].top = Math.min(
 			badges[index].top,
-			(index + 1 < badges.length ? badges[index + 1].top : y + height) - boxHeight
+			(index + 1 < badges.length ? badges[index + 1].top - gap : y + height) - boxHeight
 		);
 	}
 	ctx.save();
 	ctx.fillStyle = '#0E1013';
 	ctx.fillRect(x, y, width, height);
-	ctx.fillStyle = '#666';
-	ctx.font = '10px monospace';
+	ctx.fillStyle = '#808080';
+	ctx.font = '11px monospace';
 	ctx.textAlign = 'right';
 	ctx.textBaseline = 'middle';
 	const labels = selectSpacedAxisLabels(
-		indicator.axisValues().map((value) => ({ value, y: indicator.valueToPaneY(value, y, height) })),
+		generateInteriorTicks(indicator.currentMin, indicator.currentMax, 5).map((value) => ({
+			value,
+			y: indicator.valueToPaneY(value, y, height)
+		})),
 		{
 			top: y,
 			bottom: y + height,
@@ -75,22 +83,15 @@ export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 		ctx.fillText(indicator.formatDisplayValue(label.value), x + width - 5, label.y);
 	}
 	for (const badge of badges) {
-		ctx.fillStyle = badge.color;
-		ctx.fillRect(x + 6, badge.top, width - 6, boxHeight);
-		ctx.beginPath();
-		ctx.moveTo(x + 6, badge.top + boxHeight / 2 - 4);
-		ctx.lineTo(x, badge.targetY);
-		ctx.lineTo(x + 6, badge.top + boxHeight / 2 + 4);
-		ctx.closePath();
-		ctx.fill();
-		ctx.fillStyle = '#ffffff';
-		ctx.font = 'bold 10px monospace';
-		ctx.textAlign = 'center';
-		ctx.fillText(
-			indicator.formatDisplayValue(badge.value),
-			x + width / 2 + 3,
-			badge.top + boxHeight / 2
-		);
+		drawAxisValueLabel(ctx, {
+			x,
+			y: badge.top,
+			width,
+			height: boxHeight,
+			targetY: badge.targetY,
+			text: indicator.formatDisplayValue(badge.value),
+			color: badge.color
+		});
 	}
 	ctx.restore();
 }

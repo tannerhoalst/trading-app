@@ -10,7 +10,7 @@ Messages:
 - `protocol`: `{ schema_version, type, symbol, timestamp_unit }`
 - `historical`: `{ schema_version, type, count, data }`; omitted when no rows exist
 - `candle`: `{ time, open, high, low, close, volume }`
-- `oi`: `{ time, value, ohlc: { open, high, low, close } }`
+- `oi`: `{ time, value, ohlc: { open, high, low, close, coverage_complete } }`
 - `cvd`: `{ time, perp_cvd, spot_cvd }`
 - `derivatives`: `{ time, funding_rate, funding_venues, liquidations, long_liquidations, short_liquidations, liquidation_venues, liquidation_partial }`
 - `bands`: `{ time, vwap, std, outer_upper, outer_lower, inner_upper, inner_lower }`
@@ -19,7 +19,7 @@ Messages:
 
 Historical minute rows contain `candle`, `bands`, `open_interest`, optional `open_interest_ohlc`,
 `cumulative_perp_volume_delta`, `cumulative_spot_volume_delta`, `derivatives`, and `provenance`.
-Provenance is tracked independently for `candle`, `bands`, `open_interest`, optional `open_interest_ohlc`, `perp_cvd`, and `spot_cvd`; `unavailable` values must remain blank in clients.
+Provenance is tracked independently for `candle`, `bands`, `open_interest`, `perp_cvd`, and `spot_cvd`; `unavailable` values must remain blank in clients.
 
 The historical `derivatives` object has the same fields as the live message except `time`.
 `funding_rate`, `liquidations`, `long_liquidations`, and `short_liquidations` are nullable; null is unavailable and zero is an observed zero.
@@ -58,3 +58,8 @@ side totals. Clients plot shorts upward and longs downward; the negative plottin
 not a negative stored amount. Multi-minute candles sum each side independently.
 
 Legacy premium fields in saved rows are ignored and are no longer calculated or published.
+
+OI candle samples require fresh OI from all four venues. `ohlc.coverage_complete: true` certifies
+that every included sample used that complete venue set; samples during incomplete coverage are
+omitted. It does not certify continuous coverage. Minutes without any complete sample are unavailable.
+Legacy OI without this marker is hidden on load without rewriting the saved files.

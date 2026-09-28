@@ -415,11 +415,11 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
             minute != candle_open_time || (previous - snapshot.open_interest_btc).abs() > 0.000_001
         });
         if oi_changed {
-            let ohlc = ctx
-                .builder
-                .lock()
-                .await
-                .update_open_interest(snapshot.open_interest_btc, now);
+            let ohlc = ctx.builder.lock().await.update_open_interest(
+                snapshot.open_interest_btc,
+                now,
+                snapshot.open_interest_venue_count == Venue::ALL.len(),
+            );
             if let Some(ohlc) = ohlc {
                 ctx.buffer
                     .lock()

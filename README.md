@@ -55,7 +55,8 @@ Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime ma
 in `trade_data/` and is preserved between launches.
 
 Aggregate CVD begins with live public trades. Aggregate open interest is normalized to BTC and
-drawn as blue/red candles with gray wicks.
+drawn as blue/red candles with gray wicks. Only samples with fresh OI from all four venues enter
+these candles; missing coverage cannot create a false wick.
 Spot CVD (blue) and perpetual CVD (red) share one pane, each independently scaled from its
 visible minimum (0%) to maximum (100%). Funding uses
 each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red

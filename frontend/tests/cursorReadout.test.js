@@ -31,7 +31,16 @@ test('open-interest cursor uses the visible raw BTC axis', () => {
 	indicator.setDataSeries({});
 	indicator.setTimeScale({
 		getVisibleData: () => ({
-			data: [{ openInterest: 100_000 }, { openInterest: 110_000 }],
+			data: [100_000, 110_000].map((value) => ({
+				openInterest: value,
+				openInterestOhlc: {
+					open: value,
+					high: value,
+					low: value,
+					close: value,
+					coverage_complete: true
+				}
+			})),
 			fromIndex: 0
 		}),
 		indexToX: (index) => index

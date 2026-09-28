@@ -1,6 +1,7 @@
 // YAxis.js - Handles y-axis rendering for charts and indicators
 
 import { generateInteriorTicks } from '../utils/axisTicks.js';
+import { drawAxisValueLabel } from './AxisValueLabel.js';
 
 export class YAxis {
 	constructor(options = {}) {
@@ -246,30 +247,17 @@ export class YAxis {
 		if (showCurrentValue && this.currentValue != null) {
 			const currentY = this.valueToY(this.currentValue, y);
 
-			// Draw box background with triangle pointer
-			const boxHeight = 20;
-			const boxY = currentY - boxHeight / 2;
-			const triangleSize = 6;
-
-			// Draw the box
-			ctx.fillStyle = this.currentPriceBoxColor;
-			ctx.fillRect(x + triangleSize, boxY, this.width - triangleSize, boxHeight);
-
-			// Draw triangle pointer on the left side of the box
-			ctx.beginPath();
-			ctx.moveTo(x + triangleSize, boxY);
-			ctx.lineTo(x, currentY);
-			ctx.lineTo(x + triangleSize, boxY + boxHeight);
-			ctx.closePath();
-			ctx.fill();
-
-			// Draw value text inside the box
-			ctx.fillStyle = this.currentPriceTextColor;
-			ctx.font = `bold ${this.fontSize}px ${this.fontFamily}`;
-			ctx.textAlign = 'center';
-			ctx.textBaseline = 'middle';
-			const label = this.formatValue(this.currentValue, formatOptions);
-			ctx.fillText(label, x + this.width / 2 + triangleSize / 2, currentY);
+			drawAxisValueLabel(ctx, {
+				x,
+				y: currentY - 10,
+				width: this.width,
+				targetY: currentY,
+				text: this.formatValue(this.currentValue, formatOptions),
+				color: this.currentPriceBoxColor,
+				textColor: this.currentPriceTextColor,
+				fontSize: this.fontSize,
+				fontFamily: this.fontFamily
+			});
 
 			// Reset text alignment for other labels
 			ctx.textAlign = 'right';

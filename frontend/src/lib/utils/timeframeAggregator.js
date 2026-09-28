@@ -13,7 +13,6 @@ export const TIMEFRAMES = {
 export const DEFAULT_TIMEFRAME = '5m';
 
 const CLOSING_FIELDS = [
-	'openInterest',
 	'perpCvd',
 	'spotCvd',
 	'vwap',
@@ -48,6 +47,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			};
 			for (const field of CLOSING_FIELDS) aggregate[field] = candle[field] ?? null;
 			aggregate.openInterestOhlc = openInterestCandle(candle);
+			aggregate.openInterest = aggregate.openInterestOhlc?.close ?? null;
 			aggregate.fundingRate = candle.fundingRate ?? null;
 			aggregate.fundingVenues = candle.fundingVenues ?? 0;
 			aggregate.liquidations = candle.liquidations ?? null;
@@ -66,9 +66,11 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		}
 		const oi = openInterestCandle(candle);
 		if (oi) {
+			current.openInterest = oi.close;
 			const previous = current.openInterestOhlc;
 			current.openInterestOhlc = previous
 				? {
+						coverage_complete: true,
 						open: previous.open,
 						high: Math.max(previous.high, oi.high),
 						low: Math.min(previous.low, oi.low),

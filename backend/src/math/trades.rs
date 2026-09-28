@@ -75,7 +75,6 @@ pub struct EnhancedCandlestickBuilder {
     interval: Duration,
     session_start: NaiveTime,
     active_session_start_ms: u64,
-    latest_open_interest: f64,
     open_interest_candles: BTreeMap<u64, OpenInterestOhlc>,
     cumulative_perp_cvd: f64,
     cumulative_spot_cvd: f64,
@@ -109,7 +108,6 @@ impl EnhancedCandlestickBuilder {
             interval: Duration::from_secs(interval_secs),
             session_start: config.weekly_session_start_utc,
             active_session_start_ms: 0,
-            latest_open_interest: 0.0,
             open_interest_candles: BTreeMap::new(),
             cumulative_perp_cvd: 0.0,
             cumulative_spot_cvd: 0.0,
@@ -177,8 +175,10 @@ impl EnhancedCandlestickBuilder {
             .collect::<Vec<_>>();
         self.seed_price_history(&candles);
         if latest.provenance.open_interest.is_available() {
-            self.latest_open_interest = latest.open_interest;
-            if let Some(ohlc) = latest.open_interest_ohlc {
+            if let Some(ohlc) = latest
+                .open_interest_ohlc
+                .filter(|candle| candle.coverage_complete)
+            {
                 self.open_interest_candles
                     .entry(latest.candle_open_time)
                     .or_insert(ohlc);
@@ -192,8 +192,13 @@ impl EnhancedCandlestickBuilder {
         }
     }
 
-    pub fn update_open_interest(&mut self, value: f64, time_ms: u64) -> Option<OpenInterestOhlc> {
-        if !value.is_finite() || value <= 0.0 {
+    pub fn update_open_interest(
+        &mut self,
+        value: f64,
+        time_ms: u64,
+        coverage_complete: bool,
+    ) -> Option<OpenInterestOhlc> {
+        if !coverage_complete || !value.is_finite() || value <= 0.0 || time_ms == 0 {
             return None;
         }
         let minute = time_ms / 60_000 * 60;
@@ -210,16 +215,10 @@ impl EnhancedCandlestickBuilder {
             .or_insert_with(|| OpenInterestOhlc::new(value));
         candle.observe(value);
         let result = *candle;
-        self.latest_open_interest = value;
         while self.open_interest_candles.len() > 3 {
             self.open_interest_candles.pop_first();
         }
         Some(result)
-    }
-
-    #[must_use]
-    pub fn get_latest_open_interest(&self) -> f64 {
-        self.latest_open_interest
     }
 
     fn ensure_session(&mut self, event_time_ms: u64) -> bool {
@@ -414,7 +413,7 @@ impl EnhancedCandlestickBuilder {
             open_interest: self
                 .open_interest_candles
                 .get(&candle_open_time)
-                .map_or(self.latest_open_interest, |candle| candle.close),
+                .map_or(0.0, |candle| candle.close),
             open_interest_ohlc: self.open_interest_candles.get(&candle_open_time).copied(),
             cumulative_perp_volume_delta: perp_cvd,
             cumulative_spot_volume_delta: spot_cvd,
@@ -426,7 +425,7 @@ impl EnhancedCandlestickBuilder {
                 } else {
                     MetricSource::Unavailable
                 },
-                open_interest: if self.latest_open_interest > 0.0 {
+                open_interest: if self.open_interest_candles.contains_key(&candle_open_time) {
                     MetricSource::LiveStream
                 } else {
                     MetricSource::Unavailable
@@ -552,23 +551,26 @@ mod tests {
     fn open_interest_candles_preserve_extremes_and_minute_boundaries() {
         let mut builder = EnhancedCandlestickBuilder::new(60);
         for value in [100.0, 120.0, 90.0, 110.0] {
-            builder.update_open_interest(value, 120_000).unwrap();
+            builder.update_open_interest(value, 120_000, true).unwrap();
         }
         let first = builder.open_interest_candles[&120];
         assert_eq!(
             first,
             OpenInterestOhlc {
+                coverage_complete: true,
                 open: 100.0,
                 high: 120.0,
                 low: 90.0,
                 close: 110.0
             }
         );
-        let next = builder.update_open_interest(150.0, 180_000).unwrap();
+        let next = builder.update_open_interest(150.0, 180_000, true).unwrap();
         assert_eq!(next, OpenInterestOhlc::new(150.0));
         assert_eq!(builder.open_interest_candles[&120], first);
-        assert!(builder.update_open_interest(f64::NAN, 180_000).is_none());
-        assert!(builder.update_open_interest(500.0, 120_000).is_none());
+        assert!(builder
+            .update_open_interest(f64::NAN, 180_000, true)
+            .is_none());
+        assert!(builder.update_open_interest(500.0, 120_000, true).is_none());
         let mut row = builder.row(120, Candle::default());
         assert_eq!(row.open_interest, 110.0);
         assert_eq!(row.open_interest_ohlc, Some(first));
@@ -577,7 +579,7 @@ mod tests {
         let decoded: TotalData = serde_json::from_str(&encoded).unwrap();
         let mut restored = EnhancedCandlestickBuilder::new(60);
         restored.seed_enriched_history(&[decoded]);
-        let updated = restored.update_open_interest(105.0, 120_001).unwrap();
+        let updated = restored.update_open_interest(105.0, 120_001, true).unwrap();
         assert_eq!(updated.open, 100.0);
         assert_eq!(updated.high, 120.0);
         assert_eq!(updated.low, 90.0);

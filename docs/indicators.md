@@ -16,15 +16,22 @@ Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 
 ## Aggregate open interest
 
-Open interest is normalized to BTC before summing fresh perpetual-market observations. Venues with
-stale or invalid observations are excluded. OI uses a longer freshness window than prices because
-it is a slowly changing level feed; a quiet venue must not look like an instantaneous closure of all
-its contracts. The pane draws OHLC candles in BTC: blue bodies when close >= open, red when close < open,
-and gray wicks for the observed high/low. The axis fits visible candle extremes. Each minute's
-first observed OI opens the candle; subsequent samples update its high, low, and close. Larger
-timeframes combine those minute candles. Live `oi` messages include `ohlc`, and persisted rows
-include optional `open_interest_ohlc`. Legacy minutes contain only closing samples, so their
-intraminute ranges cannot be reconstructed; larger historical candles use the available samples.
+Open interest is normalized to BTC. OI candles accept a sample only when Binance, Bybit, OKX,
+and Hyperliquid all have fresh, valid OI. A venue timeout is missing coverage, not a contraction in
+open interest. Partial-venue totals remain available internally for diagnostics and other independently
+weighted indicators, but never enter OI candle highs/lows. OI uses a longer freshness window than prices.
+
+The pane draws OHLC candles in BTC: blue bodies when close >= open, red when close < open,
+and gray wicks for observed highs/lows. The axis fits visible candle extremes. Each minute's first
+complete-coverage observation opens the candle; subsequent complete observations update it.
+Incomplete samples are skipped; a minute with no complete sample is unavailable, never carried
+forward or represented as zero. Larger timeframes combine only verified minute candles.
+
+Live `oi.ohlc` and persisted `open_interest_ohlc` carry `coverage_complete: true` to identify this
+sampling rule (it does not imply uninterrupted coverage throughout the minute). Legacy OI without
+this marker is hidden because its extrema may include changing venue sets. Saved files are retained,
+and other historical indicators remain available. Deploy frontend/backend together; new verified OI
+history accumulates after restart.
 
 ## Aggregate CVD
 

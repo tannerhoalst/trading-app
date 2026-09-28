@@ -1,5 +1,6 @@
 import { IndicatorRenderer } from '../IndicatorRenderer.js';
-import { selectSpacedAxisLabels } from '../../utils/axisTicks.js';
+import { drawAxisValueLabel } from '../AxisValueLabel.js';
+import { generateInteriorTicks, selectSpacedAxisLabels } from '../../utils/axisTicks.js';
 
 const AXIS_STEPS = 4;
 const VERTICAL_PADDING = 5;
@@ -141,8 +142,8 @@ export class FundingIndicator extends IndicatorRenderer {
 	renderYAxis(ctx, x, y, width, height, bars) {
 		ctx.fillStyle = '#0E1013';
 		ctx.fillRect(x, y, width, height);
-		ctx.fillStyle = '#666';
-		ctx.font = '10px monospace';
+		ctx.fillStyle = '#808080';
+		ctx.font = '11px monospace';
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
 		const latest = bars.at(-1)?.isLast === false ? null : bars.at(-1);
@@ -152,7 +153,10 @@ export class FundingIndicator extends IndicatorRenderer {
 			? Math.max(y, Math.min(y + height - boxHeight, desiredY - boxHeight / 2))
 			: null;
 		const labels = selectSpacedAxisLabels(
-			this.axisValues().map((value) => ({ value, y: this.percentToPaneY(value, y, height) })),
+			generateInteriorTicks(this.minPercent, this.maxPercent, 5).map((value) => ({
+				value,
+				y: this.percentToPaneY(value, y, height)
+			})),
 			{
 				top: y,
 				bottom: y + height,
@@ -164,18 +168,15 @@ export class FundingIndicator extends IndicatorRenderer {
 		}
 
 		if (!latest || !Number.isFinite(boxY)) return;
-		const pointerY = Math.max(boxY + 4, Math.min(boxY + boxHeight - 4, desiredY));
-		ctx.fillStyle = this.colorForValue(latest.percent);
-		ctx.fillRect(x + 6, boxY, width - 6, boxHeight);
-		ctx.beginPath();
-		ctx.moveTo(x + 6, pointerY - 5);
-		ctx.lineTo(x, pointerY);
-		ctx.lineTo(x + 6, pointerY + 5);
-		ctx.closePath();
-		ctx.fill();
-		ctx.fillStyle = this.valueBoxTextColor;
-		ctx.font = 'bold 10px monospace';
-		ctx.textAlign = 'center';
-		ctx.fillText(this.formatAxisValue(latest.percent), x + width / 2 + 3, boxY + boxHeight / 2);
+		drawAxisValueLabel(ctx, {
+			x,
+			y: boxY,
+			width,
+			height: boxHeight,
+			targetY: desiredY,
+			text: this.formatAxisValue(latest.percent),
+			color: this.colorForValue(latest.percent),
+			textColor: this.valueBoxTextColor
+		});
 	}
 }

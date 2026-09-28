@@ -315,6 +315,70 @@ mod tests {
     }
 
     #[test]
+    fn venue_timeout_and_recovery_do_not_create_a_false_oi_wick() {
+        use crate::math::{trades::EnhancedCandlestickBuilder, types::MetricSource};
+        let now = 180_000;
+        let mut aggregate = MarketAggregator::new(15, 120);
+        let mut builder = EnhancedCandlestickBuilder::new(60);
+        for venue in Venue::ALL {
+            aggregate.update_perpetual_price(venue, 80_000.0, now);
+            let time = if venue == Venue::Bybit {
+                now - 120_000
+            } else {
+                now
+            };
+            aggregate.update_open_interest(venue, 50_000.0, time);
+        }
+        let full = aggregate.snapshot(now).unwrap();
+        let candle = builder
+            .update_open_interest(
+                full.open_interest_btc,
+                now,
+                full.open_interest_venue_count == Venue::ALL.len(),
+            )
+            .unwrap();
+        assert_eq!(candle.low, 200_000.0);
+        let partial = aggregate.snapshot(now + 1).unwrap();
+        assert_eq!(partial.open_interest_btc, 150_000.0); // Previous implementation recorded this as the low.
+        assert!(builder
+            .update_open_interest(
+                partial.open_interest_btc,
+                now + 1,
+                partial.open_interest_venue_count == Venue::ALL.len()
+            )
+            .is_none());
+        aggregate.update_open_interest(Venue::Bybit, 50_010.0, now + 2);
+        let recovered = aggregate.snapshot(now + 2).unwrap();
+        let candle = builder
+            .update_open_interest(
+                recovered.open_interest_btc,
+                now + 2,
+                recovered.open_interest_venue_count == Venue::ALL.len(),
+            )
+            .unwrap();
+        assert_eq!(candle.open, 200_000.0);
+        assert_eq!(candle.low, 200_000.0);
+        assert_eq!(candle.high, 200_010.0);
+        assert_eq!(candle.close, 200_010.0);
+        assert!(candle.coverage_complete);
+        // A minute with no complete sample must not inherit the preceding OI close.
+        assert!(builder
+            .update_open_interest(150_000.0, 240_000, false)
+            .is_none());
+        builder.process_trade(
+            80_000.0,
+            1.0,
+            true,
+            240_000,
+            crate::math::trades::TradeType::Perp,
+        );
+        let row = builder.get_current_candle_data().unwrap();
+        assert_eq!(row.open_interest, 0.0);
+        assert_eq!(row.open_interest_ohlc, None);
+        assert_eq!(row.provenance.open_interest, MetricSource::Unavailable);
+    }
+
+    #[test]
     fn aggregates_exactly_the_four_selected_venues() {
         assert_eq!(
             Venue::ALL.map(Venue::as_str),

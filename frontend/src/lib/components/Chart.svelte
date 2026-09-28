@@ -10,6 +10,7 @@
 		getDefaultVisibleBars,
 		getIntervalStart
 	} from '$lib/utils/timeframeAggregator.js';
+	import { openInterestCandle } from '$lib/utils/openInterest.js';
 	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
 	import { DEFAULT_CANDLE_COLOR_MODE } from '$lib/utils/candleColors.js';
 	import {
@@ -93,7 +94,7 @@
 			low: Number(payload.low),
 			close: Number(payload.close),
 			volume: Number(payload.volume) || 0,
-			openInterest: existing?.openInterest ?? previous?.openInterest ?? null,
+			openInterest: existing?.openInterest ?? null,
 			perpCvd: existing?.perpCvd ?? previous?.perpCvd ?? null,
 			spotCvd: existing?.spotCvd ?? previous?.spotCvd ?? null,
 			fundingRate: existing?.fundingRate ?? null,
@@ -181,9 +182,11 @@
 		if (payload.type === 'derivatives') {
 			updateIndicators(time, derivativeMetricsToBar(payload));
 		} else if (payload.type === 'oi') {
-			const value = Number(payload.value);
-			if (Number.isFinite(value))
-				updateIndicators(time, { openInterest: value, openInterestOhlc: payload.ohlc ?? null });
+			const ohlc = openInterestCandle({
+				openInterest: Number(payload.value),
+				openInterestOhlc: payload.ohlc
+			});
+			updateIndicators(time, { openInterest: ohlc?.close ?? null, openInterestOhlc: ohlc });
 		} else if (payload.type === 'cvd') {
 			const perpCvd = Number(payload.perp_cvd);
 			const spotCvd = Number(payload.spot_cvd);

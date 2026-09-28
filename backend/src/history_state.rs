@@ -71,6 +71,16 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
             continue;
         }
         let mut row = envelope.row;
+        // Old extrema may combine totals from different venue sets. Keep the saved file intact,
+        // but do not restore OI that cannot be verified as the same four-venue aggregate.
+        if !row
+            .open_interest_ohlc
+            .is_some_and(|candle| candle.coverage_complete)
+        {
+            row.open_interest = 0.0;
+            row.open_interest_ohlc = None;
+            row.provenance.open_interest = crate::math::types::MetricSource::Unavailable;
+        }
         row.provenance.mark_persisted();
         rows.insert(row.candle_open_time, row);
     }
@@ -166,6 +176,30 @@ mod tests {
         assert_eq!(merged[0].candle.close, 101.0);
     }
     #[test]
+    fn legacy_oi_extremes_are_not_restored_or_rewritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = 1_704_117_600_000;
+        let path = minute_rows_path(directory.path(), session);
+        let mut old = serde_json::to_value(row(session / 1_000, 101.0)).unwrap();
+        old["open_interest"] = serde_json::json!(200_000.0);
+        old["open_interest_ohlc"] =
+            serde_json::json!({"open":200000.0,"high":200010.0,"low":150000.0,"close":200000.0});
+        let old: TotalData = serde_json::from_value(old).unwrap();
+        assert!(!old.open_interest_ohlc.unwrap().coverage_complete);
+        append(&path, session, session + 1, &old).unwrap();
+        let before = fs::read(&path).unwrap();
+        let loaded = load(&path, session).unwrap();
+        assert_eq!(loaded[0].open_interest_ohlc, None);
+        assert_eq!(loaded[0].open_interest, 0.0);
+        assert_eq!(
+            loaded[0].provenance.open_interest,
+            MetricSource::Unavailable
+        );
+        assert_eq!(loaded[0].candle.close, 101.0);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
     fn old_minute_rows_remain_readable_and_derivative_corrections_survive_restart() {
         let directory = tempfile::tempdir().unwrap();
         let session = 1_704_117_600_000;
@@ -187,6 +221,7 @@ mod tests {
         assert_eq!(decoded.open_interest_ohlc, None);
         append(&path, session, session + 1, &live).unwrap();
         live.open_interest_ohlc = Some(crate::math::types::OpenInterestOhlc {
+            coverage_complete: true,
             open: 1.0,
             high: 2.0,
             low: 0.5,
