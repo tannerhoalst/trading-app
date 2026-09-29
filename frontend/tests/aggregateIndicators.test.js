@@ -325,5 +325,5 @@ test('liquidation bars share a centered baseline and show both sides at the same
 	assert.equal(shorts.y + shorts.height, 50);
 	assert.equal(longs.y, 50);
 	assert.ok(longs.height > 0 && shorts.height > 0);
-	assert.equal(indicator.formatDisplayValue(-200), '$200');
+	assert.equal(indicator.formatDisplayValue(-200), '-$200');
 });

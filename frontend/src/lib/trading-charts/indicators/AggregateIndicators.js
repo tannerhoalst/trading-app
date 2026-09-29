@@ -33,7 +33,16 @@ function renderTrace(indicator, ctx, visible, field, color, y, height) {
 	ctx.stroke();
 }
 
-export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
+export function renderValueAxis(
+	indicator,
+	ctx,
+	x,
+	y,
+	width,
+	height,
+	values,
+	ticks = generateInteriorTicks(indicator.currentMin, indicator.currentMax, 5)
+) {
 	if (height <= 0) return;
 	ctx.save();
 	ctx.beginPath();
@@ -46,9 +55,9 @@ export function renderValueAxis(indicator, ctx, x, y, width, height, values) {
 	ctx.textAlign = 'right';
 	ctx.textBaseline = 'middle';
 	const labels = selectSpacedAxisLabels(
-		generateInteriorTicks(indicator.currentMin, indicator.currentMax, 5).map((value) => ({
+		ticks.map((value) => ({
 			value,
-			y: indicator.valueToPaneY(value, y, height)
+			y: Math.max(y + 7, Math.min(y + height - 7, indicator.valueToPaneY(value, y, height)))
 		})),
 		{
 			top: y,
@@ -157,10 +166,11 @@ export class LiquidationsIndicator extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'liquidations', valueBoxColor: '#15803d', showMidline: false });
 		this.name = 'Aggregate Liquidations';
+		this.maxLiquidation = 0;
 	}
 
 	formatDisplayValue(value) {
-		return `$${super.formatDisplayValue(Math.abs(value))}`;
+		return `${value < 0 ? '-' : ''}$${super.formatDisplayValue(Math.abs(value))}`;
 	}
 
 	updateRange() {
@@ -168,6 +178,7 @@ export class LiquidationsIndicator extends SignedFlowIndicator {
 		const values = bars.flatMap((bar) =>
 			LIQUIDATION_SERIES.map((series) => liquidationValue(bar, series))
 		);
+		this.maxLiquidation = Math.max(0, ...values.filter(Number.isFinite).map(Math.abs));
 		super.updateRange(values);
 		this.currentMin *= 1.15;
 		this.currentMax *= 1.15;
@@ -212,7 +223,8 @@ export class LiquidationsIndicator extends SignedFlowIndicator {
 			LIQUIDATION_SERIES.map((series) => ({
 				...series,
 				value: liquidationValue(last, series)
-			})).filter(({ value }) => value !== 0)
+			})).filter(({ value }) => value !== 0),
+			this.maxLiquidation > 0 ? [-this.maxLiquidation, 0, this.maxLiquidation] : [0]
 		);
 	}
 }
