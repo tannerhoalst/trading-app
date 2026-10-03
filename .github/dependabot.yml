@@ -1,0 +1,35 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    groups:
+      frontend-compatible:
+        patterns: ["*"]
+        update-types: [patch, minor]
+      frontend-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [patch, minor]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 5
+    groups:
+      rust-compatible:
+        patterns: ["*"]
+        update-types: [patch, minor]
+      rust-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [patch, minor]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

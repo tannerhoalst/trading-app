@@ -131,7 +131,7 @@ test('wire deltas survive history, live merges, storage, and timeframe aggregati
 	assert.equal(aggregateCandles([first, second], '5m')[0].deltaComplete, false);
 });
 
-test('background fills candle slots and panel height before the outlined OI line', () => {
+test('background fills candle slots and panel height before the thin OI line', () => {
 	const series = new DataSeries();
 	series.loadBars([
 		{ ...candle(0, 10), openInterest: 100 },
@@ -168,11 +168,8 @@ test('background fills candle slots and panel height before the outlined OI line
 		{ kind: 'fill', x: 0, y: 50, width: 20, height: 100, color: imbalanceColor(1) },
 		{ kind: 'fill', x: 20, y: 50, width: 20, height: 100, color: imbalanceColor(-1) }
 	]);
-	assert.deepEqual(draws.slice(2, 4), [
-		{ kind: 'line', color: '#111827', width: 4 },
-		{ kind: 'line', color: '#ffffff', width: 1.8 }
-	]);
-	assert.equal(draws.length, 4); // Short history draws the background and OI without a status overlay.
+	assert.deepEqual(draws.slice(2), [{ kind: 'line', color: '#ffffff', width: 1 }]);
+	assert.equal(draws.length, 3); // Short history draws the background and OI without a status overlay.
 	const scores = indicator.results;
 	visible = { data: [series.bars[1]], fromIndex: 1 };
 	indicator.updateScores();

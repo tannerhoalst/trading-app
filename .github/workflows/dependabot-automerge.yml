@@ -1,0 +1,94 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: dependabot-automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  enable-auto-merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # This privileged workflow never checks out or executes pull-request code.
+      - name: Verify Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
+      - name: Queue compatible dependency updates behind required checks
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          DEPENDENCIES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const event = context.payload.pull_request;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: event.number });
+            if (pr.state !== 'open' || pr.head.sha !== event.head.sha) return;
+
+            async function leaveForReview(reason) {
+              if (pr.auto_merge) {
+                await github.graphql(`mutation($id: ID!) {
+                  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
+                }`, { id: pr.node_id });
+              }
+              core.notice(reason);
+            }
+
+            const compatible = ['version-update:semver-patch', 'version-update:semver-minor'];
+            if (pr.draft || !compatible.includes(process.env.UPDATE_TYPE) ||
+                !['npm_and_yarn', 'cargo'].includes(process.env.PACKAGE_ECOSYSTEM)) {
+              return leaveForReview('Major, unknown, draft, and GitHub Actions updates require review.');
+            }
+            const dependencies = JSON.parse(process.env.DEPENDENCIES || '[]');
+            if (!dependencies.length || dependencies.some(dependency =>
+                !compatible.includes(dependency.updateType) ||
+                (dependency.updateType === 'version-update:semver-minor' &&
+                 (!dependency.prevVersion || /^v?0\./.test(dependency.prevVersion))))) {
+              return leaveForReview('Unknown updates and pre-1.0 minor releases require review.');
+            }
+            const allowedFiles = new Set([
+              'frontend/package.json', 'frontend/package-lock.json',
+              'Cargo.toml', 'backend/Cargo.toml', 'Cargo.lock'
+            ]);
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner, repo, pull_number: pr.number, per_page: 100
+            });
+            if (!files.length || files.some(file => file.status !== 'modified' || !allowedFiles.has(file.filename))) {
+              return leaveForReview('Changes beyond dependency manifests and lockfiles require review.');
+            }
+
+            // Never enable auto-merge on an unprotected branch: GitHub could merge immediately.
+            // This endpoint exposes ACTIVE rulesets, including inherited organization rules.
+            const rules = await github.paginate('GET /repos/{owner}/{repo}/rules/branches/{branch}', {
+              owner, repo, branch: pr.base.ref, per_page: 100
+            });
+            const strictChecks = rules
+              .filter(rule => rule.type === 'required_status_checks' && rule.parameters?.strict_required_status_checks_policy)
+              .flatMap(rule => rule.parameters.required_status_checks ?? [])
+              .map(check => check.context);
+            if (!['backend', 'frontend', 'dependency-audit'].every(name => strictChecks.includes(name))) {
+              return leaveForReview('Enable an active main-branch ruleset requiring backend, frontend, and dependency-audit checks, with up-to-date branches.');
+            }
+            const { data: repository } = await github.rest.repos.get({ owner, repo });
+            if (!repository.allow_auto_merge || !repository.allow_squash_merge) {
+              return leaveForReview('Enable Allow auto-merge and Allow squash merging in repository settings.');
+            }
+            if (!pr.auto_merge) {
+              await github.graphql(`mutation($id: ID!) {
+                enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId }
+              }`, { id: pr.node_id });
+            }
+            core.notice('Auto-merge queued. GitHub will wait for the required checks and branch rules.');

@@ -51,7 +51,7 @@ reqwest = { version = "0.11", default-features = false, features = ["json", "rus
 
 # Memory mapping and caching
 memmap2 = "0.9"  # Memory-mapped files
-lru = "0.12"  # LRU cache for mmap files
+lru = "0.16.3"  # LRU cache for mmap files
 
 [dev-dependencies]
 proptest = "1.4"  # Property-based testing

@@ -75,3 +75,8 @@ The staged proposal for extending the read-only observatory into a research, sim
 guarded automated-trading system is in
 [`docs/automated-trading/`](docs/automated-trading/README.md). Its ordered implementation backlog is
 [`docs/automated-trading/todo.md`](docs/automated-trading/todo.md).
+
+Dependency maintenance uses Dependabot update PRs, CI checks, and a daily npm security audit.
+Compatible updates can auto-merge once the required GitHub settings are enabled; Pi deployment
+remains manual. See [automatic dependency maintenance](RASPBERRY_PI_SETUP.md#automatic-dependency-maintenance)
+for the one-time setup.

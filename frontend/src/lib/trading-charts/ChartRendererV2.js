@@ -36,8 +36,8 @@ const debug = (...args) => {
 
 // Panel height configuration
 const PANEL_CONFIG = {
-	price: { ratio: 0.64 },
-	cvd: { ratio: 0.18 },
+	price: { ratio: 0.73 },
+	cvd: { ratio: 0.09 },
 	funding: { ratio: 0.09 },
 	liquidations: { ratio: 0.09 }
 };

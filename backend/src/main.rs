@@ -483,10 +483,9 @@ async fn main() -> Result<()> {
                             std::process::exit(1);
                         }
                     }
-                } else {
-                    eprintln!("Usage: {} config <generate|validate> [path]", args[0]);
-                    std::process::exit(1);
                 }
+                eprintln!("Usage: {} config <generate|validate> [path]", args[0]);
+                std::process::exit(1);
             }
             "backfill" => {
                 // Handle backfill command

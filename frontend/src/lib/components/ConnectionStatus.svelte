@@ -50,7 +50,7 @@
 
 	{#if showMenu}
 		<div
-			class="absolute right-0 top-full z-50 mt-2 w-64 rounded-lg border border-gray-700 bg-gray-800 shadow-lg"
+			class="absolute top-full right-0 z-50 mt-2 w-64 rounded-lg border border-gray-700 bg-gray-800 shadow-lg"
 		>
 			<div class="p-3">
 				<div class="mb-3 flex items-center gap-2">

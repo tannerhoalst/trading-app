@@ -113,7 +113,7 @@ export class AggregateCvdIndicator extends SignedFlowIndicator {
 			// Full candle slot, including inter-candle spacing, from pane top to bottom.
 			ctx.fillRect(center - barWidth / 2, y, barWidth, height);
 		}
-		// A dark casing keeps the white OI line readable at either fully opaque extreme.
+		// A thin white trace stays distinct from both background colors.
 		ctx.beginPath();
 		let previous = false;
 		for (let index = 0; index < visible.data.length; index++) {
@@ -133,11 +133,8 @@ export class AggregateCvdIndicator extends SignedFlowIndicator {
 		}
 		ctx.lineJoin = 'round';
 		ctx.setLineDash([]);
-		ctx.strokeStyle = '#111827';
-		ctx.lineWidth = 4;
-		ctx.stroke();
 		ctx.strokeStyle = '#ffffff';
-		ctx.lineWidth = 1.8;
+		ctx.lineWidth = 1;
 		ctx.stroke();
 		ctx.restore();
 	}

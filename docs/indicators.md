@@ -21,8 +21,8 @@ and Hyperliquid all have fresh, valid OI. A venue timeout is missing coverage, n
 open interest. Partial-venue totals remain available internally for diagnostics and other independently
 weighted indicators, but never enter OI candle highs/lows. OI uses a longer freshness window than prices.
 
-The combined pane draws the closing aggregate OI as a white line with a dark outline so it
-remains visible over fully opaque red or teal. The axis and cursor show raw BTC OI and fit the
+The combined pane has the same height as funding and liquidations and draws the closing aggregate
+OI as a one-pixel white line over the red or teal background. The axis and cursor show raw BTC OI and fit the
 visible line values. Each minute's first complete-coverage observation opens the underlying OI
 candle; subsequent complete observations update it. Incomplete samples are skipped; a minute
 with no complete sample is unavailable. Larger timeframes use the last verified OI observation.

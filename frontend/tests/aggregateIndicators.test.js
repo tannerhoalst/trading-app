@@ -217,6 +217,8 @@ test('four panes cover the canvas without overlaps', () => {
 		bottom += panel.height;
 	}
 	assert.equal(bottom, 701);
+	assert.equal(chart.panels.cvd.height, chart.panels.funding.height);
+	assert.equal(chart.panels.cvd.height, chart.panels.liquidations.height);
 });
 
 test('long and short liquidations survive history, corrections, and timeframe aggregation separately', () => {
