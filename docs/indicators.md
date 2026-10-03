@@ -47,7 +47,8 @@ Let `D` be its final value and `minD`/`maxD` be the extrema of that same path, i
 `score = 2 × (D - minD) / (maxD - minD) - 1`
 
 A flat path has score zero; scores are clamped to [-1, 1]. Positive scores draw red, negative scores
-teal, and zero is transparent. Opacity is exactly `abs(score)`. Each candle's background fills the
+teal, and zero is transparent. Opacity is `score²`, emphasizing extremes: ±0.5 produces 25% opacity
+and ±1 produces 100% opacity. Each candle's background fills the
 panel height and its entire time slot, behind the OI line. Historical scores use only observations
 through that candle; panning, zooming, and future extremes never rescale past scores.
 

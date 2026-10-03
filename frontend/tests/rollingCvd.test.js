@@ -41,13 +41,13 @@ test('scores the same seven-day cumulative path, including its starting zero', (
 	assert.equal(results[7].score, -0.75);
 });
 
-test('flat paths, one-sided paths, and all specified opacity examples', () => {
+test('flat paths, one-sided paths, and squared opacity examples', () => {
 	assert.equal(rollingCvd([candle(0, 3, 3)])[0].score, 0);
 	assert.equal(rollingCvd([candle(0, 0, 3)])[0].score, -1);
 	assert.equal(imbalanceColor(1), 'rgba(239, 68, 68, 1)');
-	assert.equal(imbalanceColor(0.5), 'rgba(239, 68, 68, 0.5)');
+	assert.equal(imbalanceColor(0.5), 'rgba(239, 68, 68, 0.25)');
 	assert.equal(imbalanceColor(0), 'rgba(0, 0, 0, 0)');
-	assert.equal(imbalanceColor(-0.5), 'rgba(20, 184, 166, 0.5)');
+	assert.equal(imbalanceColor(-0.5), 'rgba(20, 184, 166, 0.25)');
 	assert.equal(imbalanceColor(-1), 'rgba(20, 184, 166, 1)');
 	assert.equal(imbalanceColor(2), imbalanceColor(1));
 });

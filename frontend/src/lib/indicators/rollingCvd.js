@@ -13,7 +13,7 @@ export function tradeDeltaToBar(delta, time) {
 
 export function imbalanceColor(score) {
 	if (!Number.isFinite(score) || score === 0) return 'rgba(0, 0, 0, 0)';
-	const opacity = Math.min(1, Math.abs(score));
+	const opacity = Math.min(1, Math.abs(score)) ** 2;
 	return score > 0 ? `rgba(239, 68, 68, ${opacity})` : `rgba(20, 184, 166, ${opacity})`;
 }
 
