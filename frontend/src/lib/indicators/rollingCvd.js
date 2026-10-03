@@ -12,8 +12,10 @@ export function tradeDeltaToBar(delta, time) {
 }
 
 export function imbalanceColor(score) {
-	if (!Number.isFinite(score) || score === 0) return 'rgba(0, 0, 0, 0)';
-	const opacity = Math.min(1, Math.abs(score)) ** 2;
+	if (!Number.isFinite(score) || Math.abs(score) <= 0.5) return 'rgba(0, 0, 0, 0)';
+	// Keep the midpoint neutral, then fade smoothly to full opacity at either extreme.
+	const strength = (Math.min(1, Math.abs(score)) - 0.5) / 0.5;
+	const opacity = strength * strength * (3 - 2 * strength);
 	return score > 0 ? `rgba(239, 68, 68, ${opacity})` : `rgba(20, 184, 166, ${opacity})`;
 }
 
