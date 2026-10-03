@@ -1,5 +1,5 @@
 <script>
-	import ChartComponent from '$lib/components/Chart.svelte';
+	import ChartComponent from '$lib/components/chart/Chart.svelte';
 </script>
 
 <main class="h-screen w-screen">

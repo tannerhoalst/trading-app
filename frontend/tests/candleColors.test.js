@@ -5,8 +5,8 @@ import {
 	DEFAULT_CANDLE_COLOR_MODE,
 	PRICE_OI_CANDLE_COLORS,
 	resolveCandleColors
-} from '../src/lib/utils/candleColors.js';
-import { TRADING_SESSION_COLORS } from '../src/lib/utils/tradingSessions.js';
+} from '../src/lib/indicators/candleColors.js';
+import { TRADING_SESSION_COLORS } from '../src/lib/shared/tradingSessions.js';
 
 const previous = { openInterest: 100 };
 

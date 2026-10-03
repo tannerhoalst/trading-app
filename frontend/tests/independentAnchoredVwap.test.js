@@ -9,7 +9,7 @@ import {
 	detectIndependentAnchors,
 	redPriceSource,
 	tealPriceSource
-} from '../src/lib/trading-charts/IndependentAnchoredVwap.js';
+} from '../src/lib/indicators/independentAnchoredVwap.js';
 
 function bar(close, { high = close, low = close, volume = 1 } = {}) {
 	return { open: close, high, low, close, volume };

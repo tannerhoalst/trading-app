@@ -65,6 +65,7 @@ open_interest_profile_bin_size = 50.0
 open_interest_profile_value_area_pct = 70.0
 
 [data_management]
+enable_indicator_backfill = true
 enable_daily_reconciliation = true
 daily_publish_time_utc = "10:00"
 publish_grace_minutes = 5

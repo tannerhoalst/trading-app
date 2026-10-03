@@ -1,18 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-	AggregateCvdIndicator,
-	FundingIndicator,
-	LiquidationsIndicator
-} from '../src/lib/trading-charts/indicators/AggregateIndicators.js';
-import {
-	derivativeMetricsToBar,
-	historicalRowToBar,
-	mergeHistoricalAndLiveBars
-} from '../src/lib/protocol/marketDataClient.js';
-import { aggregateCandles } from '../src/lib/utils/timeframeAggregator.js';
-import { DataSeries } from '../src/lib/trading-charts/DataSeries.js';
-import { ChartRendererV2 } from '../src/lib/trading-charts/ChartRendererV2.js';
+import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
+import { FundingIndicator } from '../src/lib/chart/renderers/FundingIndicator.js';
+import { LiquidationsRenderer } from '../src/lib/chart/renderers/LiquidationsRenderer.js';
+import { derivativeMetricsToBar, historicalRowToBar } from '../src/lib/market/protocol.js';
+import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
+import { aggregateCandles } from '../src/lib/market/timeframes.js';
+import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
+import { ChartRenderer } from '../src/lib/chart/core/ChartRenderer.js';
 const candle = (time, metrics = {}) => ({
 	time,
 	open: 100,
@@ -24,7 +19,7 @@ const candle = (time, metrics = {}) => ({
 });
 
 test('combined CVD pane scales and reads raw BTC open interest', () => {
-	const indicator = new AggregateCvdIndicator();
+	const indicator = new OpenInterestCvdRenderer();
 	const data = [{ openInterest: 100_000 }, { openInterest: 120_000 }];
 	indicator.setTimeScale({ getVisibleData: () => ({ data }) });
 	indicator.updateRange();
@@ -34,7 +29,7 @@ test('combined CVD pane scales and reads raw BTC open interest', () => {
 });
 
 test('CVD and liquidation guides omit their midlines', () => {
-	for (const indicator of [new AggregateCvdIndicator(), new LiquidationsIndicator()]) {
+	for (const indicator of [new OpenInterestCvdRenderer(), new LiquidationsRenderer()]) {
 		const guides = [];
 		const ctx = {
 			save() {},
@@ -197,7 +192,7 @@ test('indicator labels and axes use funding percent and liquidation dollars', ()
 	assert.equal(funding.readBasisPoints({ fundingRate: 0.0001 }), 1);
 	assert.equal(funding.colorForValue(0.01), '#22c55e');
 	assert.equal(funding.colorForValue(-0.01), '#ef4444');
-	const liquidations = new LiquidationsIndicator();
+	const liquidations = new LiquidationsRenderer();
 	liquidations.setTimeScale({
 		getVisibleData: () => ({ data: [{ longLiquidations: 1000, shortLiquidations: 500 }] })
 	});
@@ -209,7 +204,7 @@ test('indicator labels and axes use funding percent and liquidation dollars', ()
 
 test('four panes cover the canvas without overlaps', () => {
 	const chart = { height: 701 };
-	ChartRendererV2.prototype.updatePanelHeights.call(chart);
+	ChartRenderer.prototype.updatePanelHeights.call(chart);
 	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'funding', 'liquidations']);
 	let bottom = 0;
 	for (const panel of Object.values(chart.panels)) {
@@ -257,7 +252,7 @@ test('long and short liquidations survive history, corrections, and timeframe ag
 });
 
 test('liquidation bars share a centered baseline and show both sides at the same candle x', () => {
-	const indicator = new LiquidationsIndicator();
+	const indicator = new LiquidationsRenderer();
 	const visible = {
 		data: [{ longLiquidations: 200, shortLiquidations: 300, liquidationPartial: false }]
 	};

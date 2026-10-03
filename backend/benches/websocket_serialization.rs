@@ -1,5 +1,6 @@
-use backend::websocket::outbound::WebSocketMessage;
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use backend::api::protocol::WebSocketMessage;
+use criterion::{criterion_group, criterion_main, Criterion};
+use std::hint::black_box;
 
 fn bench_websocket_serialization(c: &mut Criterion) {
     let msg = WebSocketMessage::CandleUpdate {

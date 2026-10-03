@@ -1,0 +1,137 @@
+use super::{lifecycle::TaskSupervisor, persistence::Persistence, state::AppContext};
+use crate::{
+    config::Config,
+    domain::time::current_unix_time,
+    domain::{Candle, DataProvenance, MetricSource, TotalData},
+    metrics::MetricsCollector,
+    storage::{checkpoints, minutes},
+};
+use std::sync::Arc;
+
+fn app(directory: &std::path::Path) -> AppContext {
+    let mut config = Config::default();
+    config.storage.data_dir = directory.to_path_buf();
+    config.binance.api_base_url = "http://127.0.0.1:1".into();
+    config.binance.spot_api_base_url = "http://127.0.0.1:1".into();
+    AppContext::new(config, Arc::new(MetricsCollector::new())).unwrap()
+}
+fn row(time_ms: u64) -> TotalData {
+    TotalData {
+        candle_open_time: time_ms / 1_000,
+        current_time: time_ms + 59_999,
+        candle: Candle {
+            open: 100.0,
+            high: 100.0,
+            low: 100.0,
+            close: 100.0,
+            volume: 1.0,
+        },
+        bands: Default::default(),
+        open_interest: 0.0,
+        open_interest_ohlc: None,
+        trade_delta: Some(crate::domain::TradeDelta {
+            spot: 2.0,
+            perp: 5.0,
+            complete: true,
+        }),
+        cumulative_perp_volume_delta: 5.0,
+        cumulative_spot_volume_delta: 2.0,
+        derivatives: Default::default(),
+        provenance: DataProvenance {
+            candle: MetricSource::LiveStream,
+            perp_cvd: MetricSource::LiveStream,
+            spot_cvd: MetricSource::LiveStream,
+            ..Default::default()
+        },
+    }
+}
+
+#[tokio::test]
+async fn local_history_restores_without_a_working_exchange_api() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = app(directory.path());
+    let market = app.market_context(&TaskSupervisor::new());
+    let now = current_unix_time();
+    let saved = row(now / 60_000 * 60_000 - 60_000);
+    let session = market
+        .builder
+        .lock()
+        .await
+        .session_start_for(saved.candle_open_time * 1_000);
+    minutes::append(
+        &minutes::minute_rows_path(directory.path(), session),
+        session,
+        now,
+        &saved,
+    )
+    .unwrap();
+    let count = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::history::bootstrap::restore_local(&market),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(count, 1);
+    let rows = market.buffer.lock().await.get_all_data();
+    assert_eq!(rows[0].trade_delta.unwrap().spot, 2.0);
+    assert_eq!(rows[0].trade_delta.unwrap().perp, 5.0);
+    assert_eq!(rows[0].provenance.candle, MetricSource::PersistedLive);
+}
+
+#[tokio::test]
+async fn saves_all_pending_minutes_in_their_own_week_and_late_corrections() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = app(directory.path());
+    let market = app.market_context(&TaskSupervisor::new());
+    let now = current_unix_time();
+    let session = market.builder.lock().await.session_start_for(now) - 7 * 24 * 60 * 60_000;
+    // Rows on either side of a historical weekly boundary, both already closed.
+    let previous = session - 7 * 24 * 60 * 60_000;
+    let before = row(session - 120_000);
+    let after = row((session + 60_000).min(now / 60_000 * 60_000 - 60_000));
+    let second = row(session - 60_000);
+    market
+        .buffer
+        .lock()
+        .await
+        .replace_all(vec![before.clone(), second, after.clone()]);
+    let writer = Persistence::new(directory.path().to_path_buf(), 60);
+    // Concurrent callers use one writer and cannot race on the checkpoint's temporary file.
+    let (first, second) = tokio::join!(writer.save(&market), writer.save(&market));
+    first.unwrap();
+    second.unwrap();
+    let previous_path = minutes::minute_rows_path(directory.path(), previous);
+    let current_path = minutes::minute_rows_path(directory.path(), session);
+    assert_eq!(minutes::load(&previous_path, previous).unwrap().len(), 2);
+    assert_eq!(minutes::load(&current_path, session).unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&previous_path)
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    let metrics = crate::domain::DerivativeMetrics {
+        funding_rate: Some(0.002),
+        ..Default::default()
+    };
+    market
+        .buffer
+        .lock()
+        .await
+        .update_derivatives(before.candle_open_time, metrics);
+    writer.save(&market).await.unwrap();
+    let restored = minutes::load(&previous_path, previous).unwrap();
+    assert_eq!(restored[0].derivatives.funding_rate, Some(0.002));
+    // A final pass must not duplicate already persisted rows.
+    writer.save(&market).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&previous_path)
+            .unwrap()
+            .lines()
+            .count(),
+        3
+    );
+    let _ = checkpoints::load(&checkpoints::checkpoint_path(directory.path())).unwrap();
+}

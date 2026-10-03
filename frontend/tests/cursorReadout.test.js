@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ScalingEngine } from '../src/lib/trading-charts/ScalingEngine.js';
-import { OpenInterestIndicator } from '../src/lib/trading-charts/indicators/OpenInterestIndicator.js';
+import { ScalingEngine } from '../src/lib/chart/core/ScalingEngine.js';
+import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
 import {
 	cvdRange,
 	isCvdRising,
-	PerpCvdIndicator,
-	SpotCvdIndicator
-} from '../src/lib/trading-charts/indicators/SignedFlowIndicator.js';
+	SignedFlowIndicator
+} from '../src/lib/chart/renderers/SignedFlowIndicator.js';
 
 test('price scale converts a cursor Y coordinate back to the displayed BTC price', () => {
 	const scale = new ScalingEngine({
@@ -27,7 +26,7 @@ test('price scale converts a cursor Y coordinate back to the displayed BTC price
 });
 
 test('open-interest cursor uses the visible raw BTC axis', () => {
-	const indicator = new OpenInterestIndicator();
+	const indicator = new OpenInterestCvdRenderer();
 	indicator.setDataSeries({});
 	indicator.setTimeScale({
 		getVisibleData: () => ({
@@ -51,21 +50,11 @@ test('open-interest cursor uses the visible raw BTC axis', () => {
 	assert.equal(indicator.getCursorReadout(100, 100).text, '100,000');
 });
 
-test('CVD panes bind independently to perpetual and spot cumulative deltas', () => {
-	const perpetual = new PerpCvdIndicator();
-	const spot = new SpotCvdIndicator();
-
-	assert.equal(perpetual.field, 'perpCvd');
-	assert.equal(perpetual.name, 'Aggregate Perpetual CVD (weekly cumulative)');
-	assert.equal(spot.field, 'spotCvd');
-	assert.equal(spot.name, 'Aggregate Spot CVD (weekly cumulative)');
-});
-
-test('CVD keeps cumulative bars centered around zero', () => {
+test('signed-flow axis remains centered around zero', () => {
 	const range = cvdRange([100_000_000, 125_000_000, 90_000_000]);
 	assert.deepEqual(range, { min: -125_000_000, max: 125_000_000 });
 
-	const indicator = new PerpCvdIndicator();
+	const indicator = new SignedFlowIndicator({ field: 'liquidations' });
 	indicator.updateRange([90_000_000, 125_000_000]);
 	const value = 110_000_000;
 	const y = indicator.valueToPaneY(value, 0, 100);

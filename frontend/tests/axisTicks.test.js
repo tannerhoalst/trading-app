@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { generateInteriorTicks, selectSpacedAxisLabels } from '../src/lib/utils/axisTicks.js';
+import { generateInteriorTicks, selectSpacedAxisLabels } from '../src/lib/chart/core/axisTicks.js';
 
 test('price ticks exclude arbitrary visible extrema beside rounded ticks', () => {
 	const ticks = generateInteriorTicks(62_533.36, 65_088.06, 8);

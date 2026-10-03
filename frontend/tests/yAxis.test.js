@@ -3,7 +3,7 @@ import test from 'node:test';
 
 globalThis.window ??= { devicePixelRatio: 1 };
 
-const { YAxis } = await import('../src/lib/trading-charts/YAxis.js');
+const { YAxis } = await import('../src/lib/chart/renderers/YAxis.js');
 
 function renderLineDashes(showCurrentLine, devicePixelRatio = 1) {
 	const lineDashes = [];

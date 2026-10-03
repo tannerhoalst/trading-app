@@ -32,5 +32,5 @@ Official references:
 - [Hyperliquid rate limits](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/rate-limits-and-user-limits) and [heartbeat rules](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/timeouts-and-heartbeats)
 
 If an exchange changes a published limit, update both this table and the corresponding policy in
-`backend/src/websocket/aggregate.rs`. Keep configured limits conservative; they are safety ceilings,
+`backend/src/ingestion/live.rs`. Keep configured limits conservative; they are safety ceilings,
 not throughput targets.

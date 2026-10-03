@@ -1,0 +1,138 @@
+import { test, expect } from '@playwright/test';
+
+const start = Date.UTC(2026, 9, 1);
+function historical(price = 100) {
+	return {
+		schema_version: 14,
+		type: 'historical',
+		data: Array.from({ length: 1000 }, (_, i) => ({
+			candle_open_time: start + i * 60_000,
+			candle: {
+				open: price + (i % 10),
+				high: price + 12,
+				low: price - 2,
+				close: price + ((i + 2) % 10),
+				volume: 10
+			},
+			trade_delta: { perp: i % 3 ? 2 : -1, spot: 1, complete: true },
+			open_interest: 100_000 + i,
+			open_interest_ohlc: {
+				open: 100_000 + i,
+				high: 100_000 + i,
+				low: 100_000 + i,
+				close: 100_000 + i,
+				coverage_complete: true
+			}
+		}))
+	};
+}
+async function setup(page) {
+	const errors = [];
+	page.on('pageerror', (error) => errors.push(error.message));
+	const connections = [];
+	await page.routeWebSocket('**:3001/ws', (socket) => {
+		connections.push(socket);
+		socket.send(JSON.stringify({ type: 'protocol', schema_version: 14 }));
+		socket.send(JSON.stringify(historical()));
+	});
+	await page.goto('/');
+	await expect(page.getByRole('button', { name: 'Connected', exact: true })).toBeVisible();
+	await expect(page.getByText('Loading market data…')).toHaveCount(0);
+	return { connections, errors };
+}
+const image = (page) => page.locator('.chart-canvas').evaluate((canvas) => canvas.toDataURL());
+
+// Test real component wiring and canvas output with deterministic exchange messages.
+test('history refresh, timeframe changes and old candle corrections redraw the chart', async ({
+	page
+}) => {
+	const { connections, errors } = await setup(page);
+	const initial = await image(page);
+	connections[0].send(JSON.stringify(historical(200)));
+	await expect.poll(() => image(page)).not.toBe(initial);
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '1m', exact: true }).click();
+	const minuteImage = await image(page);
+	await page.getByRole('button', { name: '1m', exact: true }).click();
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await expect.poll(() => image(page)).not.toBe(minuteImage);
+	const before = await image(page);
+	connections[0].send(
+		JSON.stringify({
+			type: 'candle',
+			schema_version: 14,
+			time: start + 900 * 60_000,
+			open: 210,
+			high: 500,
+			low: 200,
+			close: 220,
+			volume: 10
+		})
+	);
+	await expect.poll(() => image(page)).not.toBe(before);
+	expect(errors).toEqual([]);
+});
+
+test('reconnect restores data and subsequent updates keep working', async ({ page }) => {
+	const { connections, errors } = await setup(page);
+	await connections[0].close();
+	await expect.poll(() => connections.length).toBe(2);
+	await expect(page.getByRole('button', { name: 'Connected', exact: true })).toBeVisible();
+	const before = await image(page);
+	connections[1].send(JSON.stringify(historical(500)));
+	await expect.poll(() => image(page)).not.toBe(before);
+	expect(errors).toEqual([]);
+});
+
+test('canvas tracks container changes and window resizing', async ({ page }) => {
+	const { connections, errors } = await setup(page);
+	const canvas = page.locator('.chart-canvas');
+	const before = await canvas.evaluate((element) => element.height);
+	connections[0].send(
+		JSON.stringify({
+			type: 'system',
+			event: 'daily_backfill',
+			status: 'starting',
+			data: { day: 'yesterday' }
+		})
+	);
+	await expect(page.getByText('Reconciling yesterday trades…')).toBeVisible();
+	await expect.poll(() => canvas.evaluate((element) => element.height)).toBeLessThan(before);
+	await page.setViewportSize({ width: 950, height: 620 });
+	await expect
+		.poll(() => canvas.evaluate((element) => element.width))
+		.toBe(950 * (await page.evaluate(() => window.devicePixelRatio)));
+	const sizes = await canvas.evaluate((element) => ({
+		height: element.height,
+		parent:
+			Math.floor(element.parentElement.getBoundingClientRect().height) * window.devicePixelRatio
+	}));
+	expect(sizes.height).toBe(sizes.parent);
+	expect(errors).toEqual([]);
+});
+
+test('pan, zoom, reset and crosshair render without market events', async ({ page }) => {
+	const { errors } = await setup(page);
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	await page.getByRole('button', { name: 'Crosshair' }).click();
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	const overlay = page.locator('.overlay-canvas');
+	const before = await image(page);
+	await overlay.hover({ position: { x: 500, y: 300 } });
+	await page.mouse.wheel(0, -600);
+	await expect.poll(() => image(page)).not.toBe(before);
+	const zoomed = await image(page);
+	await page.mouse.down();
+	await page.mouse.move(800, 330, { steps: 8 });
+	await page.mouse.up();
+	await expect.poll(() => image(page)).not.toBe(zoomed);
+	await overlay.dblclick({ position: { x: 500, y: 300 } });
+	const pixels = await overlay.evaluate((canvas) =>
+		canvas
+			.getContext('2d')
+			.getImageData(0, 0, canvas.width, canvas.height)
+			.data.some((value) => value !== 0)
+	);
+	expect(pixels).toBe(true);
+	expect(errors).toEqual([]);
+});

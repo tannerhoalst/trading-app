@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { UsSessionRangeRenderer } from '../src/lib/trading-charts/UsSessionRangeRenderer.js';
-import { calculateUsSessionRanges, getUsSessionKey } from '../src/lib/utils/usSessionRange.js';
+import { UsSessionRangeRenderer } from '../src/lib/chart/renderers/UsSessionRangeRenderer.js';
+import { calculateUsSessionRanges, getUsSessionKey } from '../src/lib/indicators/usSessionRange.js';
 
 test('uses the open-interest cyan hue for the session range box', () => {
 	const renderer = new UsSessionRangeRenderer();

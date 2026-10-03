@@ -154,7 +154,8 @@ or newer.
 ## 6. Install the latest Node.js 22 and compatible npm
 
 Install NVM using its [official installation script](https://github.com/nvm-sh/nvm), then install
-the newest Node.js 22 release and the newest npm version that supports it:
+the newest Node.js 22 release and the newest npm version that supports it. The frontend
+build requires Node.js 22.13+ (or 24+), and the backend requires Rust 1.88+:
 
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.7/install.sh | bash
@@ -263,6 +264,17 @@ Data is stored on the 512 GB drive at `/mnt/market-data`. The compact Pi profile
 indicator checkpoints and completed aggregate minutes without retaining the much larger raw Binance
 trade archive.
 
+Startup now automatically backfills the previous seven days of indicator inputs in the background.
+No API key or extra command is needed. The dashboard progressively fills while live collection
+continues; a first download can take over an hour. Validated hourly summaries are cached on the
+SSD and reused after restart. The newest archive hour is normally available about 15 minutes after
+it closes, so initial gaps can remain until the next retry. OI history/profile are sampled, and
+liquidation history remains marked partial. See [coverage and validation](docs/indicators.md#historical-availability).
+
+Follow progress with `journalctl --user -u bitcoin-market-observatory -f`. To disable remote
+indicator backfill, set `enable_indicator_backfill = false` under `[data_management]` in the
+service's configuration and restart it. Your locally recorded history is kept.
+
 ## 9. Verify everything
 
 Run on the Pi:
@@ -312,69 +324,6 @@ The installer verifies that `cargo` and `npm` are available, installs the exact 
 from `package-lock.json`, performs a locked Rust release build, updates the systemd service, and
 restarts it. It does not change the installed Rust, Node.js, or npm versions. Git uses the saved
 read-only credential for future pulls and prompts again only if the token expires or is revoked.
-
-### Automatic dependency maintenance
-
-The repository includes Dependabot configuration for the frontend (npm), backend (Cargo), and
-GitHub Actions. Once these files are pushed to `main`, Dependabot checks npm and Cargo daily and
-Actions weekly, proposing manifest and lockfile updates as pull requests. Security update PRs also
-require enabling Dependabot security updates in GitHub settings.
-
-Compatible npm/Cargo patch and minor updates can merge automatically **after** the required checks
-pass. Major upgrades, pre-1.0 minor upgrades, unknown update types, GitHub Actions changes, and
-changes outside dependency manifests/lockfiles remain manual. CI runs both projects' tests and
-build checks; `dependency-audit` checks the entire frontend lockfile (including build tools) for high
-or critical advisories on every PR, on pushes to `main`, and daily. This audit does not scan the Pi's
-operating system or replace Rust's Dependabot alerts.
-
-Before setup, check repository visibility and the owner's GitHub plan. Native auto-merge and
-branch rulesets are available for public repositories on GitHub Free. For a private repository,
-they require GitHub Pro for a personal account, or GitHub Team/Enterprise for an organization.
-On GitHub Free with a private repository, Dependabot PRs and CI can still run, but this workflow
-will not auto-merge them. Keep merging manually unless you choose a plan that supports these features.
-See [GitHub's auto-merge availability](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-auto-merge-for-pull-requests-in-your-repository).
-
-If **Allow auto-merge** is disabled, open **Why is this option disabled?** and read the specific
-reason before changing settings. Confirm that your account has sufficient repository permissions.
-If the control remains stuck on **Loading**, reload the page or try a private browser window to
-check whether the settings page failed to load. A ruleset cannot remove a GitHub plan restriction.
-
-One-time setup on GitHub after pushing these files:
-
-1. Open [repository settings](https://github.com/tannerhoalst/trading-app/settings).
-   Under **Advanced Security**, enable **Dependency graph**, **Dependabot alerts**, and
-   **Dependabot security updates** where available.
-2. Under **General → Pull Requests**, enable **Allow auto-merge** and **Allow squash merging**.
-3. Under **Rules → Rulesets**, create an **active branch ruleset** targeting `main`.
-   Enable **Require status checks to pass**, add `backend`, `frontend`, and `dependency-audit`,
-   and select **Require branches to be up to date before merging**. Select GitHub Actions as the
-   check source where offered. Keep the bypass list empty. Let the workflows run once if the
-   check names are not yet offered by the settings UI.
-4. If adding a pull-request requirement, leave required approvals at zero for unattended
-   compatible dependency merges. Higher review requirements still apply and will pause auto-merge.
-5. For an existing Dependabot PR, close/reopen it or ask Dependabot to rebase it to rerun the
-   auto-merge workflow after setup.
-
-The auto-merge workflow checks that the active ruleset requires all three checks before enabling
-GitHub's auto-merge for a PR. Without those rules or repository auto-merge settings, it leaves
-updates for review. It does not check out or execute PR code with its write token, does not approve
-PRs, and does not bypass branch rules. Classic branch protection alone is not recognized by this
-workflow; use the branch ruleset above. GitHub plan restrictions can affect ruleset availability;
-if unavailable, update PRs and CI still work, with manual merging.
-
-The Pi still receives merged fixes through the pull-and-install commands in section 10. This keeps
-collector restarts under your control. Do not run `npm audit fix --force` in the Pi installer:
-major dependency upgrades may require configuration or code changes. The installer continues to
-use the tested lockfiles from Git. Raspberry Pi OS updates are managed separately through `apt`.
-
-The October 2026 npm warnings were removed by updating `brace-expansion` and migrating the
-frontend from Tailwind 3 to Tailwind 4's Vite integration. The local npm audit reported zero
-vulnerabilities after this change. Tailwind 4 targets modern browsers (Safari 16.4+, Chrome 111+,
-Firefox 128+); use a current browser for the dashboard.
-
-References: [Dependabot security updates](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-security-updates),
-[Dependabot auto-merge](https://github.com/dependabot/fetch-metadata#enabling-auto-merge),
-[Tailwind upgrade guide](https://tailwindcss.com/docs/upgrade-guide).
 
 ## 11. Delete corrupted collected data
 

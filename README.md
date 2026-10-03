@@ -9,8 +9,8 @@ The application is read-only. It does not place trades.
 ## Requirements
 
 - Network access to the configured public exchange endpoints
-- Rust 1.85 or newer
-- Node.js 22 or newer
+- Rust 1.88 or newer
+- Node.js 22.13+ or 24+
 - Linux with Bash and `setsid`
 
 ## First-time setup
@@ -63,8 +63,11 @@ Funding uses
 each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
 bars. Liquidation bars show shorts in green above zero and longs in red below zero, with separate
 reported dollar totals per candle for USDT-margined BTC contracts only; muted bars indicate partial data.
-Binance remains the source of reconstructed historical candles because the other venues do not all
-offer equivalent public taker-flow history.
+On startup, the backend automatically backfills the previous seven days in the background using
+Binance's public candle/OI endpoints and free CryptoHFTData archives for the other inputs.
+Validated hourly summaries are cached on disk and reused on restart. Historical OI and the OI
+profile are sampled; missing or rejected data stays unavailable. See the
+[backfill details](docs/indicators.md#historical-availability) for coverage and validation limits.
 
 The strategy specification is [`backend/pecker_dashboard.pdf`](backend/pecker_dashboard.pdf).
 Indicator formulas and interpretation are documented in
@@ -80,3 +83,34 @@ Dependency maintenance uses Dependabot update PRs, CI checks, and a daily npm se
 Compatible updates can auto-merge once the required GitHub settings are enabled; Pi deployment
 remains manual. See [automatic dependency maintenance](RASPBERRY_PI_SETUP.md#automatic-dependency-maintenance)
 for the one-time setup.
+
+## Backend layout
+
+The backend remains one Rust service. Code is grouped by responsibility under `backend/src/`:
+
+| Directory | Responsibility |
+| --- | --- |
+| `app/` | Configuration, CLI commands, shared state, worker supervision, startup and shutdown |
+| `domain/` | Exchange-neutral trades, candles, provenance, funding/liquidation observations, and time helpers |
+| `exchanges/` | Binance, Bybit, OKX, and Hyperliquid protocols, parsing, metadata, and unit conversion |
+| `ingestion/` | Live feed orchestration and aggregation of normalized observations |
+| `indicators/` | Candle calculations, shared band formulas, and the OI profile |
+| `history/` | Local restoration, remote price bootstrap, archive providers, validation, caching, and reconstruction |
+| `storage/` | Raw trade files, completed minute rows, checkpoints, and the rolling minute buffer |
+| `api/` | HTTP routes, authentication, frontend WebSocket protocol, and publishing |
+
+Binance has a directory because its connector includes trade pipelines, connection recovery,
+REST history, and reconciliation. The other exchanges have their own modules alongside it.
+Common market state and frontend messages belong to `app/` and `api/`, respectively.
+
+Startup restores local minute files before starting live feeds. Remote price and indicator
+history loads independently in background jobs, so an exchange API outage cannot prevent local
+history from appearing. A shared supervisor owns the workers; an unexpected service exit or panic
+triggers shutdown and a nonzero process exit so the service manager can restart it. Shutdown joins
+workers before the final checkpoint, and periodic/final saves use the same writer and persistence
+cursor. Minute rows are saved to the weekly partition for their own timestamp.
+
+The `/health/detailed` response includes per-venue market freshness, funding freshness, liquidation
+subscription availability, indicator persistence, and archive-backfill status. Archive gaps remain
+visible in health and provenance without changing the frontend's immediate-display behavior.
+This restructure keeps existing configuration, saved-file schemas, and WebSocket schema 14.

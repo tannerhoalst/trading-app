@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
 	FundingIndicator,
 	fundingPercentRange
-} from '../src/lib/trading-charts/indicators/FundingIndicator.js';
+} from '../src/lib/chart/renderers/FundingIndicator.js';
 
 test('funding fits signed visible ranges and preserves percentage conversion', () => {
 	assert.deepEqual(fundingPercentRange([5, 10]), { min: 0.05, max: 0.1 });

@@ -11,37 +11,39 @@ categories = ["finance", "web-programming::websocket"]
 
 [dependencies]
 # Async runtime
-tokio = { version = "1.44.2", features = ["full", "tracing", "macros", "parking_lot"] }
+tokio = { version = "1.53.1", features = ["full", "tracing", "macros", "parking_lot"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 
 # Futures utilities
-futures-util = "0.3.31"
+futures-util = "0.3.34"
 
 # Serialization
-serde = { version = "1.0.219", features = ["derive", "rc"] }
-serde_json = "1.0.140"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = "1.0.151"
+bytes = "1.12.1"
+parquet = { version = "56.2", default-features = false, features = ["zstd"] }
 
 # Concurrency primitives
 parking_lot = "0.12"  # Faster mutexes
-crossbeam-channel = "0.5"  # Lock-free channels
+crossbeam-channel = "0.5.17"  # Lock-free channels
 
 # Web framework
-axum = { version = "0.8.3", features = ["ws", "macros"] }
+axum = { version = "0.8.9", features = ["ws", "macros"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
-tower = { version = "0.5", features = ["timeout", "limit", "buffer"] }
+tower = { version = "0.5.3", features = ["timeout", "limit", "buffer"] }
 tower-http = { version = "0.6", features = ["fs"] }
 
 # Logging and monitoring
 tracing = "0.1.41"
-tracing-subscriber = { version = "0.3.19", features = ["env-filter", "json"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 metrics = "0.23"  # Metrics collection
 metrics-exporter-prometheus = "0.15"  # Prometheus exporter
 
 # Error handling
-thiserror = "2.0"
+thiserror = "2.0.21"
 
 # Time and utilities
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4.45", features = ["serde"] }
 sys-info = "0.9"  # System information for metrics
 sysinfo = "0.30"  # Cross-platform system metrics
 toml = "0.8"  # Configuration files
@@ -50,10 +52,10 @@ toml = "0.8"  # Configuration files
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls", "gzip"] }
 
 # Memory mapping and caching
-memmap2 = "0.9"  # Memory-mapped files
+memmap2 = "0.9.11"  # Memory-mapped files
 lru = "0.16.3"  # LRU cache for mmap files
 
 [dev-dependencies]
-proptest = "1.4"  # Property-based testing
-criterion = "0.5"  # Benchmarking
-tempfile = "3.8"  # Temporary directories for tests
+proptest = "1.11.0"  # Property-based testing
+criterion = "0.8.2"  # Benchmarking
+tempfile = "3.27.0"  # Temporary directories for tests

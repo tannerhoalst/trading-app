@@ -24,3 +24,7 @@ vite.config.ts.timestamp-*
 
 # Ignore all JSON files in static folder
 static/**/*.json
+
+# Browser test artifacts
+/test-results
+/playwright-report

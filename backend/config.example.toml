@@ -77,6 +77,8 @@ open_interest_profile_bin_size = 50.0  # USDT price width per OI-change-at-price
 open_interest_profile_value_area_pct = 70.0
 
 [data_management]
+# Fetch and cache seven days of validated public indicator history in the background.
+enable_indicator_backfill = true
 enable_daily_reconciliation = true
 # Binance indicates previous-day bulk trade files are typically posted around 10:00 UTC
 daily_publish_time_utc = "10:00"

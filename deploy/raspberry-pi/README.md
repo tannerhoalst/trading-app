@@ -25,7 +25,7 @@ lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS
 
 ## Install
 
-Install Rust 1.85 or newer, Node.js 22 or newer, a C/C++ build toolchain, `npm`, and `git`. Then copy
+Install Rust 1.88 or newer, Node.js 22.13+ or 24+, a C/C++ build toolchain, `npm`, and `git`. Then copy
 or clone this repository onto the Pi. From its root, run:
 
 ```bash

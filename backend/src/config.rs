@@ -184,6 +184,9 @@ pub struct TradingConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataManagementConfig {
+    /// Download and validate the trailing seven days of aggregate indicator history.
+    #[serde(default = "default_true")]
+    pub enable_indicator_backfill: bool,
     pub enable_daily_reconciliation: bool,
     /// Expected publish time for Binance daily aggregated trades (HH:MM in UTC)
     pub daily_publish_time_utc: String,
@@ -261,6 +264,7 @@ impl Default for Config {
                 open_interest_profile_value_area_pct: 70.0,
             },
             data_management: DataManagementConfig {
+                enable_indicator_backfill: true,
                 enable_daily_reconciliation: true,
                 daily_publish_time_utc: "10:00".to_string(),
                 publish_grace_minutes: 5,

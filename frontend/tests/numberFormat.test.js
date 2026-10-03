@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { formatGroupedInteger } from '../src/lib/utils/numberFormat.js';
+import { formatGroupedInteger } from '../src/lib/shared/numberFormat.js';
 
 test('groups rounded integers every three digits', () => {
 	assert.equal(formatGroupedInteger(999), '999');

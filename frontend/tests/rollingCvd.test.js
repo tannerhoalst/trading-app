@@ -5,14 +5,12 @@ import {
 	imbalanceColor,
 	CVD_WINDOW_MS,
 	tradeDeltaToBar
-} from '../src/lib/utils/rollingCvd.js';
-import { aggregateCandles } from '../src/lib/utils/timeframeAggregator.js';
-import { DataSeries } from '../src/lib/trading-charts/DataSeries.js';
-import {
-	historicalRowToBar,
-	mergeHistoricalAndLiveBars
-} from '../src/lib/protocol/marketDataClient.js';
-import { AggregateCvdIndicator } from '../src/lib/trading-charts/indicators/AggregateIndicators.js';
+} from '../src/lib/indicators/rollingCvd.js';
+import { aggregateCandles } from '../src/lib/market/timeframes.js';
+import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
+import { historicalRowToBar } from '../src/lib/market/protocol.js';
+import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
+import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
 
 const DAY = 86_400_000;
 const candle = (time, perp, spot = 0, interval = DAY) => ({
@@ -137,7 +135,7 @@ test('background fills candle slots and panel height before the thin OI line', (
 		{ ...candle(0, 10), openInterest: 100 },
 		{ ...candle(DAY, -15), openInterest: 110 }
 	]);
-	const indicator = new AggregateCvdIndicator();
+	const indicator = new OpenInterestCvdRenderer();
 	indicator.setDataSeries(series);
 	let visible = { data: series.bars, fromIndex: 0 };
 	indicator.setTimeScale({

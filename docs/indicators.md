@@ -165,11 +165,65 @@ false open-interest activity. The point of control and value area use absolute O
 
 ## Historical availability
 
-Binance closed perpetual klines provide price history. Aggregate CVD, open interest,
-deviation bands, implied funding, liquidations, and the profile begin where aggregate observations are available. Every completed
-aggregate minute is persisted and restored on restart; a late startup snapshot is merged with live
-updates instead of replacing them. Missing observations from before the multi-venue collector ran
-remain unavailable rather than being reconstructed from OHLC candles or labelled as multi-venue.
+Startup automatically loads available history from the previous seven days without delaying live
+collection. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
+configuration omits the setting. Set it to `false` to collect locally only.
+
+| Indicator | Historical input |
+| --- | --- |
+| Price / candle-volume overlays | Binance closed perpetual candles |
+| CVD background | Binance spot/perp candle taker-buy quote volume (`2 × buy − total`); individual Bybit, OKX, and Hyperliquid spot/perp trades |
+| OI line | Binance five-minute OI and archived Bybit, OKX, Hyperliquid OI observations, normalized to BTC |
+| Implied funding | Archived contemporaneous funding estimates weighted by available historical BTC OI; never substituted with settled funding payments |
+| Deviation bands | Closing-minute venue prices and OI, using the same weekly moment formula as live collection |
+| OI profile | Changes between consecutive valid closing-minute aggregate OI observations, placed at the contemporaneous OI-weighted price |
+| Liquidations | Archived Binance, Bybit and OKX reported events, including long/short direction |
+
+The remaining inputs come from [CryptoHFTData's public hourly archives](https://www.cryptohftdata.com/docs).
+No API key or Python installation is required. Files publish approximately 15 minutes after an
+hour closes, so a fresh installation can initially have a gap between archived and live data.
+The worker retries missing and newly published hours every 15 minutes. It processes newer hours
+first, progressively refreshes the chart, and limits requests to at most 50/minute. Downloading a
+whole week involves thousands of requests and can take over an hour depending on network speed.
+Restarting reuses the summaries in `<data_dir>/indicator-backfill-v1`; raw archive trades are not
+retained. Old cache hours expire as the seven-day window advances.
+
+Validation checks instrument names, timestamp units and bounds, finite positive prices/sizes,
+aggressor sides, duplicate/conflicting trade IDs, OKX contract units against its instrument
+metadata, BTC price ranges against Binance candles, and Binance minute quote-volume consistency.
+Earlier-hour trade replays are excluded. Out-of-order OI is not moved to arrival time or carried
+indefinitely. Funding uses observation time (including the older OKX timestamp correction) and
+only normalizes a non-Hyperliquid rate when adjacent observed settlement transitions establish its
+period. Hyperliquid funding is hourly. Archive files and decoded row counts have size limits.
+Downloads time out, honor rate-limit backoff, and retry without stopping live collection.
+
+Each metric is merged separately: recorded local CVD/OI/bands take precedence, and archive
+derivatives never replace locally recorded minutes. Repeated imports replace their previous
+contribution rather than adding it again. Historical band moments also seed live band calculations;
+their separate checkpoint contribution prevents double-counting after a restart. Historical
+profile bins are separate from live bins and are replaced on refresh.
+
+These checks detect common corruption and coverage problems; they cannot prove an archive has
+every trade. CVD requires all eight source files for a minute and uses the available week
+immediately, with no warm-up label. Archive deltas retain `complete=false` because collector
+continuity is unverified. OI is a closing-minute, as-of sample: Binance values can be up to five
+minutes old, other venues up to two minutes old, and all four must qualify. Its historical OHLC is
+a single sampled level, not true intraminute extrema. The sampled historical OI profile cannot
+reproduce every change captured by the live feed; gaps rebase it instead of creating false activity.
+Liquidations remain marked partial because public feeds are sampled and archive continuity is
+unknown. Missing liquidation files do not certify zero; a zero is emitted only when all three
+hourly files exist. Delayed OKX events in later arrival-hour files are assigned to their event
+minute and deduplicated. The newest hours may still lack late arrivals.
+
+See the provider's [known gaps and corrections](https://www.cryptohftdata.com/docs/data-gaps-and-corrections).
+Logs report unavailable/rejected files and pass progress. `/health/detailed` also reports archive-pass
+status, cached file counts, failed requests, and live per-venue feed freshness. Prometheus exposes
+`indicator_backfill_cached_files`, `indicator_backfill_cvd_minutes`, and
+`indicator_backfill_failures_total`. The optional network integration check is:
+
+```sh
+cargo test -p backend live_archive_smoke -- --ignored --nocapture
+```
 
 The OI-weighting release starts a new aggregate history: `indicator_state.v4.json` and
 `minute_metrics.v7.<session>.jsonl`. Older files remain on disk but are excluded because they

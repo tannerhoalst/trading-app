@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenInterestProfileRenderer } from '../src/lib/trading-charts/OpenInterestProfileRenderer.js';
+import { OpenInterestProfileRenderer } from '../src/lib/chart/renderers/OpenInterestProfileRenderer.js';
 
 test('OI profile uses uniform green/red opacity regardless of value-area membership', () => {
 	const fills = [];

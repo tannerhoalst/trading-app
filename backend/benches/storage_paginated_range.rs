@@ -1,6 +1,7 @@
 use backend::storage::{DataStorage, StorageSettings, StoredTrade};
 use chrono::Utc;
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, Criterion};
+use std::hint::black_box;
 use std::time::Duration;
 use tempfile::tempdir;
 

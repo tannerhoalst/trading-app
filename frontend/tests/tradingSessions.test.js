@@ -5,7 +5,7 @@ import {
 	getTradingSessionColor,
 	getTradingSessionColorForUtcHour,
 	TRADING_SESSION_COLORS
-} from '../src/lib/utils/tradingSessions.js';
+} from '../src/lib/shared/tradingSessions.js';
 
 test('assigns each regional session and overlap on a summer date', () => {
 	const summer = Date.UTC(2026, 7, 4);

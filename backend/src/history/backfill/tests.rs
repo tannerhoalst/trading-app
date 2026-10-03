@@ -1,0 +1,420 @@
+use super::*;
+use crate::domain::{Candle, DataProvenance};
+
+const TIME: u64 = 1_790_812_800_000; // 2026-10-01 00:00 UTC
+
+fn trade(id: i64, time: u64, price: &str, maker: bool) -> Row {
+    Row::new(vec![
+        ("symbol".into(), Field::Str("BTCUSDT".into())),
+        (
+            "received_time".into(),
+            Field::Long(((TIME + 100) * 1_000_000) as i64),
+        ),
+        ("trade_time".into(), Field::Long(time as i64)),
+        ("trade_id".into(), Field::Long(id)),
+        ("price".into(), Field::Str(price.into())),
+        ("quantity".into(), Field::Str("2".into())),
+        ("is_buyer_maker".into(), Field::Bool(maker)),
+    ])
+}
+fn parse(rows: Vec<Row>) -> Result<FileSummary> {
+    summarize(rows.into_iter().map(Ok), 0, TIME, 1.0)
+}
+fn row(time: u64) -> TotalData {
+    TotalData {
+        candle_open_time: time / 1_000,
+        current_time: time + MINUTE - 1,
+        candle: Candle {
+            open: 100.0,
+            high: 100.0,
+            low: 100.0,
+            close: 100.0,
+            volume: 200.0,
+        },
+        bands: Default::default(),
+        open_interest: 0.0,
+        open_interest_ohlc: None,
+        trade_delta: None,
+        cumulative_perp_volume_delta: 0.0,
+        cumulative_spot_volume_delta: 0.0,
+        derivatives: Default::default(),
+        provenance: DataProvenance {
+            candle: MetricSource::FuturesKline,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn deduplicates_replays_and_rejects_conflicting_ids_and_invalid_values() {
+    let sample = trade(1, TIME, "100", false);
+    let summary = parse(vec![
+        sample.clone(),
+        sample,
+        trade(2, TIME + 1, "100", true),
+        trade(3, TIME - 1, "100", false),
+    ])
+    .unwrap();
+    assert_eq!(summary.observations, 2);
+    assert_eq!(summary.minutes[&TIME].volume, 400.0);
+    assert_eq!(summary.minutes[&TIME].delta, 0.0);
+    assert!(parse(vec![
+        trade(1, TIME, "100", false),
+        trade(1, TIME, "101", false)
+    ])
+    .is_err());
+    for value in ["NaN", "inf", "-1", "0", "1e300"] {
+        assert!(parse(vec![trade(1, TIME, value, false)]).is_err());
+    }
+    assert!(parse(vec![trade(1, TIME + HOUR, "100", false)]).is_err());
+}
+
+#[test]
+fn timestamp_units_and_okx_contract_conversion() {
+    let mut columns = trade(1, TIME, "100", false).into_columns();
+    columns[0].1 = Field::Str("BTC-USDT-SWAP".into());
+    let index = sources()
+        .iter()
+        .position(|s| s.venue == 2 && !s.spot && s.kind == Kind::Trades)
+        .unwrap();
+    let summary = summarize(vec![Ok(Row::new(columns))].into_iter(), index, TIME, 0.01).unwrap();
+    assert_eq!(summary.minutes[&TIME].delta, 2.0);
+    let sample = Row::new(vec![
+        ("ns".into(), Field::Long((TIME * 1_000_000) as i64)),
+        ("ms".into(), Field::Long(TIME as i64)),
+        ("seconds".into(), Field::Long((TIME / 1_000) as i64)),
+    ]);
+    assert_eq!(timestamp(&sample, "ns"), Some(TIME));
+    assert_eq!(timestamp(&sample, "ms"), Some(TIME));
+    assert_eq!(timestamp(&sample, "seconds"), None);
+}
+
+fn complete_files() -> BTreeMap<(u64, usize), FileSummary> {
+    sources()
+        .iter()
+        .enumerate()
+        .map(|(index, spec)| {
+            let mut file = FileSummary {
+                version: CACHE_VERSION,
+                hour: TIME,
+                source: index,
+                unit: 1.0,
+                minutes: BTreeMap::new(),
+                liquidations: vec![],
+                observations: 1,
+            };
+            let mut minute = Minute::default();
+            match spec.kind {
+                Kind::Trades => {
+                    minute.delta = if spec.spot { -200.0 } else { 200.0 };
+                    minute.volume = 200.0;
+                    minute.price = Some(Timed {
+                        time: TIME + 59_000,
+                        value: 100.0,
+                    });
+                }
+                Kind::Oi => {
+                    minute.oi = Some(Timed {
+                        time: TIME + 59_000,
+                        value: 10.0,
+                    })
+                }
+                Kind::Funding => {
+                    minute.funding = Some(Funding {
+                        time: TIME,
+                        rate: 0.0001,
+                        next: TIME + HOUR,
+                    })
+                }
+                Kind::Liquidations => {}
+            }
+            file.minutes.insert(TIME, minute);
+            ((TIME, index), file)
+        })
+        .collect()
+}
+
+#[test]
+fn gaps_are_not_zero_future_samples_are_not_used_and_volume_mismatch_is_rejected() {
+    let mut files = complete_files();
+    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
+    let evaluate = |files: &BTreeMap<_, _>| {
+        reconstruct(&[row(TIME)], files, settings, 2.5, TIME, TIME + HOUR)
+            .0
+            .remove(0)
+    };
+    let full = evaluate(&files);
+    assert_eq!(full.trade_delta.unwrap().perp, 800.0);
+    assert_eq!(full.trade_delta.unwrap().spot, -800.0);
+    assert_eq!(full.open_interest, 40.0);
+    assert_eq!(full.derivatives.funding_venues, 8); // Unknown funding intervals are not guessed.
+    files.remove(&(TIME, 1));
+    assert!(evaluate(&files).trade_delta.is_none());
+    files = complete_files();
+    files
+        .get_mut(&(TIME, 0))
+        .unwrap()
+        .minutes
+        .get_mut(&TIME)
+        .unwrap()
+        .volume = 2_000.0;
+    assert!(evaluate(&files).trade_delta.is_none());
+    files = complete_files();
+    let oi_source = sources().iter().position(|s| s.kind == Kind::Oi).unwrap();
+    files
+        .get_mut(&(TIME, oi_source))
+        .unwrap()
+        .minutes
+        .get_mut(&TIME)
+        .unwrap()
+        .oi
+        .as_mut()
+        .unwrap()
+        .time += MINUTE;
+    assert!(evaluate(&files).open_interest_ohlc.is_none());
+}
+
+#[test]
+fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
+    let dir = tempfile::tempdir().unwrap();
+    let summary = parse(vec![trade(1, TIME, "100", false)]).unwrap();
+    let path = cache_path(dir.path(), TIME, 0);
+    save_cache(&path, &summary).unwrap();
+    assert!(read_cache(&path, TIME, 0, 1.0).is_some());
+    assert!(read_cache(&path, TIME, 0, 0.01).is_none());
+    let source = sources()
+        .iter()
+        .position(|s| s.venue == 2 && s.kind == Kind::Oi)
+        .unwrap();
+    let mut oi_summary = complete_files().remove(&(TIME, source)).unwrap();
+    oi_summary.unit = 0.01;
+    save_cache(&cache_path(dir.path(), TIME, source), &oi_summary).unwrap();
+    assert_eq!(cached_contract_size(dir.path(), TIME + HOUR), Some(0.01));
+    assert_eq!(
+        cached_contract_size(dir.path(), TIME + WEEK + 2 * HOUR),
+        None
+    );
+    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
+    let historical = reconstruct(
+        &[row(TIME)],
+        &complete_files(),
+        settings,
+        2.5,
+        TIME,
+        TIME + HOUR,
+    )
+    .0;
+    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    buffer.push(row(TIME));
+    buffer.merge_archive(historical.clone());
+    buffer.merge_archive(historical.clone());
+    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 800.0);
+    let mut live = row(TIME);
+    live.provenance.candle = MetricSource::LiveStream;
+    live.provenance.perp_cvd = MetricSource::LiveStream;
+    live.provenance.spot_cvd = MetricSource::LiveStream;
+    live.trade_delta = Some(TradeDelta {
+        perp: 123.0,
+        spot: 456.0,
+        complete: true,
+    });
+    live.derivatives.liquidations = Some(0.0);
+    buffer.push(live);
+    buffer.merge_archive(historical);
+    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 123.0);
+    assert_eq!(buffer.get_all_data()[0].derivatives.liquidations, Some(0.0));
+}
+
+#[test]
+fn band_prefix_is_idempotent_across_checkpoint_restore_and_profile_does_not_bridge_gaps() {
+    use crate::indicators::{
+        candles::{EnhancedCandlestickBuilder, IndicatorConfig},
+        open_interest_profile::OpenInterestProfile,
+    };
+    let settings = IndicatorConfig {
+        aggregate_deviation_bands: true,
+        ..Default::default()
+    };
+    let moments = [
+        HistoricalMoment {
+            time: TIME,
+            weight: 10.0,
+            weighted_price: 1_000.0,
+            weighted_squared: 100_000.0,
+        },
+        HistoricalMoment {
+            time: TIME + MINUTE,
+            weight: 20.0,
+            weighted_price: 2_000.0,
+            weighted_squared: 200_000.0,
+        },
+    ];
+    let mut builder = EnhancedCandlestickBuilder::with_config(60, &settings);
+    builder.process_aggregate_deviation_sample(200.0, 40_000.0, 10.0, TIME + 3 * MINUTE);
+    builder.process_aggregate_deviation_sample(200.0, 40_000.0, 10.0, TIME + 4 * MINUTE);
+    builder.replace_historical_band_prefix(&moments, TIME + 4 * MINUTE);
+    builder.replace_historical_band_prefix(&moments, TIME + 4 * MINUTE);
+    let checkpoint = builder.indicator_checkpoint(TIME + 4 * MINUTE);
+    assert_eq!(checkpoint.band_completed_weight, 40.0);
+    assert_eq!(checkpoint.band_completed_weighted_price, 5_000.0);
+    let mut restored = EnhancedCandlestickBuilder::with_config(60, &settings);
+    assert!(restored.restore_indicators(&checkpoint, TIME + 4 * MINUTE));
+    restored.replace_historical_band_prefix(&moments, TIME + 4 * MINUTE);
+    assert_eq!(
+        restored
+            .indicator_checkpoint(TIME + 4 * MINUTE)
+            .band_completed_weight,
+        40.0
+    );
+    let mut profile = OpenInterestProfile::new(50.0, 70.0, settings.weekly_session_start_utc);
+    profile.observe(100.0, 100.0, TIME + 5 * MINUTE);
+    profile.observe(100.0, 110.0, TIME + 6 * MINUTE);
+    profile.replace_historical_minutes(&moments, TIME + 6 * MINUTE);
+    profile.replace_historical_minutes(&moments, TIME + 6 * MINUTE);
+    assert_eq!(profile.snapshot().net_open_interest_change, 20.0);
+    let gapped = [
+        moments[0],
+        HistoricalMoment {
+            time: TIME + 3 * MINUTE,
+            ..moments[1]
+        },
+    ];
+    profile.replace_historical_minutes(&gapped, TIME + 6 * MINUTE);
+    assert_eq!(profile.snapshot().net_open_interest_change, 10.0);
+}
+
+#[test]
+fn funding_normalizes_only_observed_settlement_transitions_and_oi_expires() {
+    let mut files = complete_files();
+    let later_time = TIME + 8 * HOUR;
+    let mut later = BTreeMap::new();
+    for (index, spec) in sources().iter().enumerate() {
+        let mut file = files[&(TIME, index)].clone();
+        file.hour = later_time;
+        let mut sample = file.minutes.remove(&TIME).unwrap();
+        if let Some(price) = &mut sample.price {
+            price.time += 8 * HOUR;
+        }
+        if let Some(oi) = &mut sample.oi {
+            oi.time += 8 * HOUR;
+        }
+        if let Some(funding) = &mut sample.funding {
+            funding.time = later_time;
+            funding.next = later_time + 8 * HOUR;
+            let old = files
+                .get_mut(&(TIME, index))
+                .unwrap()
+                .minutes
+                .get_mut(&TIME)
+                .unwrap()
+                .funding
+                .as_mut()
+                .unwrap();
+            old.next = later_time;
+            old.time = later_time - MINUTE;
+        }
+        file.minutes.insert(later_time, sample);
+        later.insert((later_time, index), file);
+        assert!(spec.venue < 4);
+    }
+    files.extend(later);
+    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
+    let rows = [row(later_time), row(later_time + 6 * MINUTE)];
+    let (history, _) = reconstruct(&rows, &files, settings, 2.5, later_time, later_time + HOUR);
+    assert_eq!(history[0].derivatives.funding_venues, 15);
+    assert!((history[0].derivatives.funding_rate.unwrap() - 0.000275).abs() < 1e-12);
+    assert!(history[1].open_interest_ohlc.is_none());
+    assert!(history[1].derivatives.funding_rate.is_none());
+}
+
+/// Opt-in integration probe: downloads one real hour from every supported archive feed,
+/// validates Binance's archived volume against its official klines, and reconstructs indicators.
+#[tokio::test]
+#[ignore = "downloads public historical data; requires network access"]
+async fn live_archive_smoke() {
+    let hour = std::env::var("BACKFILL_SMOKE_HOUR_MS")
+        .ok()
+        .map(|value| value.parse::<u64>().unwrap())
+        .unwrap_or_else(|| (Utc::now().timestamp_millis() as u64 / (24 * HOUR) - 2) * 24 * HOUR);
+    assert_eq!(hour % HOUR, 0);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .unwrap();
+    let unit = contract_size(&client).await.unwrap();
+    let mut files = BTreeMap::new();
+    for (index, source) in sources().iter().enumerate() {
+        let file = download(
+            &client,
+            index,
+            hour,
+            source.unit(unit),
+            &crate::config::Config::default().binance,
+        )
+        .await;
+        eprintln!(
+            "{} {}: {:?}",
+            source.exchange(),
+            source.name(),
+            file.as_ref().map(|f| f.observations)
+        );
+        files.insert((hour, index), file.unwrap());
+    }
+    let candles: Vec<Vec<serde_json::Value>> = client
+        .get("https://fapi.binance.com/fapi/v1/klines")
+        .query(&[
+            ("symbol", "BTCUSDT".to_owned()),
+            ("interval", "1m".to_owned()),
+            ("startTime", hour.to_string()),
+            ("endTime", (hour + HOUR - 1).to_string()),
+            ("limit", "60".to_owned()),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rows: Vec<_> = candles
+        .iter()
+        .map(|c| {
+            let mut r = row(c[0].as_u64().unwrap());
+            let n = |i: usize| c[i].as_str().unwrap().parse::<f64>().unwrap();
+            r.candle = Candle {
+                open: n(1),
+                high: n(2),
+                low: n(3),
+                close: n(4),
+                volume: n(7),
+            };
+            r
+        })
+        .collect();
+    let (history, moments) = reconstruct(
+        &rows,
+        &files,
+        chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap(),
+        2.5,
+        hour,
+        hour + HOUR,
+    );
+    let cvd = history.iter().filter(|r| r.trade_delta.is_some()).count();
+    let oi = history
+        .iter()
+        .filter(|r| r.open_interest_ohlc.is_some())
+        .count();
+    let funding = history
+        .iter()
+        .filter(|r| r.derivatives.funding_rate.is_some())
+        .count();
+    eprintln!(
+        "minutes: CVD={cvd}, OI={oi}, funding={funding}, band/profile moments={}",
+        moments.len()
+    );
+    assert!(cvd >= 55, "CVD validation rejected too many real minutes");
+    assert!(oi >= 45, "insufficient OI coverage");
+    assert!(funding >= 45);
+    assert!(moments.len() >= 40);
+}

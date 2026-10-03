@@ -1,19 +1,65 @@
 # Dashboard
 
-SvelteKit client for the Bitcoin Market Observatory. It renders backend WebSocket events with a
-custom canvas chart and aggregates the canonical one-minute series into larger timeframes.
+SvelteKit client for the Bitcoin Market Observatory, with a custom canvas chart.
+Use Node.js 22.13+ or 24+.
 
 ```bash
 npm ci
+npm run check
 npm run lint
 npm test
+npm run build
+npx playwright install chromium
+npm run test:browser
 npm run dev
 ```
 
-`npm run build` writes a static production site to `build/`, suitable for any static web server.
+`npm run build` writes the static production site to `build/`. Browser tests use that build and
+start a local preview server on port 4173. They mock the market WebSocket, so no exchange access,
+API credentials, or running backend is required. Chromium tests cover normal and high-DPI screens.
+CI runs component/type checks, lint, unit tests, the build, and browser tests.
 
 By default, the client connects to WebSocket port `3001` on the same hostname that served the
 page. Override that behavior with `VITE_WS_URL`; see `.env.example`.
+
+## Structure and ownership
+
+| Directory                    | Responsibility                                                                                                             |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `src/lib/market/`            | Transport, wire validation and normalization, canonical minute store, history merging, timeframe aggregation and retention |
+| `src/lib/indicators/`        | Pure indicator calculations, independent of canvas and Svelte                                                              |
+| `src/lib/chart/core/`        | Chart controller, derived display series, viewport, scales, panel layout and render scheduling                             |
+| `src/lib/chart/renderers/`   | Canvas drawing for candles, axes, overlays and indicator panels                                                            |
+| `src/lib/chart/interaction/` | Pan, zoom, crosshair and pointer handling                                                                                  |
+| `src/lib/components/chart/`  | Svelte container, toolbar, connection status and lifecycle                                                                 |
+| `src/lib/shared/`            | General number formatting, timestamp normalization and trading-session utilities                                           |
+
+`MarketDataClient` owns the socket and reconnect timer. `protocol.js` converts wire payloads into
+normalized bars. `MarketDataStore` owns canonical one-minute data and publishes replacements or
+updates for the selected timeframe. `ChartController` applies these to the renderer. `DataSeries`
+is a derived display buffer: it must not independently merge server snapshots or interpret wire data.
+
+Historical snapshots replace earlier historical values. Only fields actually received live on the
+current connection take precedence; a reconnect releases the old live overrides while keeping the
+chart visible until the new snapshot arrives. Missing price candles can temporarily buffer indicator
+updates, with a five-minute expiry and a 2,048-entry limit. Retention is bounded to fourteen days;
+this is display history, not a warm-up requirement. The CVD calculation still uses one seven-day
+path and immediately displays whatever valid data is available.
+
+Live updates replace their previous contribution and recalculate the affected timeframe bucket,
+including late corrections and corrections that reduce a high or raise a low. Full snapshots and
+retention changes rebuild the selected timeframe. The combined OI/CVD, funding and liquidation
+panels have separate renderer modules, with shared axis drawing.
+
+The viewport follows live data until the user pans. While browsing history, timestamp anchors keep
+the view stable when older history arrives or retention removes old candles. Double-click returns
+to live; Shift-double-click restores the default recent view. Viewport changes recalculate the price
+scale immediately and refresh the crosshair after chart rendering. A ResizeObserver tracks container
+changes, including status banners, alongside window/DPI resize handling.
+
+`market/types.d.ts` describes normalized bars and chart updates. The new store uses checked JSDoc;
+Svelte component and JavaScript diagnostics run through `svelte-check`. Extend these contracts when
+adding fields instead of introducing another independent wire-to-chart conversion.
 
 The UI is intentionally BTC-only because the collector is BTC-only. A symbol must not be added
 to the selector until the backend owns a corresponding ingestion pipeline and message identity.

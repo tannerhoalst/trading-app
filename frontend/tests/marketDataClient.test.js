@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MarketDataClient } from '../src/lib/market/MarketDataClient.js';
 import {
-	MarketDataClient,
 	historicalRowToBar,
-	mergeHistoricalAndLiveBars,
 	parseMarketMessage,
 	openInterestProfileMessageToState
-} from '../src/lib/protocol/marketDataClient.js';
+} from '../src/lib/market/protocol.js';
+import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
 
 test('parses schema v14 and rejects malformed or older messages', () => {
 	assert.equal(parseMarketMessage('{"schema_version":14,"type":"protocol"}').type, 'protocol');
@@ -127,4 +127,35 @@ test('accepts aggregate BTC open-interest profiles', () => {
 	});
 	assert.equal(state.bins.length, 1);
 	assert.equal(state.bins[0].netOpenInterest, 150);
+});
+
+test('accepts the sampled archive profile without mislabelling it as complete history', () => {
+	const state = openInterestProfileMessageToState({
+		type: 'open_interest_profile',
+		source: 'aggregate_btc_open_interest_and_oi_weighted_perp_price',
+		coverage: 'archive_sampled_and_locally_observed',
+		bin_size: 50,
+		value_area_pct: 70,
+		bins: []
+	});
+	assert.equal(state.coverage, 'archive_sampled_and_locally_observed');
+});
+
+test('replacing or disposing a socket detaches its callbacks and cancels reconnects', () => {
+	const client = new MarketDataClient({
+		url: 'ws://example.test/ws',
+		WebSocketImpl: FakeWebSocket
+	});
+	client.connect();
+	const first = FakeWebSocket.instance;
+	client.connect();
+	for (const field of ['onopen', 'onmessage', 'onerror', 'onclose'])
+		assert.equal(first[field], null);
+	const second = FakeWebSocket.instance;
+	second.onclose();
+	assert.notEqual(client.reconnectTimer, null);
+	client.disconnect();
+	assert.equal(client.reconnectTimer, null);
+	client.scheduleReconnect();
+	assert.equal(client.reconnectTimer, null);
 });

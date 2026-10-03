@@ -1,0 +1,159 @@
+// @ts-check
+import { aggregateCandles, DEFAULT_TIMEFRAME, getIntervalStart, TIMEFRAMES } from './timeframes.js';
+import { historicalRowToBar, liveMessageToPatch } from './protocol.js';
+import { mergeHistoricalAndLiveBars } from './history.js';
+import { toEpochMilliseconds } from '../shared/timestamp.js';
+import { CHART_HISTORY_MINUTES } from './retention.js';
+
+/**
+ * Canonical minute data. History is replaceable; live patches contain only fields
+ * actually received on the current connection, never a copied history snapshot.
+ * Renderers receive derived bars and do not own reconciliation or retention.
+ */
+export class MarketDataStore {
+	constructor({
+		maxMinutes = CHART_HISTORY_MINUTES,
+		pendingTtlMs = 300_000,
+		maxPending = 2048,
+		now = Date.now
+	} = {}) {
+		this.maxMinutes = maxMinutes;
+		this.pendingTtlMs = pendingTtlMs;
+		this.maxPending = maxPending;
+		this.now = now;
+		/** @type {Map<number, import('./types').MarketBar>} */
+		this.minutes = new Map();
+		/** @type {Map<number, import('./types').LivePatch>} */
+		this.live = new Map();
+		/** @type {Map<number, {values: import('./types').LivePatch, receivedAt: number}>} */
+		this.pending = new Map();
+		this.timeframe = DEFAULT_TIMEFRAME;
+		/** @type {Map<number, import('./types').MarketBar>} */
+		this.aggregates = new Map();
+		this.latestTime = -Infinity;
+	}
+
+	beginConnection() {
+		// The reconnect snapshot is authoritative for the preceding connection.
+		// Retain displayed rows until it arrives, but release old live precedence.
+		this.live.clear();
+		this.pending.clear();
+	}
+
+	get bars() {
+		return [...this.aggregates.values()].sort((a, b) => a.time - b.time);
+	}
+
+	setTimeframe(timeframe) {
+		if (!TIMEFRAMES[timeframe]) throw new Error(`Unsupported timeframe: ${timeframe}`);
+		this.timeframe = timeframe;
+		return this.rebuild();
+	}
+
+	/** @returns {import('./types').ChartChange} */
+	rebuild() {
+		const minutes = [...this.minutes.values()].sort((a, b) => a.time - b.time);
+		this.aggregates = new Map(
+			aggregateCandles(minutes, this.timeframe).map((bar) => [bar.time, bar])
+		);
+		return { kind: 'replace', bars: this.bars };
+	}
+
+	prune() {
+		const cutoff = this.latestTime - this.maxMinutes * 60_000;
+		let removed = false;
+		for (const time of this.minutes.keys()) {
+			if (time <= cutoff) {
+				this.minutes.delete(time);
+				this.live.delete(time);
+				removed = true;
+			}
+		}
+		for (const [time, item] of this.pending) {
+			if (time <= cutoff || this.now() - item.receivedAt >= this.pendingTtlMs)
+				this.pending.delete(time);
+		}
+		while (this.pending.size > this.maxPending)
+			this.pending.delete(this.pending.keys().next().value);
+		return removed;
+	}
+
+	applyHistory(rows) {
+		// Validate the entire snapshot before mutating state.
+		const incoming = rows.map((row) =>
+			historicalRowToBar({
+				...row,
+				candle_open_time: toEpochMilliseconds(row.candle_open_time)
+			})
+		);
+		for (const bar of incoming) {
+			if (bar.time % 60_000 !== 0)
+				throw new Error('Market candle timestamp must be aligned to a minute');
+		}
+		const historical = new Map(this.minutes);
+		for (const bar of incoming) historical.set(bar.time, bar);
+		const pending = new Map(
+			[...this.pending]
+				.filter(([, entry]) => this.now() - entry.receivedAt < this.pendingTtlMs)
+				.map(([time, entry]) => [time, entry.values])
+		);
+		const merged = mergeHistoricalAndLiveBars(
+			[...historical.values()],
+			[...this.live.values()],
+			pending
+		);
+		for (const [time, entry] of this.pending) {
+			if (
+				!pending.has(time) &&
+				historical.has(time) &&
+				this.now() - entry.receivedAt < this.pendingTtlMs
+			) {
+				this.live.set(time, { ...this.live.get(time), time, ...entry.values });
+				this.pending.delete(time);
+			}
+		}
+		this.minutes = new Map(merged.map((bar) => [bar.time, bar]));
+		for (const bar of incoming) this.latestTime = Math.max(this.latestTime, bar.time);
+		this.prune();
+		return this.rebuild();
+	}
+
+	/** @returns {import('./types').ChartChange | null} */
+	applyMessage(message) {
+		this.prune();
+		if (message.type === 'historical') {
+			if (!Array.isArray(message.data)) throw new Error('Historical data must be an array');
+			return this.applyHistory(message.data);
+		}
+		const patch = liveMessageToPatch(message);
+		if (!patch) return null;
+		const { time } = patch;
+		if (time <= this.latestTime - this.maxMinutes * 60_000) return null;
+		if (message.type !== 'candle' && !this.minutes.has(time)) {
+			this.pending.set(time, {
+				values: { ...this.pending.get(time)?.values, ...patch },
+				receivedAt: this.now()
+			});
+			this.prune();
+			return null;
+		}
+		const values = { ...patch, ...this.pending.get(time)?.values };
+		this.pending.delete(time);
+		this.live.set(time, { ...this.live.get(time), ...values });
+		this.minutes.set(time, { ...this.minutes.get(time), ...values });
+		this.latestTime = Math.max(this.latestTime, time);
+		if (this.prune()) return this.rebuild();
+		// Rebuild only the bucket affected by this update (including old corrections).
+		const start = getIntervalStart(time, this.timeframe);
+		const end = start + TIMEFRAMES[this.timeframe] * 1000;
+		const bucket = [];
+		for (let minute = start; minute < end; minute += 60_000) {
+			const bar = this.minutes.get(minute);
+			if (bar) bucket.push(bar);
+		}
+		const bar = aggregateCandles(bucket, this.timeframe)[0];
+		if (!bar) return null;
+		this.aggregates.set(start, bar);
+		return { kind: 'update', bars: [bar] };
+	}
+}
