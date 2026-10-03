@@ -14,7 +14,6 @@ import { YAxis } from './YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from './DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from './IndependentAnchoredVwap.js';
-import { OpenInterestIndicator } from './indicators/OpenInterestIndicator.js';
 import {
 	AggregateCvdIndicator,
 	FundingIndicator,
@@ -38,15 +37,13 @@ const debug = (...args) => {
 // Panel height configuration
 const PANEL_CONFIG = {
 	price: { ratio: 0.64 },
-	openInterest: { ratio: 0.09 },
-	cvd: { ratio: 0.09 },
+	cvd: { ratio: 0.18 },
 	funding: { ratio: 0.09 },
 	liquidations: { ratio: 0.09 }
 };
 
 const INDICATOR_LABELS = {
-	openInterest: 'Aggregate Open Interest',
-	cvd: 'Aggregate CVD',
+	cvd: 'Open Interest (BTC) · CVD imbalance 7d',
 	funding: 'Aggregate Funding · OI weighted',
 	liquidations: 'Aggregate Liquidations'
 };
@@ -122,12 +119,6 @@ export class ChartRendererV2 {
 
 		// Indicators
 		this.indicators = {
-			openInterest: new OpenInterestIndicator({
-				rightMargin: this.rightMargin,
-				color: config.openInterestColor || '#38bdf8',
-				lineWidth: config.openInterestWidth || 1.25,
-				valueBoxColor: config.openInterestValueColor || '#075985'
-			}),
 			cvd: new AggregateCvdIndicator({ rightMargin: this.rightMargin }),
 			funding: new FundingIndicator({ rightMargin: this.rightMargin }),
 			liquidations: new LiquidationsIndicator({ rightMargin: this.rightMargin })
@@ -218,9 +209,7 @@ export class ChartRendererV2 {
 		// Find the bar with this timestamp and update its indicators
 		const bar = this.dataSeries.getBarByTime(time);
 		if (bar) {
-			for (const [name, value] of Object.entries(indicators)) {
-				bar[name] = value;
-			}
+			this.dataSeries.updateIndicators(time, indicators);
 			this.render();
 		}
 	}
@@ -232,7 +221,7 @@ export class ChartRendererV2 {
 		// Find the bar with this timestamp and update the indicator
 		const bar = this.dataSeries.getBarByTime(time);
 		if (bar) {
-			bar[name] = value;
+			this.dataSeries.updateIndicator(time, name, value);
 			this.render();
 		}
 	}
@@ -402,7 +391,6 @@ export class ChartRendererV2 {
 
 		// Render each panel
 		this.renderPricePanel(ctx);
-		this.renderIndicatorPanel(ctx, 'openInterest');
 		this.renderIndicatorPanel(ctx, 'cvd');
 		this.renderIndicatorPanel(ctx, 'funding');
 		this.renderIndicatorPanel(ctx, 'liquidations');

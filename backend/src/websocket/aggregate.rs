@@ -467,6 +467,7 @@ async fn run_aggregate_publisher(ctx: Arc<BinanceContext>) {
         if let Some(current) = current {
             let message = WebSocketMessage::CvdUpdate {
                 time: super::binance::wire_time(current.candle_open_time),
+                trade_delta: current.trade_delta,
                 perp_cvd: current.cumulative_perp_volume_delta,
                 spot_cvd: current.cumulative_spot_volume_delta,
             };

@@ -135,6 +135,7 @@ mod tests {
             bands: DeviationBand::default(),
             open_interest: 1.0,
             open_interest_ohlc: None,
+            trade_delta: None,
             cumulative_perp_volume_delta: 2.0,
             cumulative_spot_volume_delta: 3.0,
             derivatives: Default::default(),
@@ -146,6 +147,30 @@ mod tests {
                 ..DataProvenance::default()
             },
         }
+    }
+
+    #[test]
+    fn candle_deltas_round_trip_and_legacy_rows_remain_unavailable() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = 1_704_117_600_000;
+        let path = minute_rows_path(directory.path(), session);
+        let mut saved = row(session / 1_000, 100.0);
+        saved.trade_delta = Some(crate::math::types::TradeDelta {
+            perp: -125.0,
+            spot: 50.0,
+            complete: true,
+        });
+        append(&path, session, session + 60_000, &saved).unwrap();
+        let delta = load(&path, session).unwrap()[0].trade_delta.unwrap();
+        assert_eq!(delta.perp, -125.0);
+        assert_eq!(delta.spot, 50.0);
+        assert!(delta.complete);
+        let mut legacy = serde_json::to_value(saved).unwrap();
+        legacy.as_object_mut().unwrap().remove("trade_delta");
+        assert!(serde_json::from_value::<TotalData>(legacy)
+            .unwrap()
+            .trade_delta
+            .is_none());
     }
 
     #[test]

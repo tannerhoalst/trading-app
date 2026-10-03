@@ -57,6 +57,7 @@ pub enum WebSocketMessage {
     #[serde(rename = "cvd")]
     CvdUpdate {
         time: u64,
+        trade_delta: Option<crate::math::types::TradeDelta>,
         perp_cvd: f64,
         spot_cvd: f64,
     },
@@ -265,6 +266,7 @@ mod tests {
     fn cvd_message_uses_the_clean_schema() {
         let json = WebSocketMessage::CvdUpdate {
             time: 1,
+            trade_delta: None,
             perp_cvd: 2.0,
             spot_cvd: -3.0,
         }

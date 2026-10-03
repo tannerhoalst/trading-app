@@ -1,6 +1,8 @@
+import { CHART_HISTORY_MINUTES, TRADE_DELTA_FIELDS, tradeDeltaToBar } from '../utils/rollingCvd.js';
 import { DERIVATIVE_FIELDS } from '../protocol/marketDataClient.js';
 
 const INDICATOR_FIELDS = [
+	...TRADE_DELTA_FIELDS,
 	...DERIVATIVE_FIELDS,
 	'openInterest',
 	'openInterestOhlc',
@@ -26,11 +28,12 @@ function copyProvided(target, source) {
 
 export class DataSeries {
 	constructor(options = {}) {
-		this.maxLength = options.maxLength || 10080;
+		this.maxLength = options.maxLength || CHART_HISTORY_MINUTES;
 		this.data = [];
 		this.timeIndex = new Map();
 		this.fields = new Set(['time', 'open', 'high', 'low', 'close', 'volume']);
 		this.updateCallbacks = [];
+		this.revision = 0;
 	}
 
 	get bars() {
@@ -47,9 +50,18 @@ export class DataSeries {
 
 	loadBars(bars, autoFillGaps = false) {
 		this.clear();
-		for (const bar of [...bars].sort((left, right) => timeOf(left) - timeOf(right))) {
-			this.addBar(bar);
+		// Bulk history is already a snapshot; avoid rebuilding the index for every minute.
+		const unique = new Map();
+		for (const bar of bars) {
+			const time = timeOf(bar);
+			if (!Number.isFinite(time)) continue;
+			const row = { ...bar, time };
+			for (const field of INDICATOR_FIELDS) row[field] = bar[field] ?? null;
+			unique.set(time, row);
 		}
+		this.data = [...unique.values()].sort((a, b) => a.time - b.time).slice(-this.maxLength);
+		this.rebuildTimeIndex();
+		for (const bar of this.data) this.trackFields(bar);
 		if (autoFillGaps) this.fillGaps();
 		this.notifyUpdate('loadBars', -1);
 	}
@@ -139,6 +151,7 @@ export class DataSeries {
 	loadHistoricalData(rows) {
 		const bars = rows.map((row) => ({
 			time: timeOf(row),
+			...tradeDeltaToBar(row.trade_delta, timeOf(row)),
 			open: row.candle?.open ?? row.open,
 			high: row.candle?.high ?? row.high,
 			low: row.candle?.low ?? row.low,
@@ -195,7 +208,10 @@ export class DataSeries {
 					spotCvd: previous.spotCvd
 				};
 				for (const field of INDICATOR_FIELDS) {
-					if (!(field in placeholder)) placeholder[field] = previous[field] ?? null;
+					if (!(field in placeholder))
+						placeholder[field] = TRADE_DELTA_FIELDS.includes(field)
+							? null
+							: (previous[field] ?? null);
 				}
 				filled.push(placeholder);
 			}
@@ -214,6 +230,7 @@ export class DataSeries {
 	}
 
 	notifyUpdate(type, index) {
+		this.revision++;
 		for (const callback of this.updateCallbacks) callback(type, index, this);
 	}
 

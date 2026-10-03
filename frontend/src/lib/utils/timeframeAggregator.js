@@ -1,3 +1,4 @@
+import { TRADE_DELTA_FIELDS } from './rollingCvd.js';
 import { openInterestCandle } from './openInterest.js';
 
 export const TIMEFRAMES = {
@@ -46,6 +47,8 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				volume: candle.volume || 0
 			};
 			for (const field of CLOSING_FIELDS) aggregate[field] = candle[field] ?? null;
+			for (const field of TRADE_DELTA_FIELDS) aggregate[field] = candle[field] ?? null;
+			aggregate.deltaComplete = candle.deltaComplete === true && candle.time === time;
 			aggregate.openInterestOhlc = openInterestCandle(candle);
 			aggregate.openInterest = aggregate.openInterestOhlc?.close ?? null;
 			aggregate.fundingRate = candle.fundingRate ?? null;
@@ -63,6 +66,11 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			aggregate.lastMinute = candle.time;
 			grouped.set(time, aggregate);
 			continue;
+		}
+		current.deltaComplete &&= candle.deltaComplete === true && candle.time === current.deltaEndTime;
+		current.deltaEndTime = candle.deltaEndTime;
+		for (const field of ['perpDelta', 'spotDelta']) {
+			if (Number.isFinite(candle[field])) current[field] = (current[field] ?? 0) + candle[field];
 		}
 		const oi = openInterestCandle(candle);
 		if (oi) {

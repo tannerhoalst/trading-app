@@ -2,7 +2,8 @@ use crate::math::types::{DerivativeMetrics, MetricSource, OpenInterestOhlc, Tota
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-const WEEKLY_MINUTES: usize = 7 * 24 * 60;
+// Retain trailing CVD context for the most recent week of chart history.
+const HISTORY_MINUTES: usize = 14 * 24 * 60;
 
 /// Bounded one-minute state used for history snapshots and live chart updates.
 #[derive(Debug, Clone, Serialize)]
@@ -25,10 +26,10 @@ impl RollingWeeklyData {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            data: VecDeque::with_capacity(WEEKLY_MINUTES),
+            data: VecDeque::with_capacity(HISTORY_MINUTES),
             pending_derivatives: BTreeMap::new(),
             dirty_derivatives: BTreeSet::new(),
-            capacity: WEEKLY_MINUTES,
+            capacity: HISTORY_MINUTES,
         }
     }
 
@@ -229,6 +230,7 @@ mod tests {
             bands: DeviationBand::default(),
             open_interest: 0.0,
             open_interest_ohlc: None,
+            trade_delta: None,
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
             derivatives: Default::default(),

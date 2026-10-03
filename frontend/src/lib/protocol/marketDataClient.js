@@ -1,3 +1,4 @@
+import { tradeDeltaToBar, TRADE_DELTA_FIELDS } from '../utils/rollingCvd.js';
 import { openInterestCandle } from '../utils/openInterest.js';
 export const SUPPORTED_SCHEMA_VERSION = 14;
 
@@ -138,6 +139,7 @@ export function historicalRowToBar(row) {
 		: null;
 	return {
 		...derivativeMetricsToBar(row.derivatives),
+		...tradeDeltaToBar(row.trade_delta, row.candle_open_time),
 		time: row.candle_open_time,
 		open: Number(row.candle.open),
 		high: Number(row.candle.high),
@@ -162,6 +164,7 @@ export function historicalRowToBar(row) {
 }
 
 const HISTORICAL_INDICATOR_FIELDS = [
+	...TRADE_DELTA_FIELDS,
 	'openInterest',
 	'openInterestOhlc',
 	'perpCvd',

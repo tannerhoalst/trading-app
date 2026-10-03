@@ -1375,6 +1375,7 @@ async fn broadcast_all_updates(ctx: &BinanceContext, total_data: &TotalData) {
 
     let cvd_msg = WebSocketMessage::CvdUpdate {
         time,
+        trade_delta: total_data.trade_delta,
         perp_cvd: total_data.cumulative_perp_volume_delta,
         spot_cvd: total_data.cumulative_spot_volume_delta,
     };
@@ -1700,10 +1701,8 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
     let end_time = (now / MINUTE_MS)
         .saturating_mul(MINUTE_MS)
         .saturating_sub(1);
-    let chart_start_time = {
-        let builder = ctx.builder.lock().await;
-        builder.session_start_for(end_time)
-    };
+    const WEEK_MS: u64 = 7 * 24 * 60 * MINUTE_MS;
+    let chart_start_time = (now / MINUTE_MS * MINUTE_MS).saturating_sub(2 * WEEK_MS);
     let futures = fetch_futures_price_klines(ctx, chart_start_time, end_time).await?;
     if futures.is_empty() {
         return Err(TradingError::ApiError(
@@ -1719,12 +1718,23 @@ async fn bootstrap_market_history(ctx: &BinanceContext) -> Result<usize> {
         let storage = ctx.storage.lock().await;
         storage.data_dir()
     };
-    let path = crate::history_state::minute_rows_path(&data_dir, chart_start_time);
-    let mut persisted =
-        crate::history_state::load(&path, chart_start_time).unwrap_or_else(|error| {
-            warn!(%error, path = %path.display(), "persisted minute history unavailable");
-            Vec::new()
-        });
+    // Minute files are partitioned by weekly session, but rolling CVD crosses those partitions.
+    let first_session = ctx.builder.lock().await.session_start_for(chart_start_time);
+    let mut persisted = Vec::new();
+    let mut session = first_session;
+    while session <= end_time {
+        let path = crate::history_state::minute_rows_path(&data_dir, session);
+        match crate::history_state::load(&path, session) {
+            Ok(rows) => persisted.extend(rows.into_iter().filter(|row| {
+                wire_time(row.candle_open_time) >= chart_start_time
+                    && wire_time(row.candle_open_time) <= end_time
+            })),
+            Err(error) => {
+                warn!(%error, path = %path.display(), "persisted minute history unavailable")
+            }
+        }
+        session = session.saturating_add(WEEK_MS);
+    }
     let in_memory_live = {
         let buffer = ctx.buffer.lock().await;
         buffer
@@ -1853,7 +1863,7 @@ pub async fn start_binance_stream(ctx: Arc<BinanceContext>) {
     match bootstrap_market_history(&ctx).await {
         Ok(count) => {
             info!(
-                "Loaded {} provenance-aware market rows for the current weekly session",
+                "Loaded {} provenance-aware market rows for the rolling 14-day chart history",
                 count
             );
             if let Err(err) = broadcast_historical_snapshot(&ctx).await {

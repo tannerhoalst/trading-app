@@ -1,6 +1,6 @@
 use crate::math::types::{
     Candle, DataProvenance, DeviationBand, HistoricalMinute, MetricSource, OpenInterestOhlc,
-    TotalData,
+    TotalData, TradeDelta,
 };
 use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,7 @@ pub struct EnhancedCandlestickBuilder {
     session_start: NaiveTime,
     active_session_start_ms: u64,
     open_interest_candles: BTreeMap<u64, OpenInterestOhlc>,
+    trade_deltas: BTreeMap<u64, TradeDelta>,
     cumulative_perp_cvd: f64,
     cumulative_spot_cvd: f64,
     cvd_current_interval: Option<u64>,
@@ -109,6 +110,7 @@ impl EnhancedCandlestickBuilder {
             session_start: config.weekly_session_start_utc,
             active_session_start_ms: 0,
             open_interest_candles: BTreeMap::new(),
+            trade_deltas: BTreeMap::new(),
             cumulative_perp_cvd: 0.0,
             cumulative_spot_cvd: 0.0,
             cvd_current_interval: None,
@@ -152,6 +154,7 @@ impl EnhancedCandlestickBuilder {
                 bands: DeviationBand::default(),
                 open_interest: 0.0,
                 open_interest_ohlc: None,
+                trade_delta: None,
                 cumulative_perp_volume_delta: 0.0,
                 cumulative_spot_volume_delta: 0.0,
                 derivatives: Default::default(),
@@ -245,6 +248,24 @@ impl EnhancedCandlestickBuilder {
 
     fn record_cvd(&mut self, price: f64, quantity_btc: f64, is_buy: bool, trade_type: TradeType) {
         let signed_notional = if is_buy { 1.0 } else { -1.0 } * price * quantity_btc;
+        // Independent of the legacy weekly cumulative counters, including at the anchor.
+        if let Some(time) = self.cvd_current_interval {
+            let complete = self
+                .trade_deltas
+                .last_key_value()
+                .is_some_and(|(&last, _)| time == last || time == last + self.interval.as_secs());
+            let delta = self.trade_deltas.entry(time).or_insert(TradeDelta {
+                complete,
+                ..TradeDelta::default()
+            });
+            match trade_type {
+                TradeType::Perp => delta.perp += signed_notional,
+                TradeType::Spot => delta.spot += signed_notional,
+            }
+            while self.trade_deltas.len() > 3 {
+                self.trade_deltas.pop_first();
+            }
+        }
         match trade_type {
             TradeType::Perp => self.cumulative_perp_cvd += signed_notional,
             TradeType::Spot => self.cumulative_spot_cvd += signed_notional,
@@ -415,6 +436,7 @@ impl EnhancedCandlestickBuilder {
                 .get(&candle_open_time)
                 .map_or(0.0, |candle| candle.close),
             open_interest_ohlc: self.open_interest_candles.get(&candle_open_time).copied(),
+            trade_delta: self.trade_deltas.get(&candle_open_time).copied(),
             cumulative_perp_volume_delta: perp_cvd,
             cumulative_spot_volume_delta: spot_cvd,
             derivatives: Default::default(),
@@ -677,6 +699,58 @@ mod tests {
                 .indicator_checkpoint(now + 3_000)
                 .cumulative_spot_cvd,
             200.0
+        );
+    }
+
+    #[test]
+    fn candle_deltas_keep_quote_units_and_survive_the_weekly_anchor() {
+        let after = 1_704_115_800_000;
+        let before = after - 30_000;
+        let mut builder = EnhancedCandlestickBuilder::new(60);
+        let _ = builder.process_trade(100.0, 2.0, true, before, TradeType::Perp);
+        let _ = builder.process_supplemental_trade(50.0, 1.0, false, before + 1, TradeType::Perp);
+        let _ = builder.process_supplemental_trade(100.0, 0.5, true, before + 2, TradeType::Spot);
+        let first = builder
+            .get_current_candle_data()
+            .unwrap()
+            .trade_delta
+            .unwrap();
+        assert_eq!(first.perp, 150.0);
+        assert_eq!(first.spot, 50.0);
+        assert!(!first.complete);
+        // A secondary trade can advance the interval before the price candle closes.
+        let _ = builder.process_supplemental_trade(100.0, 3.0, false, after, TradeType::Spot);
+        let closed = builder
+            .process_trade(100.0, 1.0, true, after + 1, TradeType::Perp)
+            .unwrap();
+        assert_eq!(closed.trade_delta.unwrap().perp, 150.0);
+        assert_eq!(closed.trade_delta.unwrap().spot, 50.0);
+        let current = builder
+            .get_current_candle_data()
+            .unwrap()
+            .trade_delta
+            .unwrap();
+        assert_eq!(current.perp, 100.0);
+        assert_eq!(current.spot, -300.0);
+        assert!(current.complete);
+        // Snapshots replace the contribution; reading twice never increments it.
+        assert_eq!(
+            builder
+                .get_current_candle_data()
+                .unwrap()
+                .trade_delta
+                .unwrap()
+                .perp,
+            100.0
+        );
+        let _ = builder.process_trade(100.0, 1.0, true, after + 180_000, TradeType::Perp);
+        assert!(
+            !builder
+                .get_current_candle_data()
+                .unwrap()
+                .trade_delta
+                .unwrap()
+                .complete
         );
     }
 

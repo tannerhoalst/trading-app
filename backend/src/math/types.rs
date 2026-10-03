@@ -131,6 +131,15 @@ impl OpenInterestOhlc {
     }
 }
 
+/// Aggressive buy minus sell quote notional (USD/USDT), aligned to one candle.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+pub struct TradeDelta {
+    pub perp: f64,
+    pub spot: f64,
+    /// False for the first observed minute after startup or a gap.
+    pub complete: bool,
+}
+
 /// One-minute state consumed by the current chart and its indicator panes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
@@ -141,6 +150,8 @@ pub struct TotalData {
     pub open_interest: f64,
     #[serde(default)]
     pub open_interest_ohlc: Option<OpenInterestOhlc>,
+    #[serde(default)]
+    pub trade_delta: Option<TradeDelta>,
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
     #[serde(default)]

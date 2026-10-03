@@ -49,7 +49,8 @@ test('aggregation uses closing aggregate indicator observations', () => {
 	assert.equal(result.openInterest, 12);
 	assert.equal(result.perpCvd, -20);
 	assert.equal(result.spotCvd, 40);
-	assert.equal('perpDelta' in result, false);
+	assert.equal(result.perpDelta, null);
+	assert.equal(result.deltaComplete, false);
 });
 
 test('aggregation retains the closing deviation-band state', () => {

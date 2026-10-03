@@ -1,6 +1,6 @@
 # Active indicators
 
-The terminal displays four lower panes: open interest, CVD,
+The terminal displays three lower panes: combined open interest/CVD,
 funding, and liquidations. Funding and trade-based indicators cover Binance, Bybit, OKX,
 and Hyperliquid when fresh data is available. Liquidations use the three public feeds listed
 below. Price-chart overlays remain available.
@@ -21,11 +21,11 @@ and Hyperliquid all have fresh, valid OI. A venue timeout is missing coverage, n
 open interest. Partial-venue totals remain available internally for diagnostics and other independently
 weighted indicators, but never enter OI candle highs/lows. OI uses a longer freshness window than prices.
 
-The pane draws OHLC candles in BTC: blue bodies when close >= open, red when close < open,
-and gray wicks for observed highs/lows. The axis fits visible candle extremes. Each minute's first
-complete-coverage observation opens the candle; subsequent complete observations update it.
-Incomplete samples are skipped; a minute with no complete sample is unavailable, never carried
-forward or represented as zero. Larger timeframes combine only verified minute candles.
+The combined pane draws the closing aggregate OI as a white line with a dark outline so it
+remains visible over fully opaque red or teal. The axis and cursor show raw BTC OI and fit the
+visible line values. Each minute's first complete-coverage observation opens the underlying OI
+candle; subsequent complete observations update it. Incomplete samples are skipped; a minute
+with no complete sample is unavailable. Larger timeframes use the last verified OI observation.
 
 Live `oi.ohlc` and persisted `open_interest_ohlc` carry `coverage_complete: true` to identify this
 sampling rule (it does not imply uninterrupted coverage throughout the minute). Legacy OI without
@@ -39,15 +39,32 @@ Each trade contributes signed quote notional:
 
 `signed_notional = price × BTC quantity × (buyer initiated ? +1 : -1)`
 
-The panel draws spot CVD in blue and perpetual CVD in red. Each series is independently
-normalized over the visible candles: `100 × (value − visible minimum) / (visible maximum − visible minimum)`.
-Both use a 0–100% axis: each line's own low is at the bottom and high at the top. Percentages
-represent position within the visible range, not percentage returns or raw dollar amounts.
-Panning and zooming recompute both ranges. Flat series sit at 50%; missing values break the trace.
-The yellow sum and its frontend calculation are removed; the backend maintains only the two legs.
-There is no dotted midline. Both legs reset at the configured weekly session anchor. Larger
-chart timeframes use closing cumulative values, not a sum of cumulative minute values.
-Binance continues to own the displayed price OHLC candle.
+For each displayed candle, sum aggressive buy minus sell quote volume separately for spot and
+perpetuals, using aligned candle timestamps and matching quote units. Inside the single trailing
+7-day window, start a path at zero and cumulatively add `perpDelta - spotDelta` for each candle.
+Let `D` be its final value and `minD`/`maxD` be the extrema of that same path, including zero:
+
+`score = 2 × (D - minD) / (maxD - minD) - 1`
+
+A flat path has score zero; scores are clamped to [-1, 1]. Positive scores draw red, negative scores
+teal, and zero is transparent. Opacity is exactly `abs(score)`. Each candle's background fills the
+panel height and its entire time slot, behind the OI line. Historical scores use only observations
+through that candle; panning, zooming, and future extremes never rescale past scores.
+
+There is one 7-day window, with no calendar-week reset and no separate min/max window over rolling
+sums. Expired deltas leave the window and the path rebases to zero. Live messages replace absolute
+minute deltas, avoiding double-counting. Larger timeframes sum minute deltas before calculating the
+path. Scores display immediately using whatever observations are available within the last seven
+days, including partial candles; there is no minimum-history requirement or warm-up label. Missing
+observations are skipped. The chart retains fourteen days to provide trailing context when viewing
+older candles.
+
+`trade_delta` is additive to live CVD messages and persisted minute rows. It records aligned
+perp/spot quote deltas and whether observation began at the minute's start. Legacy rows without
+these deltas remain unavailable for the new background; weekly cumulative totals are not guessed
+into candle deltas. New observed history persists across weekly file partitions and restarts.
+The first observed minute after startup or a gap remains partial. Legacy weekly CVD counters remain
+on the wire for compatibility but are not used by the combined pane.
 
 ## Aggregate Funding, OI weighted
 

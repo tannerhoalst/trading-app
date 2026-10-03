@@ -1,37 +1,9 @@
 export { FundingIndicator } from './FundingIndicator.js';
+import { rollingCvd, imbalanceColor } from '../../utils/rollingCvd.js';
+import { formatGroupedInteger } from '../../utils/numberFormat.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { drawAxisValuePointer } from '../AxisValuePointer.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../../utils/axisTicks.js';
-
-export const CVD_SERIES = [
-	{ field: 'spotCvd', label: 'Spot', color: '#3b82f6' },
-	{ field: 'perpCvd', label: 'Perp', color: '#ef4444' }
-];
-
-function fieldValue(bar, field) {
-	const value = bar?.[field];
-	return Number.isFinite(value) ? value : null;
-}
-
-function renderTrace(indicator, ctx, visible, field, color, y, height) {
-	ctx.strokeStyle = color;
-	ctx.lineWidth = 1;
-	ctx.beginPath();
-	let previous = false;
-	for (let index = 0; index < visible.data.length; index++) {
-		const value = indicator.normalizedValue(visible.data[index], field);
-		const x = indicator.timeScale.indexToX((visible.fromIndex ?? 0) + index);
-		if (value === null || !Number.isFinite(x)) {
-			previous = false;
-			continue;
-		}
-		const pointY = indicator.valueToPaneY(value, y, height);
-		if (previous) ctx.lineTo(x, pointY);
-		else ctx.moveTo(x, pointY);
-		previous = true;
-	}
-	ctx.stroke();
-}
 
 export function renderValueAxis(
 	indicator,
@@ -79,76 +51,101 @@ export function renderValueAxis(
 	ctx.restore();
 }
 
+/** Raw BTC open interest over a causal, fixed-window perp-minus-spot background. */
 export class AggregateCvdIndicator extends SignedFlowIndicator {
 	constructor(options = {}) {
-		super({ ...options, field: 'spotCvd', showMidline: false });
-		this.seriesRanges = new Map();
-		this.currentMin = 0;
-		this.currentMax = 100;
-		this.name = 'Aggregate CVD';
-	}
-
-	updateRange() {
-		const bars = this.timeScale?.getVisibleData()?.data ?? [];
-		this.currentMin = 0;
-		this.currentMax = 100;
-		for (const { field } of CVD_SERIES) {
-			const values = bars.map((bar) => fieldValue(bar, field)).filter(Number.isFinite);
-			this.seriesRanges.set(
-				field,
-				values.length ? { min: Math.min(...values), max: Math.max(...values) } : null
-			);
-		}
-	}
-
-	normalizedValue(bar, field) {
-		const value = fieldValue(bar, field);
-		const range = this.seriesRanges.get(field);
-		if (value === null || !range) return null;
-		return range.max === range.min ? 50 : ((value - range.min) / (range.max - range.min)) * 100;
+		super({ ...options, field: 'openInterest', showMidline: false });
+		this.name = 'Open Interest · CVD imbalance 7d';
+		this.results = [];
+		this.cachedRevision = null;
+		this.cachedSeries = null;
 	}
 
 	formatDisplayValue(value) {
-		return `${value.toFixed(0)}%`;
+		return formatGroupedInteger(value);
+	}
+
+	updateRange() {
+		const values = (this.timeScale?.getVisibleData()?.data ?? [])
+			.map((bar) => bar.openInterest)
+			.filter((value) => Number.isFinite(value) && value > 0);
+		this.currentMin = values.length ? Math.min(...values) : 0;
+		this.currentMax = values.length ? Math.max(...values) : 1;
+		if (this.currentMin === this.currentMax) {
+			const padding = Math.max(1, this.currentMin * 0.0001);
+			this.currentMin -= padding;
+			this.currentMax += padding;
+		}
+	}
+
+	getCursorReadout(localY, height) {
+		this.updateRange();
+		return super.getCursorReadout(localY, height);
+	}
+
+	renderGuides() {}
+
+	updateScores() {
+		if (
+			this.cachedSeries === this.dataSeries &&
+			this.cachedRevision === this.dataSeries?.revision &&
+			this.cachedRevision !== undefined
+		)
+			return;
+		this.results = rollingCvd(this.dataSeries?.bars ?? []);
+		this.cachedSeries = this.dataSeries;
+		this.cachedRevision = this.dataSeries?.revision;
 	}
 
 	renderValues(ctx, x, y, width, height, visible) {
+		this.updateScores();
 		ctx.save();
 		ctx.beginPath();
 		ctx.rect(x, y, width, height);
 		ctx.clip();
-		for (const series of CVD_SERIES) {
-			renderTrace(this, ctx, visible, series.field, series.color, y, height);
+		const from = visible.fromIndex ?? 0;
+		const barWidth = this.timeScale.getBarTotalWidth();
+		for (let index = 0; index < visible.data.length; index++) {
+			const result = this.results[from + index];
+			if (!Number.isFinite(result?.score) || result.score === 0) continue;
+			const center = this.timeScale.indexToX(from + index);
+			ctx.fillStyle = imbalanceColor(result.score);
+			// Full candle slot, including inter-candle spacing, from pane top to bottom.
+			ctx.fillRect(center - barWidth / 2, y, barWidth, height);
 		}
+		// A dark casing keeps the white OI line readable at either fully opaque extreme.
+		ctx.beginPath();
+		let previous = false;
+		for (let index = 0; index < visible.data.length; index++) {
+			const value = visible.data[index].openInterest;
+			if (!Number.isFinite(value) || value <= 0) {
+				previous = false;
+				continue;
+			}
+			const pointX = this.timeScale.indexToX(from + index);
+			const pointY = this.valueToPaneY(value, y, height);
+			if (previous) ctx.lineTo(pointX, pointY);
+			else {
+				ctx.moveTo(pointX - 0.5, pointY);
+				ctx.lineTo(pointX, pointY);
+			}
+			previous = true;
+		}
+		ctx.lineJoin = 'round';
+		ctx.setLineDash([]);
+		ctx.strokeStyle = '#111827';
+		ctx.lineWidth = 4;
+		ctx.stroke();
+		ctx.strokeStyle = '#ffffff';
+		ctx.lineWidth = 1.8;
+		ctx.stroke();
 		ctx.restore();
 	}
 
 	renderYAxis(ctx, x, y, width, height, bars) {
-		if (height <= 0) return;
-		ctx.save();
-		ctx.beginPath();
-		ctx.rect(x, y, width, height);
-		ctx.clip();
-		ctx.fillStyle = '#0E1013';
-		ctx.fillRect(x, y, width, height);
-		ctx.fillStyle = '#808080';
-		ctx.font = '11px monospace';
-		ctx.textAlign = 'right';
-		ctx.textBaseline = 'middle';
-		for (const value of [0, 50, 100]) {
-			const labelY = Math.max(y + 7, Math.min(y + height - 7, this.valueToPaneY(value, y, height)));
-			ctx.fillText(this.formatDisplayValue(value), x + width - 5, labelY);
-		}
-
-		const last = bars.at(-1);
-		for (const [index, series] of CVD_SERIES.entries()) {
-			const value = this.normalizedValue(last, series.field);
-			if (value === null) continue;
-			const pointerY = this.valueToPaneY(value, y, height);
-			// Separate horizontal slots keep both colors visible when the values coincide.
-			drawAxisValuePointer(ctx, { x: x + index * 9, y: pointerY, color: series.color });
-		}
-		ctx.restore();
+		renderValueAxis(this, ctx, x, y, width, height, [
+			{ value: bars.at(-1)?.openInterest ?? null, color: '#ffffff' }
+		]);
 	}
 }
 

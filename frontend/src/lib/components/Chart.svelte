@@ -10,6 +10,7 @@
 		getDefaultVisibleBars,
 		getIntervalStart
 	} from '$lib/utils/timeframeAggregator.js';
+	import { CHART_HISTORY_MINUTES, tradeDeltaToBar } from '$lib/utils/rollingCvd.js';
 	import { openInterestCandle } from '$lib/utils/openInterest.js';
 	import { toEpochMilliseconds } from '$lib/utils/timestamp.js';
 	import { DEFAULT_CANDLE_COLOR_MODE } from '$lib/utils/candleColors.js';
@@ -44,7 +45,7 @@
 	let latestOpenInterestProfile = null;
 	let minuteData = [];
 	const pendingIndicators = new Map();
-	const maxDataPoints = 10080;
+	const maxDataPoints = CHART_HISTORY_MINUTES;
 	let onResize;
 
 	function chartData() {
@@ -191,6 +192,7 @@
 			const perpCvd = Number(payload.perp_cvd);
 			const spotCvd = Number(payload.spot_cvd);
 			updateIndicators(time, {
+				...tradeDeltaToBar(payload.trade_delta, time),
 				perpCvd: Number.isFinite(perpCvd) ? perpCvd : null,
 				spotCvd: Number.isFinite(spotCvd) ? spotCvd : null
 			});
@@ -254,9 +256,7 @@
 				bandsEnabled: deviationBandsEnabled,
 				openInterestProfileEnabled,
 				usSessionRangeEnabled,
-				lastPriceEnabled,
-				openInterestColor: '#38bdf8',
-				openInterestWidth: 1.25
+				lastPriceEnabled
 			});
 			overlayInstance = new OverlayCanvasV2(overlayCanvas, chartInstance);
 			overlayInstance.setCrosshairEnabled(crosshairEnabled);
