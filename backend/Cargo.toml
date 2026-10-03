@@ -55,5 +55,5 @@ lru = "0.16.3"  # LRU cache for mmap files
 
 [dev-dependencies]
 proptest = "1.4"  # Property-based testing
-criterion = "0.5"  # Benchmarking
+criterion = "0.8"  # Benchmarking
 tempfile = "3.8"  # Temporary directories for tests
