@@ -210,7 +210,21 @@ async fn publish(
     let (session_time, multiplier) = ctx.builder.lock().await.historical_band_settings();
     let (enriched, moments) = reconstruct(&rows, files, session_time, multiplier, start, end);
     let count = enriched.iter().filter(|r| r.trade_delta.is_some()).count();
-    ctx.buffer.lock().await.merge_archive(enriched);
+    let (published_cvd_minutes, missing_cvd_minutes) = {
+        let mut buffer = ctx.buffer.lock().await;
+        buffer.merge_archive(enriched);
+        buffer
+            .get_all_data()
+            .into_iter()
+            .filter(|row| (start..end).contains(&(row.candle_open_time * 1_000)))
+            .fold((0usize, 0usize), |(available, missing), row| {
+                if row.trade_delta.is_some() {
+                    (available + 1, missing)
+                } else {
+                    (available, missing + 1)
+                }
+            })
+    };
     let now = Utc::now().timestamp_millis() as u64;
     let missing_moments: Vec<_> = moments
         .iter()
@@ -245,6 +259,21 @@ async fn publish(
     }
     metrics::gauge!("indicator_backfill_cvd_minutes").set(count as f64);
     metrics::gauge!("indicator_backfill_cached_files").set(files.len() as f64);
+    metrics::gauge!("indicator_backfill_published_cvd_minutes").set(published_cvd_minutes as f64);
+    metrics::gauge!("indicator_backfill_missing_cvd_minutes").set(missing_cvd_minutes as f64);
+    ctx.health.update_component_with_metrics(
+        "indicator_backfill",
+        crate::health::HealthStatus::Degraded,
+        Some("backfill running; available history published".into()),
+        Some(serde_json::json!({
+            "cached_files": files.len(),
+            "reconstructed_cvd_minutes": count,
+            "published_cvd_minutes": published_cvd_minutes,
+            "missing_cvd_minutes": missing_cvd_minutes,
+            "range_start_ms": start,
+            "range_end_ms": end,
+        })),
+    );
 }
 
 pub(crate) async fn run(ctx: Arc<MarketContext>) {

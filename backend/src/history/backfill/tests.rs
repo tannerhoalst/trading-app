@@ -226,6 +226,54 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
 }
 
 #[test]
+fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
+    // Older versions saved weekly cumulative CVD with live provenance, but no
+    // candle deltas. Reproduce an actual persisted-row restore before backfill.
+    let dir = tempfile::tempdir().unwrap();
+    let path = crate::storage::minutes::minute_rows_path(dir.path(), TIME);
+    let mut legacy = row(TIME);
+    legacy.provenance.candle = MetricSource::LiveStream;
+    legacy.provenance.perp_cvd = MetricSource::LiveStream;
+    legacy.provenance.spot_cvd = MetricSource::LiveStream;
+    legacy.cumulative_perp_volume_delta = 12345.0;
+    legacy.cumulative_spot_volume_delta = 6789.0;
+    legacy.derivatives.liquidations = Some(0.0);
+    crate::storage::minutes::append(&path, TIME, TIME + MINUTE, &legacy).unwrap();
+    let restored = crate::storage::minutes::load(&path, TIME).unwrap();
+    assert_eq!(restored[0].provenance.perp_cvd, MetricSource::PersistedLive);
+    assert!(restored[0].trade_delta.is_none());
+
+    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
+    let historical = reconstruct(
+        &restored,
+        &complete_files(),
+        settings,
+        2.5,
+        TIME,
+        TIME + HOUR,
+    )
+    .0;
+    assert_eq!(historical[0].trade_delta.unwrap().perp, 800.0);
+    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    buffer.replace_all(restored);
+    buffer.merge_archive(historical.clone());
+    buffer.merge_archive(historical);
+    let merged = buffer.get_all_data().remove(0);
+    assert_eq!(merged.trade_delta.unwrap().perp, 800.0);
+    assert_eq!(merged.trade_delta.unwrap().spot, -800.0);
+    assert_eq!(merged.provenance.perp_cvd, MetricSource::HistoricalArchive);
+    assert_eq!(merged.provenance.spot_cvd, MetricSource::HistoricalArchive);
+    assert_eq!(merged.provenance.candle, MetricSource::PersistedLive);
+    assert_eq!(merged.candle.close, legacy.candle.close);
+    assert_eq!(merged.cumulative_perp_volume_delta, 12345.0);
+    assert_eq!(merged.derivatives.liquidations, Some(0.0));
+
+    // A later unavailable archive response must not erase already restored deltas.
+    buffer.merge_archive(vec![row(TIME)]);
+    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 800.0);
+}
+
+#[test]
 fn band_prefix_is_idempotent_across_checkpoint_restore_and_profile_does_not_bridge_gaps() {
     use crate::indicators::{
         candles::{EnhancedCandlestickBuilder, IndicatorConfig},

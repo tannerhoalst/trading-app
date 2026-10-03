@@ -121,7 +121,13 @@ impl RollingWeeklyData {
                     MetricSource::Unavailable | MetricSource::HistoricalArchive
                 )
             };
-            if replace(target.provenance.perp_cvd) && replace(target.provenance.spot_cvd) {
+            // Legacy persisted rows can have live weekly-CVD provenance without
+            // the candle deltas required by rolling CVD. Protect observations,
+            // not that legacy marker. Never erase a valid delta with a gap.
+            if source.trade_delta.is_some()
+                && (target.trade_delta.is_none()
+                    || (replace(target.provenance.perp_cvd) && replace(target.provenance.spot_cvd)))
+            {
                 target.trade_delta = source.trade_delta;
                 target.provenance.perp_cvd = source.provenance.perp_cvd;
                 target.provenance.spot_cvd = source.provenance.spot_cvd;
