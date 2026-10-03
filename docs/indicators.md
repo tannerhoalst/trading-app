@@ -47,11 +47,9 @@ Let `D` be its final value and `minD`/`maxD` be the extrema of that same path, i
 `score = 2 × (D - minD) / (maxD - minD) - 1`
 
 A flat path has score zero; scores are clamped to [-1, 1]. Positive scores draw red, negative scores
-teal, with a transparent neutral zone for magnitudes up to 0.5. Above that threshold, opacity uses
-smoothstep: `t = (abs(score) - 0.5) / 0.5`, then `opacity = t² × (3 - 2t)`. Magnitudes of 0.6, 0.7,
-0.8, and 0.9 produce approximately 10%, 35%, 65%, and 90% opacity; ±1 is fully opaque.
-Each candle's background fills the
-panel height and its entire time slot, behind the OI line. Historical scores use only observations
+teal, and zero is transparent. Opacity is `abs(score)`: ±0.5 produces 50% opacity and ±1 is fully
+opaque. Each candle's background fills the panel height and its entire time slot, behind the OI
+line. Historical scores use only observations
 through that candle; panning, zooming, and future extremes never rescale past scores.
 
 There is one 7-day window, with no calendar-week reset and no separate min/max window over rolling

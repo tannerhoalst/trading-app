@@ -41,24 +41,19 @@ test('scores the same seven-day cumulative path, including its starting zero', (
 	assert.equal(results[7].score, -0.75);
 });
 
-test('flat paths, one-sided paths, and smoothstep opacity above the neutral zone', () => {
+test('flat paths, one-sided paths, and linear opacity examples', () => {
 	assert.equal(rollingCvd([candle(0, 3, 3)])[0].score, 0);
 	assert.equal(rollingCvd([candle(0, 0, 3)])[0].score, -1);
 	assert.equal(imbalanceColor(1), 'rgba(239, 68, 68, 1)');
-	for (const score of [-0.5, -0.25, 0, 0.25, 0.5, null, NaN, Infinity]) {
+	for (const score of [0, null, NaN, Infinity]) {
 		assert.equal(imbalanceColor(score), 'rgba(0, 0, 0, 0)');
 	}
-	for (const [magnitude, expectedOpacity] of [
-		[0.6, 0.104],
-		[0.7, 0.352],
-		[0.8, 0.648],
-		[0.9, 0.896]
-	]) {
+	for (const magnitude of [0.25, 0.5, 0.6, 0.7, 0.8, 0.9]) {
 		for (const sign of [-1, 1]) {
 			const color = imbalanceColor(sign * magnitude);
 			assert.ok(color.startsWith(sign > 0 ? 'rgba(239, 68, 68, ' : 'rgba(20, 184, 166, '));
 			const opacity = Number(color.slice(color.lastIndexOf(',') + 1, -1));
-			assert.ok(Math.abs(opacity - expectedOpacity) < 1e-12);
+			assert.equal(opacity, magnitude);
 		}
 	}
 	assert.equal(imbalanceColor(-1), 'rgba(20, 184, 166, 1)');
