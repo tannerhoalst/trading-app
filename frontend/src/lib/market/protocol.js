@@ -8,7 +8,7 @@ export function parseMarketMessage(raw) {
 	try {
 		payload = typeof raw === 'string' ? JSON.parse(raw) : JSON.parse(String(raw));
 	} catch (error) {
-		throw new Error(`Invalid WebSocket JSON: ${error.message}`);
+		throw new Error(`Invalid WebSocket JSON: ${error.message}`, { cause: error });
 	}
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
 		throw new Error('WebSocket payload must be a JSON object');

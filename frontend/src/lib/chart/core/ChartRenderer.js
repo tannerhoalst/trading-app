@@ -230,7 +230,7 @@ export class ChartRenderer {
 
 		const [panelName, panel] = entry;
 		const localY = Math.max(0, Math.min(panel.height, y - panel.y));
-		let readout = null;
+		let readout;
 		let backgroundColor = '#334155';
 
 		if (panelName === 'price') {
