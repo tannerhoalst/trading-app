@@ -24,8 +24,7 @@ export function renderCandles(ctx, visible, panel, chart) {
 
 		const isPlaceholder =
 			bar.isPlaceholder || (bar.volume === 0 && bar.open === bar.close && bar.high === bar.low);
-		const previousBar = chart.dataSeries.bars[dataIndex - 1] ?? null;
-		const colors = resolveCandleColors(bar, previousBar, chart.candleColorMode);
+		const colors = resolveCandleColors(bar);
 		const candleColor = colors.body;
 		const wickColor = colors.wick;
 		const outlineWidth = colors.wickWidth ? colors.wickWidth / pixelScale : 1;

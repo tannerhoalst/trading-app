@@ -21,7 +21,6 @@ import { FundingIndicator } from '../renderers/FundingIndicator.js';
 import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
-import { CANDLE_COLOR_MODES, DEFAULT_CANDLE_COLOR_MODE } from '../../indicators/candleColors.js';
 
 const isDev = import.meta.env?.DEV && import.meta.env?.VITE_CHART_DEBUG === 'true';
 const debug = (...args) => {
@@ -53,9 +52,6 @@ export class ChartRenderer {
 		this.width = config.width || canvas.width / this.dpr;
 		this.height = config.height || canvas.height / this.dpr;
 		this.rightMargin = config.rightMargin || 80;
-		this.candleColorMode = Object.values(CANDLE_COLOR_MODES).includes(config.candleColorMode)
-			? config.candleColorMode
-			: DEFAULT_CANDLE_COLOR_MODE;
 		// Data management
 		this.dataSeries = new DataSeries();
 
@@ -210,12 +206,6 @@ export class ChartRenderer {
 			this.dataSeries.updateIndicator(time, name, value);
 			this.render();
 		}
-	}
-
-	setCandleColorMode(mode) {
-		if (!Object.values(CANDLE_COLOR_MODES).includes(mode) || mode === this.candleColorMode) return;
-		this.candleColorMode = mode;
-		this.render();
 	}
 
 	/** Resolve the numerical Y-axis value under a canvas cursor. */

@@ -48,22 +48,57 @@ async function setup(page) {
 }
 const image = (page) => page.locator('.chart-canvas').evaluate((canvas) => canvas.toDataURL());
 
-test('Bloomberg is the default candle style and alternative modes still render', async ({
+test('compact header fixes candle style and fits the full session bar when resized', async ({
 	page
 }) => {
 	const { errors } = await setup(page);
-	const original = await image(page);
-	await expect(page.getByRole('button', { name: 'Bloomberg', exact: true })).toBeVisible();
-	await page.screenshot({ path: test.info().outputPath('bloomberg-candles.png') });
-	await page.getByRole('button', { name: 'Bloomberg', exact: true }).click();
-	await page.getByRole('button', { name: /Price × OI/ }).click();
-	await expect.poll(() => image(page)).not.toBe(original);
-	await page.getByRole('button', { name: 'Price × OI', exact: true }).click();
-	await page.getByRole('button', { name: /Regional Sessions/ }).click();
-	await expect.poll(() => image(page)).not.toBe(original);
-	await page.getByRole('button', { name: 'Regional Sessions', exact: true }).click();
-	await page.getByRole('button', { name: /Bloomberg/ }).click();
-	await expect.poll(() => image(page)).toBe(original);
+	const header = page.locator('.chart-header');
+	const coin = page.getByRole('button', { name: 'Bitcoin', exact: true });
+	await expect(coin).toBeVisible();
+	await expect(coin).toHaveText('');
+	await expect(coin.locator('img')).toHaveAttribute('src', '/bitcoin-btc-logo.png');
+	await expect(coin.locator('.dropdown-arrow')).toBeVisible();
+	await expect(
+		header.getByRole('button', { name: /Bloomberg|Price × OI|Regional Sessions/ })
+	).toHaveCount(0);
+	await coin.click();
+	await page.getByRole('button', { name: /BTCUSDT/ }).click();
+	await expect(coin).toHaveText('');
+	for (const width of [1280, 768, 375, 320]) {
+		await page.setViewportSize({ width, height: 800 });
+		await expect
+			.poll(() =>
+				header.evaluate((element) => {
+					const canvas = element.querySelector('.time-bar-canvas');
+					const bounds = canvas.getBoundingClientRect();
+					const headerBounds = element.getBoundingClientRect();
+					const connectionBounds = element
+						.querySelector('.connection-button')
+						.getBoundingClientRect();
+					const controls = element.querySelectorAll('.header-button');
+					const lastControl = controls[controls.length - 1].getBoundingClientRect();
+					const ctx = canvas.getContext('2d');
+					const white = (x) =>
+						[...ctx.getImageData(x, 0, 1, 1).data].every((value) => value === 255);
+					return (
+						bounds.width > 0 &&
+						element.scrollWidth <= element.clientWidth &&
+						bounds.left >= lastControl.right &&
+						bounds.right <= connectionBounds.left &&
+						connectionBounds.right <= headerBounds.right &&
+						bounds.top >= headerBounds.top &&
+						bounds.bottom <= headerBounds.bottom &&
+						canvas.width === Math.round(bounds.width * window.devicePixelRatio) &&
+						white(0) &&
+						white(canvas.width - 1)
+					);
+				})
+			)
+			.toBe(true);
+		if (width === 1280 || width === 375) {
+			await page.screenshot({ path: test.info().outputPath(`compact-header-${width}.png`) });
+		}
+	}
 	expect(errors).toEqual([]);
 });
 

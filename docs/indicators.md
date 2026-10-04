@@ -18,10 +18,10 @@ The indicator panes use a shared Bloomberg-inspired palette: amber-orange `#FF99
 speed, green `#00CC00` and red `#FF3333` for funding, and red `#FF3333` / blue `#0066FF`
 for positive / negative CVD scores. The OI trace remains white.
 
-The default **Bloomberg** candle style uses hollow white outlines for closes above the open,
+The fixed **Bloomberg** candle style uses hollow white outlines for closes above the open,
 filled blue `#0066FF` bodies for closes below the open, and one-physical-pixel white wicks.
-Equal open/close candles have a thin white horizontal body. Price × OI and Regional Sessions
-remain separate color modes. The persisted default-mode identifier stays `neutral` for compatibility.
+Equal open/close candles have a thin white horizontal body. Candle colors are not configurable.
+The compact header shows the BTC logo and a full 24-hour session bar that scales to the available width.
 
 ## Aggregate open interest
 

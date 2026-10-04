@@ -6,7 +6,6 @@
 	import ChartHeader from './ChartHeader.svelte';
 	import { getWebSocketUrl } from '$lib/market/config.js';
 	import { DEFAULT_TIMEFRAME } from '$lib/market/timeframes.js';
-	import { DEFAULT_CANDLE_COLOR_MODE } from '$lib/indicators/candleColors.js';
 
 	/** @type {HTMLCanvasElement} */
 	let chartCanvas;
@@ -29,7 +28,6 @@
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
 	let maintenanceTimer;
 	let currentTimeframe = DEFAULT_TIMEFRAME;
-	let candleColorMode = DEFAULT_CANDLE_COLOR_MODE;
 	let crosshairEnabled = false;
 	let deviationBandsEnabled = false;
 	let openInterestProfileEnabled = false;
@@ -64,7 +62,6 @@
 		chartInstance = new ChartRenderer(chartCanvas, {
 			width: Math.max(1, Math.floor(rect.width)),
 			height: Math.max(1, Math.floor(rect.height)),
-			candleColorMode,
 			rightMargin: 80,
 			bandsEnabled: deviationBandsEnabled,
 			openInterestProfileEnabled,
@@ -121,10 +118,6 @@
 			{maxReconnectAttempts}
 			bind:crosshairEnabled
 			selectedTimeframe={currentTimeframe}
-			bind:candleColorMode
-			onCandleColorModeChange={(mode) => {
-				chartInstance?.setCandleColorMode(mode);
-			}}
 			onCrosshairToggle={(enabled) => {
 				if (overlayInstance) {
 					overlayInstance.setCrosshairEnabled(enabled);

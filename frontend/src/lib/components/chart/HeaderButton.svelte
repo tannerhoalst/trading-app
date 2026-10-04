@@ -46,6 +46,7 @@
 <style>
 	.relative {
 		position: relative;
+		flex: 0 0 auto;
 	}
 
 	.header-button {

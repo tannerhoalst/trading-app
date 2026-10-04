@@ -7,7 +7,7 @@ import { renderValueAxis } from './ValueAxis.js';
 export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'openInterest', showMidline: false });
-		this.name = 'aggregate open interest · CVD imbalance';
+		this.name = 'Aggregate Open Interest · CVD Imbalance';
 		this.results = [];
 		this.cachedRevision = null;
 		this.cachedSeries = null;

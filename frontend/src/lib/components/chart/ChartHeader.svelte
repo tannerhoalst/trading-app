@@ -1,12 +1,7 @@
 <script>
 	import { onMount } from 'svelte';
 	import { DEFAULT_TIMEFRAME } from '$lib/market/timeframes.js';
-	import {
-		getTradingSessionColorForUtcHour,
-		TRADING_SESSION_COLORS
-	} from '$lib/shared/tradingSessions.js';
-	import { CANDLE_COLOR_MODES, DEFAULT_CANDLE_COLOR_MODE } from '$lib/indicators/candleColors.js';
-	import { INDICATOR_PALETTE } from '$lib/shared/indicatorPalette.js';
+	import { getTradingSessionColorForUtcHour } from '$lib/shared/tradingSessions.js';
 	import HeaderButton from './HeaderButton.svelte';
 	import ConnectionStatus from './ConnectionStatus.svelte';
 
@@ -25,65 +20,48 @@
 	export let onLastPriceToggle = () => {};
 	export let selectedTimeframe = DEFAULT_TIMEFRAME;
 	export let onTimeframeChange = () => {};
-	export let candleColorMode = DEFAULT_CANDLE_COLOR_MODE;
-	export let onCandleColorModeChange = () => {};
 
 	const timeframes = ['1m', '5m', '15m', '30m'];
 
 	let selectedPair = 'BTC';
 	let showPairMenu = false;
 	let showTimeframeMenu = false;
-	let showCandleColorMenu = false;
 	let showSettingsMenu = false;
 
 	// The collector is intentionally BTC-only. Do not present unsupported symbols as selectable.
 	const availablePairs = ['BTC'];
-	const candleColorModes = [
-		{ value: CANDLE_COLOR_MODES.NEUTRAL, label: 'Bloomberg' },
-		{ value: CANDLE_COLOR_MODES.PRICE_OI, label: 'Price × OI' },
-		{ value: CANDLE_COLOR_MODES.TRADING_SESSION, label: 'Regional Sessions' }
-	];
-	const sessionCandleSwatches = [
-		TRADING_SESSION_COLORS.asia,
-		TRADING_SESSION_COLORS.asiaLondonOverlap,
-		TRADING_SESSION_COLORS.london,
-		TRADING_SESSION_COLORS.londonNewYorkOverlap,
-		TRADING_SESSION_COLORS.newYork,
-		TRADING_SESSION_COLORS.offSession
-	];
-
 	const pairLogos = { BTC: '/bitcoin-btc-logo.png' };
 
-	const canvasWidth = 1140;
 	const canvasHeight = 17;
 	let timeBarCanvas;
-	let dpr = 1;
+	let timeBarContainer;
 
 	function drawTimeBar() {
-		if (!timeBarCanvas) return;
+		if (!timeBarCanvas || !timeBarContainer) return;
 		const ctx = timeBarCanvas.getContext('2d');
-		dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+		if (!ctx) return;
+		const dpr = window.devicePixelRatio || 1;
+		const canvasWidth = timeBarContainer.getBoundingClientRect().width;
 		const nowUTC = new Date();
 
 		const sessionBarHeight = 7;
 		const indicatorHeight = 11;
 
-		timeBarCanvas.width = canvasWidth * dpr;
+		timeBarCanvas.width = Math.max(1, Math.round(canvasWidth * dpr));
 		timeBarCanvas.height = canvasHeight * dpr;
-		timeBarCanvas.style.width = canvasWidth + 'px';
-		timeBarCanvas.style.height = '12px';
 
 		ctx.imageSmoothingEnabled = false;
 		ctx.clearRect(0, 0, timeBarCanvas.width, timeBarCanvas.height);
 
-		const totalWidth = canvasWidth * dpr;
+		const totalWidth = timeBarCanvas.width;
 		const sessionY = Math.floor((canvasHeight * dpr - sessionBarHeight * dpr) / 2);
 		const blockWidth = totalWidth / 24;
 
 		for (let hr = 0; hr < 24; hr++) {
-			const x = hr * blockWidth;
+			const x = Math.round(hr * blockWidth);
+			const nextX = Math.round((hr + 1) * blockWidth);
 			ctx.fillStyle = getTradingSessionColorForUtcHour(hr, nowUTC.getTime());
-			ctx.fillRect(x, sessionY, blockWidth, sessionBarHeight * dpr);
+			ctx.fillRect(x, sessionY, nextX - x, sessionBarHeight * dpr);
 		}
 
 		// Horizontal line through session bar
@@ -108,7 +86,14 @@
 	onMount(() => {
 		drawTimeBar();
 		const interval = setInterval(drawTimeBar, 90000); // 1.5 minutes
-		return () => clearInterval(interval);
+		const observer = new ResizeObserver(drawTimeBar);
+		observer.observe(timeBarContainer);
+		window.addEventListener('resize', drawTimeBar);
+		return () => {
+			clearInterval(interval);
+			observer.disconnect();
+			window.removeEventListener('resize', drawTimeBar);
+		};
 	});
 
 	function handleTimeframeChange(tf) {
@@ -122,18 +107,6 @@
 	function handlePairChange(pair) {
 		selectedPair = pair;
 		showPairMenu = false;
-	}
-
-	function handleCandleColorModeChange(mode) {
-		if (candleColorMode !== mode) {
-			candleColorMode = mode;
-			onCandleColorModeChange(mode);
-		}
-		showCandleColorMenu = false;
-	}
-
-	function getCandleColorModeLabel(mode) {
-		return candleColorModes.find((option) => option.value === mode)?.label || 'Bloomberg';
 	}
 
 	function handleCrosshairToggle() {
@@ -165,10 +138,9 @@
 <!-- Unified horizontal header row -->
 <div class="chart-header">
 	<!-- Pair selector -->
-	<HeaderButton bind:showMenu={showPairMenu} alignMenu="left">
+	<HeaderButton label="Bitcoin" bind:showMenu={showPairMenu} alignMenu="left">
 		<div slot="content" class="button-content">
 			<img src={pairLogos[selectedPair]} alt={selectedPair} class="coin-logo" />
-			<span>{selectedPair}USDT</span>
 		</div>
 		<div slot="menu" class="menu-content">
 			{#each availablePairs as pair (pair)}
@@ -244,38 +216,15 @@
 		</div>
 	</HeaderButton>
 
-	<!-- Candle color selector -->
-	<HeaderButton bind:showMenu={showCandleColorMenu} alignMenu="left">
-		<div slot="content" class="button-content">
-			<span class="color-swatches" aria-hidden="true">
-				{#if candleColorMode === CANDLE_COLOR_MODES.PRICE_OI}
-					<i style="background:#00FF66"></i><i style="background:#005522"></i><i
-						style="background:#FF0033"
-					></i><i style="background:#550011"></i>
-				{:else if candleColorMode === CANDLE_COLOR_MODES.TRADING_SESSION}
-					{#each sessionCandleSwatches as color (color)}
-						<i style:background={color}></i>
-					{/each}
-				{:else}
-					<i style="background:#000; box-shadow:inset 0 0 0 1px #fff"></i><i
-						style:background={INDICATOR_PALETTE.blue}
-					></i>
-				{/if}
-			</span>
-			<span>{getCandleColorModeLabel(candleColorMode)}</span>
-		</div>
-		<div slot="menu" class="menu-content candle-color-menu">
-			{#each candleColorModes as mode (mode.value)}
-				<button class="menu-item" on:click={() => handleCandleColorModeChange(mode.value)}>
-					<span class="checkbox">{candleColorMode === mode.value ? '[x]' : '[ ]'}</span>
-					<span>{mode.label}</span>
-				</button>
-			{/each}
-		</div>
-	</HeaderButton>
-
 	<!-- Time-of-day canvas bar -->
-	<canvas bind:this={timeBarCanvas} class="time-bar-canvas"></canvas>
+	<div
+		bind:this={timeBarContainer}
+		class="time-bar-container"
+		role="img"
+		aria-label="24-hour trading sessions (UTC)"
+	>
+		<canvas bind:this={timeBarCanvas} class="time-bar-canvas" aria-hidden="true"></canvas>
+	</div>
 
 	<!-- Connection status button -->
 	<div class="connection-button">
@@ -293,10 +242,8 @@
 		flex: 0 0 30px;
 		flex-direction: row;
 		align-items: center;
-		gap: 10px;
-		padding-left: 6px;
-		padding-top: 1px;
-		padding-bottom: 1px;
+		gap: 8px;
+		padding: 1px 6px;
 		font-family: sans-serif;
 		color: #fff;
 		height: 30px;
@@ -309,10 +256,15 @@
 		line-height: 20px;
 	}
 
+	.time-bar-container {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+
 	.time-bar-canvas {
 		display: block;
-		width: 960px;
-		height: 12px;
+		width: 100%;
+		height: 17px;
 	}
 
 	.button-content {
@@ -363,31 +315,12 @@
 		min-width: 180px;
 	}
 
-	.candle-color-menu {
-		min-width: 150px;
-	}
-
-	.color-swatches {
-		display: flex;
-		gap: 1px;
-		height: 10px;
-		align-items: stretch;
-	}
-
-	.color-swatches i {
-		display: block;
-		width: 3px;
-		height: 10px;
-		border-radius: 1px;
-	}
-
 	.checkbox {
 		margin-right: 4px;
 		font-family: monospace;
 	}
 
 	.connection-button {
-		margin-left: auto;
-		margin-right: 10px;
+		flex: 0 0 auto;
 	}
 </style>

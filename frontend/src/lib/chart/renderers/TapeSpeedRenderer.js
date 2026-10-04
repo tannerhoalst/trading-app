@@ -11,7 +11,7 @@ const countOf = (bar) =>
 export class TapeSpeedRenderer extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'tradeCount', showMidline: false });
-		this.name = 'aggregate tape speed';
+		this.name = 'Aggregate Tape Speed';
 	}
 
 	formatDisplayValue(value) {
