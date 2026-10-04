@@ -264,9 +264,9 @@ Data is stored on the 512 GB drive at `/mnt/market-data`. The compact Pi profile
 indicator checkpoints and completed aggregate minutes without retaining the much larger raw Binance
 trade archive.
 
-Startup now automatically backfills the previous seven days of indicator inputs in the background.
+Startup now automatically backfills the previous fourteen days of indicator inputs in the background.
 No API key or extra command is needed. The dashboard progressively fills while live collection
-continues; a first download can take over an hour. Validated hourly summaries are cached on the
+continues; a first download can take several hours. Validated hourly summaries are cached on the
 SSD and reused after restart. The newest archive hour is normally available about 15 minutes after
 it closes, so initial gaps can remain until the next retry. OI history/profile are sampled, and
 liquidation history remains marked partial. See [coverage and validation](docs/indicators.md#historical-availability).

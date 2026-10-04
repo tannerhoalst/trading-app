@@ -1,6 +1,6 @@
 import { INDICATOR_PALETTE, indicatorColorWithOpacity } from '../shared/indicatorPalette.js';
 
-export const CVD_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const CVD_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 export const TRADE_DELTA_FIELDS = [
 	'perpDelta',
 	'spotDelta',
@@ -31,11 +31,11 @@ export function imbalanceColor(score) {
 }
 
 /**
- * One trailing window (time - 7 days, time]. Prefix sums let us rebase each
+ * One trailing window (time - 14 days, time]. Prefix sums let us rebase each
  * candle's path to zero at its window's start. Min/max queues contain points on
  * that SAME path, including the starting point, never previous rolling sums.
  * Sorted, unique candles use absolute deltas, so replacing a live candle is
- * idempotent. Use all available deltas immediately, even with less than seven
+ * idempotent. Use all available deltas immediately, even with less than fourteen
  * days of history; unavailable observations contribute nothing to the path.
  */
 export function rollingCvd(bars) {

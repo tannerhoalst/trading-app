@@ -43,7 +43,7 @@ pub(super) fn cached_contract_size(directory: &Path, now: u64) -> Option<f64> {
         let Some(hour) = hour
             .parse::<u64>()
             .ok()
-            .filter(|h| *h <= now && now - *h <= WEEK + HOUR)
+            .filter(|h| *h <= now && now - *h <= BACKFILL_WINDOW + HOUR)
         else {
             continue;
         };

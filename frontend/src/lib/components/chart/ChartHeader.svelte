@@ -21,7 +21,7 @@
 	export let selectedTimeframe = DEFAULT_TIMEFRAME;
 	export let onTimeframeChange = () => {};
 
-	const timeframes = ['1m', '5m', '15m', '30m'];
+	const timeframes = ['1m', '5m', '15m', '30m', '1h'];
 
 	let selectedPair = 'BTC';
 	let showPairMenu = false;

@@ -1,4 +1,4 @@
-//! Bounded, resumable reconstruction of the trailing week from public hourly archives.
+//! Bounded, resumable reconstruction of the trailing fortnight from public hourly archives.
 //! Archive data never enters the live collectors or their cumulative trade counters.
 use crate::domain::HistoricalMoment;
 
@@ -42,7 +42,7 @@ use cache::read_cache;
 
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
-const WEEK: u64 = 7 * 24 * HOUR;
+const BACKFILL_WINDOW: u64 = 14 * 24 * HOUR;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_VERSION: u8 = 2;
 type Result<T> = std::result::Result<T, String>;
@@ -386,7 +386,7 @@ async fn worker(ctx: Arc<MarketContext>) {
                 }
             }
         };
-        let start = (now.saturating_sub(WEEK) / HOUR) * HOUR;
+        let start = (now.saturating_sub(BACKFILL_WINDOW) / HOUR) * HOUR;
         let end = now.saturating_sub(15 * MINUTE) / HOUR * HOUR;
         files.retain(|(hour, _), _| *hour >= start);
         let cache_directory = directory.clone();
@@ -403,7 +403,7 @@ async fn worker(ctx: Arc<MarketContext>) {
         let local_hours = complete_local_hours(&ctx.buffer.lock().await.get_all_data());
         tracing::info!(
             cached_files = files.len(),
-            "backfilling seven days of indicators; live collection continues"
+            "backfilling fourteen days of indicators; live collection continues"
         );
         let sources = sources();
         let mut failures = SourceFailures::new(sources.len());

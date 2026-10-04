@@ -55,15 +55,15 @@ Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime ma
 in `trade_data/` and is preserved between launches.
 
 The combined OI/CVD pane plots aggregate open interest in BTC as a white line over a rolling
-7-day perp-minus-spot trade imbalance background. Red is positive and blue negative, with opacity
+14-day perp-minus-spot trade imbalance background. Red is positive and blue negative, with opacity
 equal to the score's absolute value. The score compares the final cumulative delta with the
 minimum and maximum of the same path, including its starting zero. It uses whatever history is
-available within the last seven days and displays immediately, without a warm-up label. OI accepts only samples with fresh values from all four venues.
+available within the last fourteen days and displays immediately, without a warm-up label. OI accepts only samples with fresh values from all four venues.
 Funding uses
 each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
 bars in the bottom pane. The middle pane shows aggregate spot/perpetual trade counts per candle
 as a thin orange tape-speed line. The three lower panes have equal heights.
-On startup, the backend automatically backfills the previous seven days in the background using
+On startup, the backend automatically backfills the previous fourteen days in the background using
 Binance's public candle/OI endpoints and free CryptoHFTData archives for the other inputs.
 Validated hourly summaries are cached on disk and reused on restart. Historical OI and the OI
 profile are sampled; missing or rejected data stays unavailable. See the

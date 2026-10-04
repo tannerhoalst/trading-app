@@ -184,7 +184,7 @@ pub struct TradingConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataManagementConfig {
-    /// Download and validate the trailing seven days of aggregate indicator history.
+    /// Download and validate the trailing fourteen days of aggregate indicator history.
     #[serde(default = "default_true")]
     pub enable_indicator_backfill: bool,
     pub enable_daily_reconciliation: bool,

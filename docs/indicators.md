@@ -50,7 +50,7 @@ Each trade contributes signed quote notional:
 
 For each displayed candle, sum aggressive buy minus sell quote volume separately for spot and
 perpetuals, using aligned candle timestamps and matching quote units. Inside the single trailing
-7-day window, start a path at zero and cumulatively add `perpDelta - spotDelta` for each candle.
+14-day window, start a path at zero and cumulatively add `perpDelta - spotDelta` for each candle.
 Let `D` be its final value and `minD`/`maxD` be the extrema of that same path, including zero:
 
 `score = 2 × (D - minD) / (maxD - minD) - 1`
@@ -61,13 +61,13 @@ opaque. Each candle's background fills the panel height and its entire time slot
 line. Historical scores use only observations
 through that candle; panning, zooming, and future extremes never rescale past scores.
 
-There is one 7-day window, with no calendar-week reset and no separate min/max window over rolling
+There is one 14-day window, with no calendar-week reset and no separate min/max window over rolling
 sums. Expired deltas leave the window and the path rebases to zero. Live messages replace absolute
 minute deltas, avoiding double-counting. Larger timeframes sum minute deltas before calculating the
-path. Scores display immediately using whatever observations are available within the last seven
+path. Scores display immediately using whatever observations are available within the last fourteen
 days, including partial candles; there is no minimum-history requirement or warm-up label. Missing
-observations are skipped. The chart retains fourteen days to provide trailing context when viewing
-older candles.
+observations are skipped. The chart retains fourteen days. Older candles use the preceding observations available
+within that retained history; they do not require another fourteen days of warm-up data.
 
 `trade_delta` is additive to live CVD messages and persisted minute rows. It records aligned
 perp/spot quote deltas and whether observation began at the minute's start. Legacy rows without
@@ -188,7 +188,7 @@ false open-interest activity. The point of control and value area use absolute O
 
 ## Historical availability
 
-Startup automatically loads available history from the previous seven days without delaying live
+Startup automatically loads available history from the previous fourteen days without delaying live
 collection. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
 configuration omits the setting. Set it to `false` to collect locally only.
 
@@ -207,9 +207,10 @@ No API key or Python installation is required. Files publish approximately 15 mi
 hour closes, so a fresh installation can initially have a gap between archived and live data.
 The worker retries missing and newly published hours every 15 minutes. It processes newer hours
 first, progressively refreshes the chart, and limits requests to at most 50/minute. Downloading a
-whole week involves thousands of requests and can take over an hour depending on network speed.
+full two weeks involves thousands of requests and can take several hours depending on network
+speed and archive availability.
 Restarting reuses the summaries in `<data_dir>/indicator-backfill-v1`; raw archive trades are not
-retained. Old cache hours expire as the seven-day window advances.
+retained. Old cache hours expire as the fourteen-day window advances.
 
 Validation checks instrument names, timestamp units and bounds, finite positive prices/sizes,
 aggressor sides, duplicate/conflicting trade IDs, OKX contract units against its instrument

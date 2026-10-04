@@ -211,6 +211,30 @@ fn gaps_are_not_zero_future_samples_are_not_used_and_volume_mismatch_is_rejected
 }
 
 #[test]
+fn backfill_cache_keeps_the_second_week_and_expires_older_hours() {
+    let dir = tempfile::tempdir().unwrap();
+    let summary = parse(vec![trade(1, TIME, "100", false)]).unwrap();
+    let retained_path = cache_path(dir.path(), TIME, 0);
+    save_cache(&retained_path, &summary).unwrap();
+    let mut old = summary;
+    old.hour -= 2 * 24 * HOUR;
+    let expired_path = cache_path(dir.path(), old.hour, 0);
+    save_cache(&expired_path, &old).unwrap();
+
+    let now = TIME + 13 * 24 * HOUR;
+    let files = cache::read_available(
+        dir.path(),
+        now - BACKFILL_WINDOW,
+        now,
+        0.01,
+        &BTreeSet::new(),
+    );
+    assert!(files.contains_key(&(TIME, 0)));
+    assert!(retained_path.exists());
+    assert!(!expired_path.exists());
+}
+
+#[test]
 fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
     let dir = tempfile::tempdir().unwrap();
     let summary = parse(vec![trade(1, TIME, "100", false)]).unwrap();
@@ -227,7 +251,11 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
     save_cache(&cache_path(dir.path(), TIME, source), &oi_summary).unwrap();
     assert_eq!(cached_contract_size(dir.path(), TIME + HOUR), Some(0.01));
     assert_eq!(
-        cached_contract_size(dir.path(), TIME + WEEK + 2 * HOUR),
+        cached_contract_size(dir.path(), TIME + 13 * 24 * HOUR),
+        Some(0.01)
+    );
+    assert_eq!(
+        cached_contract_size(dir.path(), TIME + BACKFILL_WINDOW + 2 * HOUR),
         None
     );
     let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
