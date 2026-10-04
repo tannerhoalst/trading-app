@@ -1,8 +1,9 @@
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { renderValueAxis } from './ValueAxis.js';
 import { formatGroupedInteger } from '../../shared/numberFormat.js';
+import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
 
-const COLOR = '#f97316';
+const COLOR = INDICATOR_PALETTE.orange;
 const countOf = (bar) =>
 	Number.isSafeInteger(bar?.tradeCount) && bar.tradeCount >= 0 ? bar.tradeCount : null;
 
@@ -10,7 +11,7 @@ const countOf = (bar) =>
 export class TapeSpeedRenderer extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'tradeCount', showMidline: false });
-		this.name = 'Aggregate Tape Speed · Trades per candle';
+		this.name = 'aggregate tape speed';
 	}
 
 	formatDisplayValue(value) {

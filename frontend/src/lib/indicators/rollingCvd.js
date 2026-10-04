@@ -1,3 +1,5 @@
+import { INDICATOR_PALETTE, indicatorColorWithOpacity } from '../shared/indicatorPalette.js';
+
 export const CVD_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 export const TRADE_DELTA_FIELDS = [
 	'perpDelta',
@@ -22,7 +24,10 @@ export function tradeDeltaToBar(delta, time) {
 export function imbalanceColor(score) {
 	if (!Number.isFinite(score) || score === 0) return 'rgba(0, 0, 0, 0)';
 	const opacity = Math.min(1, Math.abs(score));
-	return score > 0 ? `rgba(239, 68, 68, ${opacity})` : `rgba(20, 184, 166, ${opacity})`;
+	return indicatorColorWithOpacity(
+		score > 0 ? INDICATOR_PALETTE.red : INDICATOR_PALETTE.blue,
+		opacity
+	);
 }
 
 /**

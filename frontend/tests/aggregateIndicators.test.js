@@ -190,8 +190,8 @@ test('indicator labels and axes use funding percent and trade counts', () => {
 	assert.equal(funding.minPercent, -0.02);
 	assert.equal(funding.maxPercent, 0.01);
 	assert.equal(funding.readBasisPoints({ fundingRate: 0.0001 }), 1);
-	assert.equal(funding.colorForValue(0.01), '#22c55e');
-	assert.equal(funding.colorForValue(-0.01), '#ef4444');
+	assert.equal(funding.colorForValue(0.01), '#00cc00');
+	assert.equal(funding.colorForValue(-0.01), '#ff3333');
 	const tape = new TapeSpeedRenderer();
 	tape.setTimeScale({ getVisibleData: () => ({ data: [{ tradeCount: 1000 }] }) });
 	tape.updateRange();
@@ -278,5 +278,5 @@ test('tape speed draws an orange physical-pixel line and breaks across unavailab
 	indicator.renderValues(ctx, 0, 0, 100, 100, visible);
 	assert.deepEqual(moves, [-0.25, 29.75]);
 	assert.deepEqual(lines, [0.25, 10, 30.25, 40]);
-	assert.deepEqual(strokes, [{ color: '#f97316', width: 0.5 }]);
+	assert.deepEqual(strokes, [{ color: '#ff9900', width: 0.5 }]);
 });

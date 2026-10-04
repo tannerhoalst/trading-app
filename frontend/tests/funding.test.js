@@ -13,8 +13,8 @@ test('funding fits signed visible ranges and preserves percentage conversion', (
 	assert.equal(indicator.getCursorReadout(5, 100).text, '+1.0000%');
 	assert.equal(indicator.getCursorReadout(95, 100).text, '-0.2500%');
 	assert.equal(indicator.readBasisPoints({ fundingRate: 0.0001 }), 1);
-	assert.equal(indicator.colorForValue(0.01), '#22c55e');
-	assert.equal(indicator.colorForValue(-0.01), '#ef4444');
+	assert.equal(indicator.colorForValue(0.01), '#00cc00');
+	assert.equal(indicator.colorForValue(-0.01), '#ff3333');
 	const flat = fundingPercentRange([5, 5]);
 	assert.ok(flat.min < 0.05 && flat.max > 0.05 && flat.min > 0);
 });

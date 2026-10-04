@@ -1,6 +1,7 @@
 import { IndicatorRenderer } from './IndicatorRenderer.js';
 import { drawAxisValuePointer } from './AxisValuePointer.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../core/axisTicks.js';
+import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
 
 const AXIS_STEPS = 4;
 const VERTICAL_PADDING = 5;
@@ -31,8 +32,8 @@ export class FundingIndicator extends IndicatorRenderer {
 			...options
 		});
 		this.name = 'Aggregate Funding · OI weighted';
-		this.positiveColor = options.positiveColor || '#22c55e';
-		this.negativeColor = options.negativeColor || '#ef4444';
+		this.positiveColor = options.positiveColor || INDICATOR_PALETTE.green;
+		this.negativeColor = options.negativeColor || INDICATOR_PALETTE.red;
 		this.zeroColor = options.zeroColor || '#94a3b8';
 		this.minPercent = -0.01;
 		this.maxPercent = 0.01;

@@ -1,4 +1,5 @@
 import { getTradingSessionColor } from '../shared/tradingSessions.js';
+import { INDICATOR_PALETTE } from '../shared/indicatorPalette.js';
 
 export const CANDLE_COLOR_MODES = Object.freeze({
 	NEUTRAL: 'neutral',
@@ -22,10 +23,14 @@ function finiteNumber(value) {
 }
 
 export function neutralCandleColors(bar) {
-	const rising = Number(bar?.close) >= Number(bar?.open);
-	return rising
-		? { body: '#d1d5db', wick: '#aeb4bc', state: 'neutral_up' }
-		: { body: '#6b7280', wick: '#59616c', state: 'neutral_down' };
+	const direction = Number(bar?.close) - Number(bar?.open);
+	return {
+		body: direction < 0 ? INDICATOR_PALETTE.blue : '#ffffff',
+		wick: '#ffffff',
+		wickWidth: 1,
+		hollow: direction > 0,
+		state: direction > 0 ? 'neutral_up' : direction < 0 ? 'neutral_down' : 'neutral_flat'
+	};
 }
 
 /** Classify a candle from its body direction and closing OI change from the prior chart candle. */

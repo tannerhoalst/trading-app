@@ -14,6 +14,15 @@ below. Price-chart overlays remain available.
 
 Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 
+The indicator panes use a shared Bloomberg-inspired palette: amber-orange `#FF9900` for tape
+speed, green `#00CC00` and red `#FF3333` for funding, and red `#FF3333` / blue `#0066FF`
+for positive / negative CVD scores. The OI trace remains white.
+
+The default **Bloomberg** candle style uses hollow white outlines for closes above the open,
+filled blue `#0066FF` bodies for closes below the open, and one-physical-pixel white wicks.
+Equal open/close candles have a thin white horizontal body. Price × OI and Regional Sessions
+remain separate color modes. The persisted default-mode identifier stays `neutral` for compatibility.
+
 ## Aggregate open interest
 
 Open interest is normalized to BTC. OI candles accept a sample only when Binance, Bybit, OKX,
@@ -22,7 +31,7 @@ open interest. Partial-venue totals remain available internally for diagnostics 
 weighted indicators, but never enter OI candle highs/lows. OI uses a longer freshness window than prices.
 
 The combined pane has the same height as tape speed and funding and draws the closing aggregate
-OI as a one-pixel white line over the red or teal background. The axis and cursor show raw BTC OI and fit the
+OI as a one-pixel white line over the red or blue background. The axis and cursor show raw BTC OI and fit the
 visible line values. Each minute's first complete-coverage observation opens the underlying OI
 candle; subsequent complete observations update it. Incomplete samples are skipped; a minute
 with no complete sample is unavailable. Larger timeframes use the last verified OI observation.
@@ -47,7 +56,7 @@ Let `D` be its final value and `minD`/`maxD` be the extrema of that same path, i
 `score = 2 × (D - minD) / (maxD - minD) - 1`
 
 A flat path has score zero; scores are clamped to [-1, 1]. Positive scores draw red, negative scores
-teal, and zero is transparent. Opacity is `abs(score)`: ±0.5 produces 50% opacity and ±1 is fully
+blue, and zero is transparent. Opacity is `abs(score)`: ±0.5 produces 50% opacity and ±1 is fully
 opaque. Each candle's background fills the panel height and its entire time slot, behind the OI
 line. Historical scores use only observations
 through that candle; panning, zooming, and future extremes never rescale past scores.

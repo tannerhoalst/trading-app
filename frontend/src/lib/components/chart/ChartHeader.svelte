@@ -6,6 +6,7 @@
 		TRADING_SESSION_COLORS
 	} from '$lib/shared/tradingSessions.js';
 	import { CANDLE_COLOR_MODES, DEFAULT_CANDLE_COLOR_MODE } from '$lib/indicators/candleColors.js';
+	import { INDICATOR_PALETTE } from '$lib/shared/indicatorPalette.js';
 	import HeaderButton from './HeaderButton.svelte';
 	import ConnectionStatus from './ConnectionStatus.svelte';
 
@@ -38,7 +39,7 @@
 	// The collector is intentionally BTC-only. Do not present unsupported symbols as selectable.
 	const availablePairs = ['BTC'];
 	const candleColorModes = [
-		{ value: CANDLE_COLOR_MODES.NEUTRAL, label: 'Grey / White' },
+		{ value: CANDLE_COLOR_MODES.NEUTRAL, label: 'Bloomberg' },
 		{ value: CANDLE_COLOR_MODES.PRICE_OI, label: 'Price × OI' },
 		{ value: CANDLE_COLOR_MODES.TRADING_SESSION, label: 'Regional Sessions' }
 	];
@@ -132,7 +133,7 @@
 	}
 
 	function getCandleColorModeLabel(mode) {
-		return candleColorModes.find((option) => option.value === mode)?.label || 'Grey / White';
+		return candleColorModes.find((option) => option.value === mode)?.label || 'Bloomberg';
 	}
 
 	function handleCrosshairToggle() {
@@ -256,7 +257,9 @@
 						<i style:background={color}></i>
 					{/each}
 				{:else}
-					<i style="background:#d1d5db"></i><i style="background:#6b7280"></i>
+					<i style="background:#000; box-shadow:inset 0 0 0 1px #fff"></i><i
+						style:background={INDICATOR_PALETTE.blue}
+					></i>
 				{/if}
 			</span>
 			<span>{getCandleColorModeLabel(candleColorMode)}</span>

@@ -5,6 +5,7 @@ export function renderCandles(ctx, visible, panel, chart) {
 	const barSpacing = chart.timeScale.barSpacing || 0.5;
 	const effectiveBarWidth = Math.max(1, barWidth - barSpacing);
 	const wickWidth = Math.max(1, effectiveBarWidth * 0.1);
+	const pixelScale = ctx.getTransform?.().a || 1;
 
 	// Iterate through visible data
 	for (let i = 0; i < visible.data.length; i++) {
@@ -27,6 +28,7 @@ export function renderCandles(ctx, visible, panel, chart) {
 		const colors = resolveCandleColors(bar, previousBar, chart.candleColorMode);
 		const candleColor = colors.body;
 		const wickColor = colors.wick;
+		const outlineWidth = colors.wickWidth ? colors.wickWidth / pixelScale : 1;
 
 		// For placeholder candles, just draw a thin line at the close price
 		if (isPlaceholder) {
@@ -40,23 +42,34 @@ export function renderCandles(ctx, visible, panel, chart) {
 			// Draw normal candle
 			// Draw wick
 			ctx.strokeStyle = wickColor;
-			ctx.lineWidth = wickWidth;
+			ctx.lineWidth = colors.wickWidth ? outlineWidth : wickWidth;
 			ctx.beginPath();
 			ctx.moveTo(x, yHigh);
 			ctx.lineTo(x, yLow);
 			ctx.stroke();
 
+			if (bar.open === bar.close) {
+				ctx.strokeStyle = candleColor;
+				ctx.lineWidth = outlineWidth;
+				ctx.beginPath();
+				ctx.moveTo(x - effectiveBarWidth / 2, yClose);
+				ctx.lineTo(x + effectiveBarWidth / 2, yClose);
+				ctx.stroke();
+				continue;
+			}
+
 			// Draw body
 			const bodyTop = Math.min(yOpen, yClose);
 			const bodyHeight = Math.max(1, Math.abs(yClose - yOpen));
 
-			ctx.fillStyle = candleColor;
+			// Opaque black hides the wick inside a hollow body on the black chart.
+			ctx.fillStyle = colors.hollow ? '#000000' : candleColor;
 			ctx.fillRect(x - effectiveBarWidth / 2, bodyTop, effectiveBarWidth, bodyHeight);
 
 			// Draw body border for better visibility
-			if (effectiveBarWidth > 2) {
+			if (colors.hollow || effectiveBarWidth > 2) {
 				ctx.strokeStyle = candleColor;
-				ctx.lineWidth = 1;
+				ctx.lineWidth = outlineWidth;
 				ctx.strokeRect(x - effectiveBarWidth / 2, bodyTop, effectiveBarWidth, bodyHeight);
 			}
 		}

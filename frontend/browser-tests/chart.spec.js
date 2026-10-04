@@ -48,6 +48,25 @@ async function setup(page) {
 }
 const image = (page) => page.locator('.chart-canvas').evaluate((canvas) => canvas.toDataURL());
 
+test('Bloomberg is the default candle style and alternative modes still render', async ({
+	page
+}) => {
+	const { errors } = await setup(page);
+	const original = await image(page);
+	await expect(page.getByRole('button', { name: 'Bloomberg', exact: true })).toBeVisible();
+	await page.screenshot({ path: test.info().outputPath('bloomberg-candles.png') });
+	await page.getByRole('button', { name: 'Bloomberg', exact: true }).click();
+	await page.getByRole('button', { name: /Price × OI/ }).click();
+	await expect.poll(() => image(page)).not.toBe(original);
+	await page.getByRole('button', { name: 'Price × OI', exact: true }).click();
+	await page.getByRole('button', { name: /Regional Sessions/ }).click();
+	await expect.poll(() => image(page)).not.toBe(original);
+	await page.getByRole('button', { name: 'Regional Sessions', exact: true }).click();
+	await page.getByRole('button', { name: /Bloomberg/ }).click();
+	await expect.poll(() => image(page)).toBe(original);
+	expect(errors).toEqual([]);
+});
+
 test('orange tape is in the middle pane and funding bars are at the bottom', async ({ page }) => {
 	const { errors } = await setup(page);
 	const pixels = await page.locator('.chart-canvas').evaluate((canvas) => {
@@ -61,7 +80,7 @@ test('orange tape is in the middle pane and funding bars are at the bottom', asy
 			let green = 0;
 			for (let i = 0; i < pixels.length; i += 4) {
 				const [r, g, b] = pixels.slice(i, i + 3);
-				if (r > 30 && g / r > 0.4 && g / r < 0.55 && b / r < 0.15) orange++;
+				if (r > 30 && g / r > 0.55 && g / r < 0.65 && b / r < 0.1) orange++;
 				if (g > 100 && g > r * 2 && g > b * 1.3) green++;
 			}
 			return { orange, green };
