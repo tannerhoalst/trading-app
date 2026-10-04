@@ -32,6 +32,7 @@ fn row(time_ms: u64) -> TotalData {
         trade_delta: Some(crate::domain::TradeDelta {
             spot: 2.0,
             perp: 5.0,
+            trade_count: Some(7),
             complete: true,
         }),
         cumulative_perp_volume_delta: 5.0,

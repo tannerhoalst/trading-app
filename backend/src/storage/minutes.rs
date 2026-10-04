@@ -158,14 +158,28 @@ mod tests {
         saved.trade_delta = Some(crate::domain::TradeDelta {
             perp: -125.0,
             spot: 50.0,
+            trade_count: Some(12),
             complete: true,
         });
         append(&path, session, session + 60_000, &saved).unwrap();
         let delta = load(&path, session).unwrap()[0].trade_delta.unwrap();
         assert_eq!(delta.perp, -125.0);
         assert_eq!(delta.spot, 50.0);
+        assert_eq!(delta.trade_count, Some(12));
         assert!(delta.complete);
         let mut legacy = serde_json::to_value(saved).unwrap();
+        legacy["trade_delta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("trade_count");
+        assert_eq!(
+            serde_json::from_value::<TotalData>(legacy.clone())
+                .unwrap()
+                .trade_delta
+                .unwrap()
+                .trade_count,
+            None
+        );
         legacy.as_object_mut().unwrap().remove("trade_delta");
         assert!(serde_json::from_value::<TotalData>(legacy)
             .unwrap()

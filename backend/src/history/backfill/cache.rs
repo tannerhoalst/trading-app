@@ -7,10 +7,10 @@ pub(super) fn read_cache(path: &Path, hour: u64, source: usize, unit: f64) -> Op
         return None;
     }
     let summary: FileSummary = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    (summary.version == CACHE_VERSION
-        && summary.hour == hour
-        && summary.source == source
-        && summary.unit == unit)
+    // Only trade summaries need refreshing: v1 did not retain per-minute counts.
+    let compatible = summary.version == CACHE_VERSION
+        || (summary.version == 1 && sources().get(source)?.kind != Kind::Trades);
+    (compatible && summary.hour == hour && summary.source == source && summary.unit == unit)
         .then_some(summary)
 }
 pub(super) fn save_cache(path: &Path, summary: &FileSummary) -> Result<()> {
@@ -56,7 +56,7 @@ pub(super) fn cached_contract_size(directory: &Path, now: u64) -> Option<f64> {
         else {
             continue;
         };
-        if summary.version == CACHE_VERSION
+        if matches!(summary.version, 1 | CACHE_VERSION)
             && summary.hour == hour
             && summary.source == spec_index
             && summary.unit.is_finite()

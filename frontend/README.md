@@ -48,7 +48,7 @@ path and immediately displays whatever valid data is available.
 
 Live updates replace their previous contribution and recalculate the affected timeframe bucket,
 including late corrections and corrections that reduce a high or raise a low. Full snapshots and
-retention changes rebuild the selected timeframe. The combined OI/CVD, funding and liquidation
+retention changes rebuild the selected timeframe. The combined OI/CVD, tape speed and funding
 panels have separate renderer modules, with shared axis drawing.
 
 The viewport follows live data until the user pans. While browsing history, timestamp anchors keep

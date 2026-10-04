@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
 import { FundingIndicator } from '../src/lib/chart/renderers/FundingIndicator.js';
-import { LiquidationsRenderer } from '../src/lib/chart/renderers/LiquidationsRenderer.js';
+import { TapeSpeedRenderer } from '../src/lib/chart/renderers/TapeSpeedRenderer.js';
 import { derivativeMetricsToBar, historicalRowToBar } from '../src/lib/market/protocol.js';
 import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
 import { aggregateCandles } from '../src/lib/market/timeframes.js';
@@ -28,8 +28,8 @@ test('combined CVD pane scales and reads raw BTC open interest', () => {
 	assert.equal(indicator.getCursorReadout(50, 100).text, '110,000');
 });
 
-test('CVD and liquidation guides omit their midlines', () => {
-	for (const indicator of [new OpenInterestCvdRenderer(), new LiquidationsRenderer()]) {
+test('CVD and tape speed omit background guides', () => {
+	for (const indicator of [new OpenInterestCvdRenderer(), new TapeSpeedRenderer()]) {
 		const guides = [];
 		const ctx = {
 			save() {},
@@ -183,7 +183,7 @@ test('chart storage and history merge retain explicit unavailability and absolut
 	assert.equal(merged[0].liquidations, 200);
 });
 
-test('indicator labels and axes use funding percent and liquidation dollars', () => {
+test('indicator labels and axes use funding percent and trade counts', () => {
 	const funding = new FundingIndicator();
 	assert.equal(funding.formatDisplayValue(0.0001), '+0.0100%');
 	funding.updateRange([-2, 1]);
@@ -192,20 +192,18 @@ test('indicator labels and axes use funding percent and liquidation dollars', ()
 	assert.equal(funding.readBasisPoints({ fundingRate: 0.0001 }), 1);
 	assert.equal(funding.colorForValue(0.01), '#22c55e');
 	assert.equal(funding.colorForValue(-0.01), '#ef4444');
-	const liquidations = new LiquidationsRenderer();
-	liquidations.setTimeScale({
-		getVisibleData: () => ({ data: [{ longLiquidations: 1000, shortLiquidations: 500 }] })
-	});
-	liquidations.updateRange();
-	assert.equal(liquidations.currentMin, -liquidations.currentMax);
-	assert.ok(liquidations.currentMax > 1000);
-	assert.equal(liquidations.formatDisplayValue(1000), '$1K');
+	const tape = new TapeSpeedRenderer();
+	tape.setTimeScale({ getVisibleData: () => ({ data: [{ tradeCount: 1000 }] }) });
+	tape.updateRange();
+	assert.equal(tape.currentMin, 0);
+	assert.equal(tape.currentMax, 1000);
+	assert.equal(tape.formatDisplayValue(1000), '1,000');
 });
 
 test('four panes cover the canvas without overlaps', () => {
 	const chart = { height: 701 };
 	ChartRenderer.prototype.updatePanelHeights.call(chart);
-	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'funding', 'liquidations']);
+	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'tapeSpeed', 'funding']);
 	let bottom = 0;
 	for (const panel of Object.values(chart.panels)) {
 		assert.equal(panel.y, bottom);
@@ -213,7 +211,7 @@ test('four panes cover the canvas without overlaps', () => {
 	}
 	assert.equal(bottom, 701);
 	assert.equal(chart.panels.cvd.height, chart.panels.funding.height);
-	assert.equal(chart.panels.cvd.height, chart.panels.liquidations.height);
+	assert.equal(chart.panels.cvd.height, chart.panels.tapeSpeed.height);
 });
 
 test('long and short liquidations survive history, corrections, and timeframe aggregation separately', () => {
@@ -251,37 +249,34 @@ test('long and short liquidations survive history, corrections, and timeframe ag
 	assert.equal(mixed.liquidationPartial, true);
 });
 
-test('liquidation bars share a centered baseline and show both sides at the same candle x', () => {
-	const indicator = new LiquidationsRenderer();
-	const visible = {
-		data: [{ longLiquidations: 200, shortLiquidations: 300, liquidationPartial: false }]
-	};
-	indicator.setTimeScale({
-		getVisibleData: () => visible,
-		indexToX: () => 40,
-		getBarWidth: () => 10
-	});
+test('tape speed draws an orange physical-pixel line and breaks across unavailable counts', () => {
+	const indicator = new TapeSpeedRenderer();
+	const visible = { data: [10, 20, null, 0, 30].map((tradeCount) => ({ tradeCount })) };
+	indicator.setTimeScale({ getVisibleData: () => visible, indexToX: (i) => i * 10 });
 	indicator.updateRange();
-	assert.equal(indicator.valueToPaneY(0, 0, 100), 50);
-	const rectangles = [];
+	const moves = [];
+	const lines = [];
+	const strokes = [];
 	const ctx = {
 		save() {},
 		restore() {},
 		beginPath() {},
 		rect() {},
 		clip() {},
-		fillRect(x, y, width, height) {
-			rectangles.push({ x, y, width, height, color: this.fillStyle });
+		setLineDash() {},
+		getTransform: () => ({ a: 2 }),
+		moveTo(x) {
+			moves.push(x);
+		},
+		lineTo(x) {
+			lines.push(x);
+		},
+		stroke() {
+			strokes.push({ color: this.strokeStyle, width: this.lineWidth });
 		}
 	};
 	indicator.renderValues(ctx, 0, 0, 100, 100, visible);
-	assert.equal(rectangles.length, 2);
-	const [shorts, longs] = rectangles;
-	assert.equal(shorts.color, '#22c55e');
-	assert.equal(longs.color, '#ef4444');
-	assert.equal(shorts.x, longs.x);
-	assert.equal(shorts.y + shorts.height, 50);
-	assert.equal(longs.y, 50);
-	assert.ok(longs.height > 0 && shorts.height > 0);
-	assert.equal(indicator.formatDisplayValue(-200), '-$200');
+	assert.deepEqual(moves, [-0.25, 29.75]);
+	assert.deepEqual(lines, [0.25, 10, 30.25, 40]);
+	assert.deepEqual(strokes, [{ color: '#f97316', width: 0.5 }]);
 });

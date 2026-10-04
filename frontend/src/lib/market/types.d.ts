@@ -21,6 +21,7 @@ export interface MarketBar extends Candle {
 	openInterestOhlc?: OpenInterestOhlc | null;
 	perpDelta?: number | null;
 	spotDelta?: number | null;
+	tradeCount?: number | null;
 	deltaComplete?: boolean;
 	deltaEndTime?: number;
 	perpCvd?: number | null;

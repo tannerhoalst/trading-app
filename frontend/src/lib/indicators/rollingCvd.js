@@ -1,9 +1,17 @@
 export const CVD_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-export const TRADE_DELTA_FIELDS = ['perpDelta', 'spotDelta', 'deltaComplete', 'deltaEndTime'];
+export const TRADE_DELTA_FIELDS = [
+	'perpDelta',
+	'spotDelta',
+	'deltaComplete',
+	'deltaEndTime',
+	'tradeCount'
+];
 
 export function tradeDeltaToBar(delta, time) {
 	const available = Number.isFinite(delta?.perp) && Number.isFinite(delta?.spot);
 	return {
+		tradeCount:
+			Number.isSafeInteger(delta?.trade_count) && delta.trade_count >= 0 ? delta.trade_count : null,
 		perpDelta: available ? delta.perp : null,
 		spotDelta: available ? delta.spot : null,
 		deltaComplete: available && delta.complete === true,

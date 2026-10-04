@@ -44,7 +44,7 @@ const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 const WEEK: u64 = 7 * 24 * HOUR;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-const CACHE_VERSION: u8 = 1;
+const CACHE_VERSION: u8 = 2;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,6 +139,8 @@ struct Funding {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Minute {
+    #[serde(default)]
+    trade_count: Option<u64>,
     #[serde(default)]
     candle: Option<Candle>,
     delta: f64,

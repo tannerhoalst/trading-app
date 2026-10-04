@@ -96,6 +96,7 @@ pub(super) fn reconstruct(
         row.provenance.bands = MetricSource::Unavailable;
         let mut trade_mask = 0u8;
         let (mut perp, mut spot) = (0.0, 0.0);
+        let mut trade_count = Some(0u64);
         let mut liquidation_mask = 0u8;
         for (index, spec) in specs.iter().enumerate() {
             let Some(file) = files.get(&(hour, index)) else {
@@ -122,6 +123,11 @@ pub(super) fn reconstruct(
                         continue;
                     }
                     trade_mask |= 1 << (spec.venue * 2 + usize::from(spec.spot));
+                    trade_count = trade_count.and_then(|total| {
+                        sample
+                            .map_or(Some(0), |s| s.trade_count)
+                            .and_then(|count| total.checked_add(count))
+                    });
                     if spec.spot {
                         spot += delta;
                     } else {
@@ -151,6 +157,7 @@ pub(super) fn reconstruct(
             row.trade_delta = Some(TradeDelta {
                 perp,
                 spot,
+                trade_count,
                 complete: false,
             });
             row.provenance.perp_cvd = MetricSource::HistoricalArchive;

@@ -56,6 +56,7 @@ fn deduplicates_replays_and_rejects_conflicting_ids_and_invalid_values() {
     ])
     .unwrap();
     assert_eq!(summary.observations, 2);
+    assert_eq!(summary.minutes[&TIME].trade_count, Some(2));
     assert_eq!(summary.minutes[&TIME].volume, 400.0);
     assert_eq!(summary.minutes[&TIME].delta, 0.0);
     assert!(parse(vec![
@@ -106,6 +107,7 @@ fn complete_files() -> BTreeMap<(u64, usize), FileSummary> {
             let mut minute = Minute::default();
             match spec.kind {
                 Kind::Trades => {
+                    minute.trade_count = Some(3);
                     minute.delta = if spec.spot { -200.0 } else { 200.0 };
                     minute.volume = 200.0;
                     minute.price = Some(Timed {
@@ -216,13 +218,62 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
     live.trade_delta = Some(TradeDelta {
         perp: 123.0,
         spot: 456.0,
+        trade_count: None,
         complete: true,
     });
     live.derivatives.liquidations = Some(0.0);
     buffer.push(live);
     buffer.merge_archive(historical);
     assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 123.0);
+    assert_eq!(
+        buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
+        Some(24)
+    );
     assert_eq!(buffer.get_all_data()[0].derivatives.liquidations, Some(0.0));
+}
+
+#[test]
+fn old_trade_caches_refresh_but_non_trade_caches_remain_reusable() {
+    let dir = tempfile::tempdir().unwrap();
+    for ((hour, source), mut summary) in complete_files() {
+        summary.version = 1;
+        let path = cache_path(dir.path(), hour, source);
+        save_cache(&path, &summary).unwrap();
+        assert_eq!(
+            read_cache(&path, hour, source, 1.0).is_some(),
+            sources()[source].kind != Kind::Trades
+        );
+    }
+}
+
+#[test]
+fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
+    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
+    let mut files = complete_files();
+    let evaluate = |files: &BTreeMap<_, _>| {
+        reconstruct(&[row(TIME)], files, settings, 2.5, TIME, TIME + HOUR)
+            .0
+            .remove(0)
+    };
+    let archived = evaluate(&files);
+    assert_eq!(archived.trade_delta.unwrap().trade_count, Some(24));
+    files.remove(&(TIME, 0));
+    assert!(evaluate(&files).trade_delta.is_none());
+    let mut live = row(TIME);
+    live.provenance.perp_cvd = MetricSource::PersistedLive;
+    live.provenance.spot_cvd = MetricSource::PersistedLive;
+    live.trade_delta = Some(TradeDelta {
+        trade_count: Some(7),
+        ..Default::default()
+    });
+    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    buffer.push(live);
+    buffer.merge_archive(vec![archived.clone()]);
+    buffer.merge_archive(vec![archived]);
+    assert_eq!(
+        buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
+        Some(7)
+    );
 }
 
 #[test]

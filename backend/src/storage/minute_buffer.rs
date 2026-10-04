@@ -132,6 +132,14 @@ impl RollingWeeklyData {
                 target.provenance.perp_cvd = source.provenance.perp_cvd;
                 target.provenance.spot_cvd = source.provenance.spot_cvd;
             }
+            // Enrich legacy live deltas that predate tape counts without replacing their CVD.
+            if let (Some(target_delta), Some(source_delta)) =
+                (&mut target.trade_delta, source.trade_delta)
+            {
+                if target_delta.trade_count.is_none() {
+                    target_delta.trade_count = source_delta.trade_count;
+                }
+            }
             if replace(target.provenance.open_interest) {
                 target.open_interest = source.open_interest;
                 target.open_interest_ohlc = source.open_interest_ohlc;

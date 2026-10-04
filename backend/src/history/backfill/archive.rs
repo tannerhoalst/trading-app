@@ -129,6 +129,7 @@ pub(super) fn summarize(
                     continue;
                 }
                 let minute = summary.minutes.entry(time / MINUTE * MINUTE).or_default();
+                minute.trade_count = Some(minute.trade_count.unwrap_or(0) + 1);
                 minute.delta += if maker { -notional } else { notional };
                 minute.volume += notional;
                 let range = minute.price_range.get_or_insert([price, price]);

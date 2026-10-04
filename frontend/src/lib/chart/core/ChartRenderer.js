@@ -18,7 +18,7 @@ import { DeviationBands } from '../renderers/DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from '../renderers/IndependentAnchoredVwap.js';
 import { OpenInterestCvdRenderer } from '../renderers/OpenInterestCvdRenderer.js';
 import { FundingIndicator } from '../renderers/FundingIndicator.js';
-import { LiquidationsRenderer } from '../renderers/LiquidationsRenderer.js';
+import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
 import { CANDLE_COLOR_MODES, DEFAULT_CANDLE_COLOR_MODE } from '../../indicators/candleColors.js';
@@ -102,8 +102,8 @@ export class ChartRenderer {
 		// Indicators
 		this.indicators = {
 			cvd: new OpenInterestCvdRenderer({ rightMargin: this.rightMargin }),
-			funding: new FundingIndicator({ rightMargin: this.rightMargin }),
-			liquidations: new LiquidationsRenderer({ rightMargin: this.rightMargin })
+			tapeSpeed: new TapeSpeedRenderer({ rightMargin: this.rightMargin }),
+			funding: new FundingIndicator({ rightMargin: this.rightMargin })
 		};
 
 		// Rendering state
@@ -410,8 +410,8 @@ export class ChartRenderer {
 		// Render each panel
 		this.renderPricePanel(ctx);
 		this.renderIndicatorPanel(ctx, 'cvd');
+		this.renderIndicatorPanel(ctx, 'tapeSpeed');
 		this.renderIndicatorPanel(ctx, 'funding');
-		this.renderIndicatorPanel(ctx, 'liquidations');
 
 		// Copy to main canvas (atomic operation prevents flicker)
 		this.ctx.clearRect(0, 0, this.width, this.height);

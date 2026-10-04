@@ -61,8 +61,8 @@ minimum and maximum of the same path, including its starting zero. It uses whate
 available within the last seven days and displays immediately, without a warm-up label. OI accepts only samples with fresh values from all four venues.
 Funding uses
 each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
-bars. Liquidation bars show shorts in green above zero and longs in red below zero, with separate
-reported dollar totals per candle for USDT-margined BTC contracts only; muted bars indicate partial data.
+bars in the bottom pane. The middle pane shows aggregate spot/perpetual trade counts per candle
+as a thin orange tape-speed line. The three lower panes have equal heights.
 On startup, the backend automatically backfills the previous seven days in the background using
 Binance's public candle/OI endpoints and free CryptoHFTData archives for the other inputs.
 Validated hourly summaries are cached on disk and reused on restart. Historical OI and the OI

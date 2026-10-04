@@ -1,7 +1,7 @@
 # Active indicators
 
 The terminal displays three lower panes: combined open interest/CVD,
-funding, and liquidations. Funding and trade-based indicators cover Binance, Bybit, OKX,
+tape speed, and funding (top to bottom). Funding and trade-based indicators cover Binance, Bybit, OKX,
 and Hyperliquid when fresh data is available. Liquidations use the three public feeds listed
 below. Price-chart overlays remain available.
 
@@ -21,7 +21,7 @@ and Hyperliquid all have fresh, valid OI. A venue timeout is missing coverage, n
 open interest. Partial-venue totals remain available internally for diagnostics and other independently
 weighted indicators, but never enter OI candle highs/lows. OI uses a longer freshness window than prices.
 
-The combined pane has the same height as funding and liquidations and draws the closing aggregate
+The combined pane has the same height as tape speed and funding and draws the closing aggregate
 OI as a one-pixel white line over the red or teal background. The axis and cursor show raw BTC OI and fit the
 visible line values. Each minute's first complete-coverage observation opens the underlying OI
 candle; subsequent complete observations update it. Incomplete samples are skipped; a minute
@@ -100,19 +100,32 @@ Sources: [Binance market data](https://developers.binance.com/en/docs/catalog/co
 [OKX funding](https://app.okx.com/docs-v5/en/#public-data-rest-api-get-funding-rate),
 and [Hyperliquid funding](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding).
 
-## Aggregate liquidations
+## Aggregate tape speed
 
-Liquidations show two independent reported BTC perpetual quote-notional totals per chart candle:
-**short liquidations extend upward in green** and **long liquidations extend downward in red**
-from a centered zero baseline without a dotted midline. Both bars share the candle's horizontal position, so neither side is
-cancelled out when both occur. Matching right-axis badges show each side's amount in dollars.
-The direction identifies the liquidated position; stored amounts are always nonnegative.
+The middle lower pane shows aggregate trades per displayed candle as a one-physical-pixel orange
+line. It sums observed spot and perpetual trade records from the configured Binance, Bybit, OKX,
+and Hyperliquid feeds. This is a count, not volume or trades per second; a five-minute candle sums
+its available one-minute counts. The in-progress candle grows as trades arrive, and repeated
+absolute updates replace its count rather than adding it again. Zero is valid; missing counts
+remain unavailable and break the line. Startup and feed gaps can produce partial counts.
+
+Historical Binance counts come from the number-of-trades field in official minute klines;
+other venues count validated, deduplicated archive trade records. Counts reflect each source's
+reporting granularity, which may group executions, rather than a universal count of individual
+matches. The existing archive validation and full eight-feed requirement apply to backfilled counts.
+Legacy saved rows without counts are enriched without replacing live CVD. Version-1 trade caches
+refresh automatically; OI, funding, and liquidation caches remain reusable.
+
+## Retained liquidation data
+
+Liquidation collection and historical fields remain available internally, but no longer have a
+chart pane. Long and short quote-notional totals are retained separately.
 
 Only USDT-margined BTC perpetual contracts are included; coin-margined/inverse contracts
 (such as BTCUSD_PERP, BTCUSD, and BTC-USD-SWAP) are rejected by the symbol filters.
 USD and USDT notionals are treated at parity. Larger timeframes sum longs and shorts separately.
 Repeated live updates replace that minute's totals rather than adding them again. These are dollar
-notionals, not counts of accounts or orders. Funding keeps its separate bar layout.
+notionals, not counts of accounts or orders. Funding is displayed in the bottom pane.
 
 Binance `SELL` closing orders mean long liquidations and `BUY` means short liquidations. Bybit
 reports position side: `Buy` means long and `Sell` means short. OKX uses `posSide`; for `net`
@@ -131,8 +144,8 @@ public trade feed does not identify liquidations, and its liquidation/user-fill 
 account-specific. It is excluded from these totals; adding market-wide Hyperliquid liquidations
 requires a node/provider feed.
 
-Coverage and partial-candle flags remain in the data payload without on-chart captions. Muted bars
-indicate startup during a candle, a disconnected feed, or missing minute data. A healthy observed
+Coverage and partial-candle flags remain in the data payload and indicate startup during a candle,
+a disconnected feed, or missing minute data. A healthy observed
 minute with no events is zero; unobserved history is unavailable. Exact duplicate reports are filtered, and
 late events within three minutes update their original event-time minute and are persisted again.
 Events predating this collector run are excluded to avoid replaying saved history on restart.

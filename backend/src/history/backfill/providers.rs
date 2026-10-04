@@ -136,6 +136,11 @@ async fn binance_klines(
             return Err("invalid Binance volume or price".into());
         }
         let minute = Minute {
+            trade_count: Some(
+                row.get(8)
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or("invalid Binance trade count")?,
+            ),
             candle: Some(Candle {
                 open,
                 high,
@@ -218,4 +223,46 @@ async fn binance_open_interest(
         return Err("incomplete Binance OI hour".into());
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn official_klines_retain_number_of_trades_including_zero() {
+        let hour = 1_790_812_800_000;
+        let rows: Vec<_> = (0..60u64)
+            .map(|minute| {
+                serde_json::json!([
+                    hour + minute * MINUTE,
+                    "100",
+                    "101",
+                    "99",
+                    "100",
+                    "2",
+                    hour + (minute + 1) * MINUTE - 1,
+                    "200",
+                    minute,
+                    "1",
+                    "100",
+                    "0"
+                ])
+            })
+            .collect();
+        let app = axum::Router::new().route(
+            "/fapi/v1/klines",
+            axum::routing::get(move || async move { axum::Json(rows) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = crate::config::Config::default().binance;
+        config.api_base_url = format!("http://{address}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let summary = binance_klines(&client, 0, hour, &config).await.unwrap();
+        server.abort();
+        assert_eq!(summary.minutes[&hour].trade_count, Some(0));
+        assert_eq!(summary.minutes[&(hour + 59 * MINUTE)].trade_count, Some(59));
+    }
 }

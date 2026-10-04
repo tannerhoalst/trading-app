@@ -69,7 +69,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		}
 		current.deltaComplete &&= candle.deltaComplete === true && candle.time === current.deltaEndTime;
 		current.deltaEndTime = candle.deltaEndTime;
-		for (const field of ['perpDelta', 'spotDelta']) {
+		for (const field of ['perpDelta', 'spotDelta', 'tradeCount']) {
 			if (Number.isFinite(candle[field])) current[field] = (current[field] ?? 0) + candle[field];
 		}
 		const oi = openInterestCandle(candle);

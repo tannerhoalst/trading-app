@@ -14,7 +14,13 @@ function historical(price = 100) {
 				close: price + ((i + 2) % 10),
 				volume: 10
 			},
-			trade_delta: { perp: i % 3 ? 2 : -1, spot: 1, complete: true },
+			trade_delta: {
+				perp: i % 3 ? 2 : -1,
+				spot: 1,
+				complete: true,
+				trade_count: 100 + (i % 10) * 20
+			},
+			derivatives: { funding_rate: 0.0001 + (i % 10) * 0.00001, funding_venues: 15 },
 			open_interest: 100_000 + i,
 			open_interest_ohlc: {
 				open: 100_000 + i,
@@ -41,6 +47,36 @@ async function setup(page) {
 	return { connections, errors };
 }
 const image = (page) => page.locator('.chart-canvas').evaluate((canvas) => canvas.toDataURL());
+
+test('orange tape is in the middle pane and funding bars are at the bottom', async ({ page }) => {
+	const { errors } = await setup(page);
+	const pixels = await page.locator('.chart-canvas').evaluate((canvas) => {
+		const dpr = window.devicePixelRatio;
+		const priceHeight = Math.floor((canvas.height / dpr) * 0.73) * dpr;
+		const paneHeight = Math.floor((canvas.height / dpr) * 0.09) * dpr;
+		const ctx = canvas.getContext('2d');
+		const countColors = (y, height) => {
+			const pixels = ctx.getImageData(0, y, canvas.width - 80 * dpr, height).data;
+			let orange = 0;
+			let green = 0;
+			for (let i = 0; i < pixels.length; i += 4) {
+				const [r, g, b] = pixels.slice(i, i + 3);
+				if (r > 30 && g / r > 0.4 && g / r < 0.55 && b / r < 0.15) orange++;
+				if (g > 100 && g > r * 2 && g > b * 1.3) green++;
+			}
+			return { orange, green };
+		};
+		return {
+			middle: countColors(priceHeight + paneHeight, paneHeight),
+			bottom: countColors(priceHeight + 2 * paneHeight, paneHeight)
+		};
+	});
+	expect(pixels.middle.orange).toBeGreaterThan(0);
+	expect(pixels.middle.green).toBe(0);
+	expect(pixels.bottom.green).toBeGreaterThan(0);
+	expect(pixels.bottom.orange).toBe(0);
+	expect(errors).toEqual([]);
+});
 
 // Test real component wiring and canvas output with deterministic exchange messages.
 test('history refresh, timeframe changes and old candle corrections redraw the chart', async ({

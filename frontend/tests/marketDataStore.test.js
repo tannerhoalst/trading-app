@@ -108,3 +108,32 @@ test('malformed history is rejected atomically and unknown messages do not buffe
 	assert.throws(() => store.applyMessage({ ...candle(0, 100), time: start + 1 }), /aligned/);
 	assert.equal(store.pending.size, 0);
 });
+
+test('tape counts survive history, absolute live corrections, refreshes and timeframe changes', () => {
+	const store = new MarketDataStore();
+	const rows = [10, 20, 0, null, 30, 40].map((count, i) => ({
+		...row(i),
+		trade_delta: { perp: 1, spot: 0, trade_count: count }
+	}));
+	store.applyMessage(history(...rows));
+	assert.deepEqual(
+		store.bars.map((bar) => bar.tradeCount),
+		[60, 40]
+	);
+	const update = { ...delta(0, 1), trade_delta: { perp: 1, spot: 0, trade_count: 15 } };
+	store.applyMessage(update);
+	store.applyMessage(update);
+	store.applyMessage(history(...rows));
+	assert.deepEqual(
+		store.bars.map((bar) => bar.tradeCount),
+		[65, 40]
+	);
+	store.setTimeframe('1m');
+	assert.deepEqual(
+		store.bars.map((bar) => bar.tradeCount),
+		[15, 20, 0, null, 30, 40]
+	);
+	store.beginConnection();
+	store.applyMessage(history(...rows));
+	assert.equal(store.bars[0].tradeCount, 10);
+});

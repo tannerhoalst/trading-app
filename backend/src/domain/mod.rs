@@ -138,6 +138,9 @@ impl OpenInterestOhlc {
 pub struct TradeDelta {
     pub perp: f64,
     pub spot: f64,
+    /// Combined spot/perpetual trade count. None for legacy rows without counts.
+    #[serde(default)]
+    pub trade_count: Option<u64>,
     /// False for the first observed minute after startup or a gap.
     pub complete: bool,
 }

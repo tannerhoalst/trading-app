@@ -232,6 +232,7 @@ impl EnhancedCandlestickBuilder {
                 complete,
                 ..TradeDelta::default()
             });
+            delta.trade_count = Some(delta.trade_count.unwrap_or(0).saturating_add(1));
             match trade_type {
                 TradeType::Perp => delta.perp += signed_notional,
                 TradeType::Spot => delta.spot += signed_notional,
@@ -575,6 +576,41 @@ fn current_unix_time() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tape_counts_primary_and_secondary_markets_once_in_their_minute() {
+        let start = 1_704_121_200_000;
+        let mut builder = EnhancedCandlestickBuilder::new(60);
+        builder.process_trade(100.0, 1.0, true, start, TradeType::Perp);
+        builder.process_trade(100.0, 2.0, false, start + 1, TradeType::Spot);
+        builder.process_supplemental_trade(100.0, 3.0, true, start + 2, TradeType::Perp);
+        builder.process_supplemental_trade(100.0, 4.0, false, start + 3, TradeType::Spot);
+        builder.process_trade(f64::NAN, 1.0, true, start + 4, TradeType::Perp);
+        for _ in 0..2 {
+            assert_eq!(
+                builder
+                    .get_current_candle_data()
+                    .unwrap()
+                    .trade_delta
+                    .unwrap()
+                    .trade_count,
+                Some(4)
+            );
+        }
+        let closed = builder
+            .process_trade(100.0, 1.0, true, start + 60_000, TradeType::Perp)
+            .unwrap();
+        assert_eq!(closed.trade_delta.unwrap().trade_count, Some(4));
+        assert_eq!(
+            builder
+                .get_current_candle_data()
+                .unwrap()
+                .trade_delta
+                .unwrap()
+                .trade_count,
+            Some(1)
+        );
+    }
 
     #[test]
     fn open_interest_candles_preserve_extremes_and_minute_boundaries() {
