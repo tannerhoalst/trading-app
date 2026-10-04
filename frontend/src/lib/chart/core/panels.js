@@ -7,7 +7,7 @@ export const PANEL_CONFIG = {
 };
 
 export const INDICATOR_LABELS = {
-	cvd: 'Aggregate Open Interest · CVD Imbalance',
-	tapeSpeed: 'Aggregate Tape Speed',
-	funding: 'Aggregate Funding · OI Weighted'
+	cvd: 'Open Interest',
+	tapeSpeed: 'Tape Speed',
+	funding: 'Funding Rate'
 };

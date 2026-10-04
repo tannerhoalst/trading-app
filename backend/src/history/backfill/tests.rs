@@ -46,6 +46,40 @@ fn row(time: u64) -> TotalData {
 }
 
 #[test]
+fn unavailable_liquidations_do_not_stop_older_trade_backfill() {
+    let sources = sources();
+    let mut failures = SourceFailures::new(sources.len());
+    let mut attempts = vec![0; sources.len()];
+    for _hour in 0..24 {
+        for (index, source) in sources.iter().enumerate() {
+            if failures.can_attempt(index) {
+                attempts[index] += 1;
+                failures.record(index, source.kind != Kind::Liquidations);
+            }
+        }
+    }
+    for (index, source) in sources.iter().enumerate() {
+        assert_eq!(
+            attempts[index],
+            if source.kind == Kind::Liquidations {
+                8
+            } else {
+                24
+            }
+        );
+    }
+    // A new pass retries paused feeds; isolated failures do not accumulate
+    // across successful downloads from the same feed.
+    let mut next_pass = SourceFailures::new(sources.len());
+    for _ in 0..24 {
+        assert!(next_pass.can_attempt(0));
+        next_pass.record(0, false);
+        next_pass.record(0, true);
+    }
+    assert!(next_pass.can_attempt(0));
+}
+
+#[test]
 fn deduplicates_replays_and_rejects_conflicting_ids_and_invalid_values() {
     let sample = trade(1, TIME, "100", false);
     let summary = parse(vec![
@@ -274,6 +308,35 @@ fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
         buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
         Some(7)
     );
+}
+
+#[test]
+fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
+    let mut rows: Vec<_> = (0..60)
+        .map(|minute| {
+            let mut saved = row(TIME + minute * MINUTE);
+            saved.provenance.candle = MetricSource::PersistedLive;
+            saved.provenance.open_interest = MetricSource::PersistedLive;
+            saved.provenance.bands = MetricSource::PersistedLive;
+            saved.trade_delta = Some(TradeDelta {
+                complete: true,
+                trade_count: None,
+                ..Default::default()
+            });
+            saved.derivatives.funding_rate = Some(0.0);
+            saved.derivatives.liquidations = Some(0.0);
+            saved
+        })
+        .collect();
+    // These rows predate tape speed. CVD completeness alone must not skip the spot archives.
+    assert_ne!(complete_local_hours(&rows).get(&TIME), Some(&60));
+    for row in &mut rows {
+        row.trade_delta.as_mut().unwrap().trade_count = Some(0);
+    }
+    // An observed zero is valid. Complete new-format hours retain the optimization.
+    assert_eq!(complete_local_hours(&rows).get(&TIME), Some(&60));
+    rows[59].trade_delta.as_mut().unwrap().trade_count = None;
+    assert_ne!(complete_local_hours(&rows).get(&TIME), Some(&60));
 }
 
 #[test]

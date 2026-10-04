@@ -219,6 +219,10 @@ indefinitely. Funding uses observation time (including the older OKX timestamp c
 only normalizes a non-Hyperliquid rate when adjacent observed settlement transitions establish its
 period. Hyperliquid funding is hourly. Archive files and decoded row counts have size limits.
 Downloads time out, honor rate-limit backoff, and retry without stopping live collection.
+After eight consecutive failures from one archive feed, that feed pauses until the next
+pass while other feeds continue. Missing liquidation archives therefore do not block
+older tape-speed or CVD history. Local hours with CVD but no trade counts remain eligible
+for backfill; a recorded count of zero is valid data.
 
 Each metric is merged separately: recorded local CVD/OI/bands take precedence, and archive
 derivatives never replace locally recorded minutes. Repeated imports replace their previous

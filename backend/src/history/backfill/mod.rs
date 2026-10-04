@@ -294,6 +294,50 @@ pub(crate) async fn run(ctx: Arc<MarketContext>) {
     }
 }
 
+fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
+    let mut local_hours = BTreeMap::<u64, usize>::new();
+    for row in rows {
+        if matches!(
+            row.provenance.candle,
+            MetricSource::LiveStream | MetricSource::PersistedLive
+        ) && row
+            .trade_delta
+            .is_some_and(|d| d.complete && d.trade_count.is_some())
+            && row.provenance.open_interest.is_available()
+            && row.provenance.bands.is_available()
+            && row.derivatives.funding_rate.is_some()
+            && row.derivatives.liquidations.is_some()
+        {
+            *local_hours
+                .entry(row.candle_open_time * 1_000 / HOUR * HOUR)
+                .or_default() += 1;
+        }
+    }
+    local_hours
+}
+
+// Pause only the failing feed for this pass. Missing liquidation archives, for
+// example, must not prevent older trade counts and CVD from being restored.
+struct SourceFailures(Vec<u8>);
+
+impl SourceFailures {
+    fn new(count: usize) -> Self {
+        Self(vec![0; count])
+    }
+
+    fn can_attempt(&self, source: usize) -> bool {
+        self.0[source] < 8
+    }
+
+    fn record(&mut self, source: usize, success: bool) {
+        self.0[source] = if success {
+            0
+        } else {
+            self.0[source].saturating_add(1)
+        };
+    }
+}
+
 async fn worker(ctx: Arc<MarketContext>) {
     if ctx.binance.symbol != "BTCUSDT" {
         tracing::warn!("indicator archive backfill supports BTCUSDT only");
@@ -356,32 +400,18 @@ async fn worker(ctx: Arc<MarketContext>) {
             Err(error) => tracing::warn!(%error, "archive cache scan failed"),
         }
         publish(&ctx, &files, start, end).await;
-        let mut local_hours = BTreeMap::<u64, usize>::new();
-        for row in ctx.buffer.lock().await.get_all_data() {
-            if matches!(
-                row.provenance.candle,
-                MetricSource::LiveStream | MetricSource::PersistedLive
-            ) && row.trade_delta.is_some_and(|d| d.complete)
-                && row.provenance.open_interest.is_available()
-                && row.provenance.bands.is_available()
-                && row.derivatives.funding_rate.is_some()
-                && row.derivatives.liquidations.is_some()
-            {
-                *local_hours
-                    .entry(row.candle_open_time * 1_000 / HOUR * HOUR)
-                    .or_default() += 1;
-            }
-        }
+        let local_hours = complete_local_hours(&ctx.buffer.lock().await.get_all_data());
         tracing::info!(
             cached_files = files.len(),
             "backfilling seven days of indicators; live collection continues"
         );
-        let mut failures = 0;
+        let sources = sources();
+        let mut failures = SourceFailures::new(sources.len());
         let mut failed_requests = 0;
         for offset in (0..((end - start) / HOUR)).rev() {
             let hour = start + offset * HOUR;
             let mut changed = false;
-            for (index, spec) in sources().iter().enumerate() {
+            for (index, spec) in sources.iter().enumerate() {
                 // The profile is not persisted at tick resolution, so even complete local
                 // minutes still need historical perp prices/OI for its sampled reconstruction.
                 if local_hours.get(&hour) == Some(&60)
@@ -389,11 +419,12 @@ async fn worker(ctx: Arc<MarketContext>) {
                 {
                     continue;
                 }
-                if files.contains_key(&(hour, index)) {
+                if files.contains_key(&(hour, index)) || !failures.can_attempt(index) {
                     continue;
                 }
                 match download(&client, index, hour, spec.unit(unit), &ctx.binance).await {
                     Ok(summary) => {
+                        failures.record(index, true);
                         let path = cache_path(&directory, hour, index);
                         let saved = tokio::task::spawn_blocking(move || {
                             let result = save_cache(&path, &summary);
@@ -424,17 +455,16 @@ async fn worker(ctx: Arc<MarketContext>) {
                         }
                         files.insert((hour, index), summary);
                         changed = true;
-                        failures = 0;
                     }
                     Err(error) => {
-                        failures += 1;
+                        failures.record(index, false);
                         failed_requests += 1;
                         metrics::counter!("indicator_backfill_failures_total", "source" => spec.exchange(), "kind" => spec.name()).increment(1);
                         tracing::warn!(%error, hour, source = spec.exchange(), kind = spec.name(), "archive unavailable or rejected; leaving a gap");
+                        if !failures.can_attempt(index) {
+                            tracing::warn!(source = spec.exchange(), kind = spec.name(), "pausing failed archive feed until next pass; other feeds will continue");
+                        }
                     }
-                }
-                if failures >= 8 {
-                    break;
                 }
             }
             if changed {
@@ -444,9 +474,6 @@ async fn worker(ctx: Arc<MarketContext>) {
                     cached_files = files.len(),
                     "indicator backfill hour loaded"
                 );
-            }
-            if failures >= 8 {
-                break;
             }
         }
         tracing::info!(cached_files = files.len(), "indicator backfill pass finished; retrying missing/newly published hours in 15 minutes");

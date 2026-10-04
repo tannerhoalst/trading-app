@@ -32,7 +32,7 @@
 	const availablePairs = ['BTC'];
 	const pairLogos = { BTC: '/bitcoin-btc-logo.png' };
 
-	const canvasHeight = 17;
+	const canvasHeight = 13;
 	let timeBarCanvas;
 	let timeBarContainer;
 
@@ -44,8 +44,8 @@
 		const canvasWidth = timeBarContainer.getBoundingClientRect().width;
 		const nowUTC = new Date();
 
-		const sessionBarHeight = 7;
-		const indicatorHeight = 11;
+		const sessionBarHeight = 5;
+		const indicatorHeight = 9;
 
 		timeBarCanvas.width = Math.max(1, Math.round(canvasWidth * dpr));
 		timeBarCanvas.height = canvasHeight * dpr;
@@ -264,7 +264,7 @@
 	.time-bar-canvas {
 		display: block;
 		width: 100%;
-		height: 17px;
+		height: 13px;
 	}
 
 	.button-content {
