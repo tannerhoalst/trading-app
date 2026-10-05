@@ -50,7 +50,7 @@ Each trade contributes signed quote notional:
 
 For each displayed candle, sum aggressive buy minus sell quote volume separately for spot and
 perpetuals, using aligned candle timestamps and matching quote units. Inside the single trailing
-14-day window, start a path at zero and cumulatively add `perpDelta - spotDelta` for each candle.
+7-day window, start a path at zero and cumulatively add `perpDelta - spotDelta` for each candle.
 Let `D` be its final value and `minD`/`maxD` be the extrema of that same path, including zero:
 
 `score = 2 × (D - minD) / (maxD - minD) - 1`
@@ -61,13 +61,13 @@ opaque. Each candle's background fills the panel height and its entire time slot
 line. Historical scores use only observations
 through that candle; panning, zooming, and future extremes never rescale past scores.
 
-There is one 14-day window, with no calendar-week reset and no separate min/max window over rolling
+There is one 7-day window, with no calendar-week reset and no separate min/max window over rolling
 sums. Expired deltas leave the window and the path rebases to zero. Live messages replace absolute
 minute deltas, avoiding double-counting. Larger timeframes sum minute deltas before calculating the
-path. Scores display immediately using whatever observations are available within the last fourteen
+path. Scores display immediately using whatever observations are available within the last seven
 days, including partial candles; there is no minimum-history requirement or warm-up label. Missing
 observations are skipped. The chart retains fourteen days. Older candles use the preceding observations available
-within that retained history; they do not require another fourteen days of warm-up data.
+within their own trailing seven-day window; no additional warm-up history is required.
 
 `trade_delta` is additive to live CVD messages and persisted minute rows. It records aligned
 perp/spot quote deltas and whether observation began at the minute's start. Legacy rows without

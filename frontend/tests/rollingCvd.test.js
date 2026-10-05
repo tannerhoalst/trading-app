@@ -25,25 +25,28 @@ const candle = (time, perp, spot = 0, interval = DAY) => ({
 	deltaEndTime: time + interval
 });
 
-test('keeps the full fourteen-day path and expires deltas at its boundary', () => {
-	const bars = [10, -8, 4, -3, 2, -1, 1].map((delta, i) => candle(i * DAY, delta));
-	bars.push(candle(13 * DAY, 0), candle(14 * DAY, -2));
+test('scores two weeks of candles using only each candle’s trailing seven-day path', () => {
+	const bars = [10, -8, 4, -3, 2, -1, 1, -2, 0, 0, 0, 0, 0, 0].map((delta, i) =>
+		candle(i * DAY, delta)
+	);
 	const results = rollingCvd(bars);
+	assert.equal(results.length, 14);
 	assert.equal(results[0].minD, 0);
 	assert.equal(results[0].score, 1);
 	assert.equal(results[6].difference, 5);
 	assert.equal(results[6].minD, 0);
 	assert.equal(results[6].maxD, 10);
 	assert.equal(results[6].score, 0);
-	// The initial extreme still matters thirteen days later.
-	assert.equal(results[7].difference, 5);
-	assert.equal(results[7].maxD, 10);
-	assert.equal(results[7].score, 0);
-	// At fourteen days, expire +10 and rebase the same path to zero.
-	assert.equal(results[8].difference, -7);
-	assert.equal(results[8].minD, -8);
-	assert.equal(results[8].maxD, 0);
-	assert.equal(results[8].score, -0.75);
+	// At seven days, expire +10 and rebase the same path to zero.
+	assert.equal(results[7].difference, -7);
+	assert.equal(results[7].minD, -8);
+	assert.equal(results[7].maxD, 0);
+	assert.equal(results[7].score, -0.75);
+	// At the end of the retained history, only day seven's -2 remains.
+	assert.equal(results[13].difference, -2);
+	assert.equal(results[13].minD, -2);
+	assert.equal(results[13].maxD, 0);
+	assert.equal(results[13].score, -1);
 });
 
 test('flat paths, one-sided paths, and linear opacity examples', () => {
