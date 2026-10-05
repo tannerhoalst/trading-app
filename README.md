@@ -54,11 +54,12 @@ the [complete Raspberry Pi setup guide](RASPBERRY_PI_SETUP.md). The shorter
 Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime market data is stored
 in `trade_data/` and is preserved between launches.
 
-The combined OI/CVD pane plots aggregate open interest in BTC as a white line over a rolling
-7-day perp-minus-spot trade imbalance background. Red is positive and blue negative, with opacity
-equal to the score's absolute value. The score compares the final cumulative delta with the
-minimum and maximum of the same path, including its starting zero. It uses whatever history is
-available within the last seven days and displays immediately, without a warm-up label. OI accepts only samples with fresh values from all four venues.
+The combined OI/CVD pane plots aggregate open interest in BTC as a white line over a perp-minus-spot
+CVD imbalance background. Following the PDF's Perp Imbalance Meter, cumulative perp CVD minus spot
+CVD is normalized against its observed minimum and maximum over five days (1,440 five-minute bars).
+Red is positive and blue negative, with opacity equal to the score's absolute value. Partial history
+is usable immediately without a warm-up label; a flat range is transparent. Chart history and backfill
+remain fourteen days. OI accepts only samples with fresh values from all four venues.
 Funding uses
 each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
 bars in the bottom pane. The middle pane shows aggregate spot/perpetual trade counts per candle

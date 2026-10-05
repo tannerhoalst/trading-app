@@ -25,33 +25,61 @@ const candle = (time, perp, spot = 0, interval = DAY) => ({
 	deltaEndTime: time + interval
 });
 
-test('scores two weeks of candles using only each candle’s trailing seven-day path', () => {
+test('scores two weeks using the PDF’s five-day range of cumulative imbalance', () => {
 	const bars = [10, -8, 4, -3, 2, -1, 1, -2, 0, 0, 0, 0, 0, 0].map((delta, i) =>
 		candle(i * DAY, delta)
 	);
 	const results = rollingCvd(bars);
 	assert.equal(results.length, 14);
-	assert.equal(results[0].minD, 0);
-	assert.equal(results[0].score, 1);
-	assert.equal(results[6].difference, 5);
-	assert.equal(results[6].minD, 0);
-	assert.equal(results[6].maxD, 10);
-	assert.equal(results[6].score, 0);
-	// At seven days, expire +10 and rebase the same path to zero.
-	assert.equal(results[7].difference, -7);
-	assert.equal(results[7].minD, -8);
-	assert.equal(results[7].maxD, 0);
-	assert.equal(results[7].score, -0.75);
-	// At the end of the retained history, only day seven's -2 remains.
-	assert.equal(results[13].difference, -2);
-	assert.equal(results[13].minD, -2);
-	assert.equal(results[13].maxD, 0);
-	assert.equal(results[13].score, -1);
+	assert.equal(results[0].minD, 10); // No synthetic zero baseline.
+	assert.equal(results[0].score, 0); // Single observed value: flat range.
+	assert.equal(results[4].difference, 5);
+	assert.equal(results[4].minD, 2);
+	assert.equal(results[4].maxD, 10);
+	assert.equal(results[4].score, -0.25);
+	// At five days, the old +10 extreme leaves the range; the CVD never resets.
+	assert.equal(results[5].difference, 4);
+	assert.equal(results[5].minD, 2);
+	assert.equal(results[5].maxD, 6);
+	assert.equal(results[5].score, 0);
+	assert.equal(results[13].difference, 3);
+	assert.equal(results[13].minD, 3);
+	assert.equal(results[13].maxD, 3);
+	assert.equal(results[13].score, 0);
+});
+
+test('the PDF’s 1440 five-minute observations stay a five-day window on every timeframe', () => {
+	assert.equal(CVD_WINDOW_MS, 5 * DAY);
+	for (const minutes of [1, 5, 15, 30, 60]) {
+		const interval = minutes * 60_000;
+		const count = (5 * DAY) / interval;
+		const bars = Array.from({ length: count + 1 }, (_, i) =>
+			candle(i * interval, i === 0 ? 10 : i === 1 ? -8 : 0, 0, interval)
+		);
+		const results = rollingCvd(bars);
+		assert.equal(results[count - 1].score, -1);
+		assert.equal(results[count].score, 0);
+		assert.equal(results[count].difference, 2);
+	}
+});
+
+test('a gap longer than the lookback leaves no invented extrema', () => {
+	const missing = { ...candle(6 * DAY, 0), spotDelta: null };
+	const results = rollingCvd([candle(0, 10), missing, candle(7 * DAY, -5)]);
+	assert.equal(results[1].minD, null);
+	assert.equal(results[1].maxD, null);
+	assert.equal(results[1].score, null);
+	assert.equal(results[2].difference, 5);
+	assert.equal(results[2].minD, 5);
+	assert.equal(results[2].maxD, 5);
+	assert.equal(results[2].score, 0);
 });
 
 test('flat paths, one-sided paths, and linear opacity examples', () => {
 	assert.equal(rollingCvd([candle(0, 3, 3)])[0].score, 0);
-	assert.equal(rollingCvd([candle(0, 0, 3)])[0].score, -1);
+	assert.equal(rollingCvd([candle(0, 0, 3)])[0].score, 0);
+	assert.equal(rollingCvd([candle(0, 0), candle(DAY, -3)])[1].score, -1);
+	assert.equal(rollingCvd([candle(0, 0), candle(DAY, 3)])[1].score, 1);
 	assert.equal(imbalanceColor(1), 'rgba(255, 51, 51, 1)');
 	for (const score of [0, null, NaN, Infinity]) {
 		assert.equal(imbalanceColor(score), 'rgba(0, 0, 0, 0)');
@@ -69,24 +97,33 @@ test('flat paths, one-sided paths, and linear opacity examples', () => {
 	assert.equal(imbalanceColor(-2), imbalanceColor(-1));
 });
 
-test('matches an independent path reconstruction through expiry, gaps, and mixed spot/perp flow', () => {
+test('matches independently computed cumulative imbalance extrema through expiry and gaps', () => {
 	const bars = Array.from({ length: 1000 }, (_, i) =>
 		candle(i * 3_600_000, ((i * 17) % 41) - 20, ((i * 23) % 53) - 26, 3_600_000)
 	);
 	bars.splice(90, 3);
+	bars[450].spotDelta = null;
 	const results = rollingCvd(bars);
+	let cumulative = 0;
+	const observations = bars.map((bar) => {
+		const available = Number.isFinite(bar.perpDelta) && Number.isFinite(bar.spotDelta);
+		if (available) cumulative += bar.perpDelta - bar.spotDelta;
+		return { time: bar.time, raw: available ? cumulative : null };
+	});
 	for (let i = 0; i < bars.length; i++) {
-		const window = bars.slice(0, i + 1).filter((bar) => bar.time > bars[i].time - CVD_WINDOW_MS);
-		const path = [0];
-		for (const bar of window) path.push(path.at(-1) + bar.perpDelta - bar.spotDelta);
-		const minD = Math.min(...path);
-		const maxD = Math.max(...path);
-		assert.equal(results[i].difference, path.at(-1));
+		const window = observations
+			.slice(0, i + 1)
+			.filter((bar) => bar.time > bars[i].time - 5 * DAY && bar.raw !== null)
+			.map((bar) => bar.raw);
+		const minD = Math.min(...window);
+		const maxD = Math.max(...window);
+		const raw = observations[i].raw;
+		assert.equal(results[i].difference, raw);
 		assert.equal(results[i].minD, minD);
 		assert.equal(results[i].maxD, maxD);
 		assert.equal(
 			results[i].score,
-			maxD === minD ? 0 : (2 * (path.at(-1) - minD)) / (maxD - minD) - 1
+			raw === null ? null : maxD === minD ? 0 : (2 * (raw - minD)) / (maxD - minD) - 1
 		);
 	}
 });
@@ -111,12 +148,12 @@ test('short and partial history scores immediately using available deltas across
 	bars[1].spotDelta = null;
 	bars[2].deltaComplete = false;
 	const results = rollingCvd(bars);
-	assert.equal(results[0].score, 1);
+	assert.equal(results[0].score, 0);
 	assert.equal(results[1].score, null);
 	assert.equal(results[2].difference, 5);
-	assert.equal(results[2].minD, 0);
+	assert.equal(results[2].minD, 5);
 	assert.equal(results[2].maxD, 10);
-	assert.equal(results[2].score, 0);
+	assert.equal(results[2].score, -1);
 });
 
 test('wire deltas survive history, live merges, storage, and timeframe aggregation', () => {
@@ -150,7 +187,8 @@ test('background fills candle slots and panel height before the thin OI line', (
 	const series = new DataSeries();
 	series.loadBars([
 		{ ...candle(0, 10), openInterest: 100 },
-		{ ...candle(DAY, -15), openInterest: 110 }
+		{ ...candle(DAY, 5), openInterest: 110 },
+		{ ...candle(2 * DAY, -10), openInterest: 105 }
 	]);
 	const indicator = new OpenInterestCvdRenderer();
 	indicator.setDataSeries(series);
@@ -180,8 +218,8 @@ test('background fills candle slots and panel height before the thin OI line', (
 	};
 	indicator.renderValues(ctx, 0, 50, 200, 100, visible);
 	assert.deepEqual(draws.slice(0, 2), [
-		{ kind: 'fill', x: 0, y: 50, width: 20, height: 100, color: imbalanceColor(1) },
-		{ kind: 'fill', x: 20, y: 50, width: 20, height: 100, color: imbalanceColor(-1) }
+		{ kind: 'fill', x: 20, y: 50, width: 20, height: 100, color: imbalanceColor(1) },
+		{ kind: 'fill', x: 40, y: 50, width: 20, height: 100, color: imbalanceColor(-1) }
 	]);
 	assert.deepEqual(draws.slice(2), [{ kind: 'line', color: '#ffffff', width: 1 }]);
 	assert.equal(draws.length, 3); // Short history draws the background and OI without a status overlay.
@@ -189,7 +227,7 @@ test('background fills candle slots and panel height before the thin OI line', (
 	visible = { data: [series.bars[1]], fromIndex: 1 };
 	indicator.updateScores();
 	assert.equal(indicator.results, scores); // Panning never changes historical normalization.
-	series.updateIndicators(DAY, { perpDelta: -5 });
+	series.updateIndicators(2 * DAY, { perpDelta: -2.5 });
 	indicator.updateScores();
 	assert.equal(indicator.results.at(-1).score, 0);
 });

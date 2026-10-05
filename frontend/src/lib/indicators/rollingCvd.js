@@ -1,6 +1,6 @@
 import { INDICATOR_PALETTE, indicatorColorWithOpacity } from '../shared/indicatorPalette.js';
 
-export const CVD_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const CVD_WINDOW_MS = 5 * 24 * 60 * 60 * 1000;
 export const TRADE_DELTA_FIELDS = [
 	'perpDelta',
 	'spotDelta',
@@ -31,20 +31,19 @@ export function imbalanceColor(score) {
 }
 
 /**
- * One trailing window (time - 7 days, time]. Prefix sums let us rebase each
- * candle's path to zero at its window's start. Min/max queues contain points on
- * that SAME path, including the starting point, never previous rolling sums.
- * Sorted, unique candles use absolute deltas, so replacing a live candle is
- * idempotent. Use all available deltas immediately, even with less than seven
- * days of history; unavailable observations contribute nothing to the path.
+ * PDF p. 4: normalize cumulative perp CVD minus spot CVD against its own
+ * trailing five-day extrema (1,440 bars on the document's five-minute chart).
+ * The elapsed-time window stays five days on other chart timeframes too.
+ * Only observed candle values enter the range; no synthetic zero is inserted.
+ * Sorted, unique candles use absolute deltas, so live replacements are idempotent.
+ * Missing observations stay unavailable; partial history is usable immediately.
  */
 export function rollingCvd(bars) {
-	let left = 0;
-	let spotRolling = 0;
-	let perpRolling = 0;
-	const prefix = [0];
-	const minimum = [0];
-	const maximum = [0];
+	let spotCvd = 0;
+	let perpCvd = 0;
+	const raw = [];
+	const minimum = [];
+	const maximum = [];
 	let minHead = 0;
 	let maxHead = 0;
 	const results = [];
@@ -52,43 +51,30 @@ export function rollingCvd(bars) {
 		const bar = bars[index];
 		const available = Number.isFinite(bar.spotDelta) && Number.isFinite(bar.perpDelta);
 		if (available) {
-			spotRolling += bar.spotDelta;
-			perpRolling += bar.perpDelta;
+			spotCvd += bar.spotDelta;
+			perpCvd += bar.perpDelta;
 		}
-		const point = index + 1;
-		prefix.push(prefix[index] + (available ? bar.perpDelta - bar.spotDelta : 0));
+		const difference = available ? perpCvd - spotCvd : null;
+		raw.push(difference);
 		const cutoff = bar.time - CVD_WINDOW_MS;
-		while (left <= index && bars[left].time <= cutoff) {
-			const expired = bars[left++];
-			if (Number.isFinite(expired.spotDelta) && Number.isFinite(expired.perpDelta)) {
-				spotRolling -= expired.spotDelta;
-				perpRolling -= expired.perpDelta;
-			}
+		// Expire extrema, not the cumulative sums. Their arbitrary starting offset
+		// cancels from (raw - min) / (max - min).
+		while (minHead < minimum.length && bars[minimum[minHead]].time <= cutoff) minHead++;
+		while (maxHead < maximum.length && bars[maximum[maxHead]].time <= cutoff) maxHead++;
+		if (available) {
+			while (minimum.length > minHead && raw[minimum.at(-1)] >= difference) minimum.pop();
+			while (maximum.length > maxHead && raw[maximum.at(-1)] <= difference) maximum.pop();
+			minimum.push(index);
+			maximum.push(index);
 		}
-		// Keep prefix[left]: it is the zero at the start of the current path.
-		while (minHead < minimum.length && minimum[minHead] < left) minHead++;
-		while (maxHead < maximum.length && maximum[maxHead] < left) maxHead++;
-		while (minimum.length > minHead && prefix[minimum.at(-1)] >= prefix[point]) minimum.pop();
-		while (maximum.length > maxHead && prefix[maximum.at(-1)] <= prefix[point]) maximum.pop();
-		minimum.push(point);
-		maximum.push(point);
-		const difference = available ? prefix[point] - prefix[left] : null;
-		const minD = prefix[minimum[minHead]] - prefix[left];
-		const maxD = prefix[maximum[maxHead]] - prefix[left];
+		const minD = minHead < minimum.length ? raw[minimum[minHead]] : null;
+		const maxD = maxHead < maximum.length ? raw[maximum[maxHead]] : null;
 		const score = !available
 			? null
 			: maxD === minD
 				? 0
 				: Math.max(-1, Math.min(1, (2 * (difference - minD)) / (maxD - minD) - 1));
-		results.push({
-			time: bar.time,
-			spotRolling,
-			perpRolling,
-			difference,
-			minD,
-			maxD,
-			score
-		});
+		results.push({ time: bar.time, spotCvd, perpCvd, difference, minD, maxD, score });
 	}
 	return results;
 }

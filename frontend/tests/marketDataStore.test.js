@@ -61,7 +61,11 @@ test('late corrections replace the correct bucket, including shrinking highs and
 	store.applyMessage(delta(0, 8));
 	assert.equal(store.bars[0].perpDelta, 12);
 	assert.equal(store.bars[1].perpDelta, 5);
-	assert.equal(rollingCvd(store.bars)[0].score, 1);
+	const scores = rollingCvd(store.bars);
+	assert.equal(scores[0].difference, 12);
+	assert.equal(scores[0].score, 0); // A single observed imbalance has a flat range.
+	assert.equal(scores[1].difference, 17);
+	assert.equal(scores[1].score, 1);
 	store.setTimeframe('1m');
 	assert.equal(store.bars[0].high, 105);
 });

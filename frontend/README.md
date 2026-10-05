@@ -43,8 +43,9 @@ Historical snapshots replace earlier historical values. Only fields actually rec
 current connection take precedence; a reconnect releases the old live overrides while keeping the
 chart visible until the new snapshot arrives. Missing price candles can temporarily buffer indicator
 updates, with a five-minute expiry and a 2,048-entry limit. Retention is bounded to fourteen days;
-this is display history, not a warm-up requirement. The CVD calculation still uses one seven-day
-path and immediately displays whatever valid data is available.
+this is display history, not a warm-up requirement. The CVD calculation normalizes cumulative
+perp-minus-spot imbalance against five days of observed extrema, following the PDF’s 1,440 five-minute
+bar lookback. It immediately uses whatever valid data is available, with a flat range scored as zero.
 
 Live updates replace their previous contribution and recalculate the affected timeframe bucket,
 including late corrections and corrections that reduce a high or raise a low. Full snapshots and

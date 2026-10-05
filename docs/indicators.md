@@ -48,26 +48,36 @@ Each trade contributes signed quote notional:
 
 `signed_notional = price × BTC quantity × (buyer initiated ? +1 : -1)`
 
-For each displayed candle, sum aggressive buy minus sell quote volume separately for spot and
-perpetuals, using aligned candle timestamps and matching quote units. Inside the single trailing
-7-day window, start a path at zero and cumulatively add `perpDelta - spotDelta` for each candle.
-Let `D` be its final value and `minD`/`maxD` be the extrema of that same path, including zero:
+The calculation follows **Perp Imbalance Meter** on page 4 of
+[`pecker_dashboard.pdf`](../backend/pecker_dashboard.pdf):
 
-`score = 2 × (D - minD) / (maxD - minD) - 1`
+- Accumulate aggressive buy minus sell volume separately for perpetuals and spot.
+- Calculate `raw = cumulativePerpDelta - cumulativeSpotDelta` at each candle.
+- Find the minimum and maximum of observed raw imbalance values over the preceding five days,
+  including the current candle.
+- Calculate `score = 2 × (raw - minRaw) / (maxRaw - minRaw) - 1`, clamped to [-1, 1].
 
-A flat path has score zero; scores are clamped to [-1, 1]. Positive scores draw red, negative scores
-blue, and zero is transparent. Opacity is `abs(score)`: ±0.5 produces 50% opacity and ±1 is fully
-opaque. Each candle's background fills the panel height and its entire time slot, behind the OI
-line. Historical scores use only observations
-through that candle; panning, zooming, and future extremes never rescale past scores.
+The PDF specifies 1,440 five-minute bars, equivalent to five days. This application keeps that
+elapsed-time window on every selectable timeframe. Larger candles sum minute deltas first.
+Only the min/max lookback rolls: cumulative CVD does not reset at a calendar boundary and is
+not replaced with a rolling sum. There is no synthetic zero observation in the min/max range.
+The arbitrary starting offset of cumulative CVD cancels from the normalization formula.
 
-There is one 7-day window, with no calendar-week reset and no separate min/max window over rolling
-sums. Expired deltas leave the window and the path rebases to zero. Live messages replace absolute
-minute deltas, avoiding double-counting. Larger timeframes sum minute deltas before calculating the
-path. Scores display immediately using whatever observations are available within the last seven
-days, including partial candles; there is no minimum-history requirement or warm-up label. Missing
-observations are skipped. The chart retains fourteen days. Older candles use the preceding observations available
-within their own trailing seven-day window; no additional warm-up history is required.
+A flat range, including a single observed candle, produces score zero. Partial history is used
+immediately without a warm-up label; missing observations do not enter the range and their
+candles have no background. Live updates replace absolute minute deltas to avoid double-counting.
+Scores use only observations through the candle being colored; panning, zooming, and future
+extremes do not rescale earlier scores. Chart retention and indicator backfill remain fourteen days.
+Older candles use whatever preceding data is available within that retained history.
+
+**Adaptations from the PDF:** its sources are Bybit perpetuals and Bitstamp spot, while this app
+keeps its four-venue spot/perp aggregates in matching quote-notional units. The PDF does not specify
+base versus quote volume units, a flat-range fallback, or background opacity. Here positive scores
+are red, negative scores blue (the PDF uses cyan), and `opacity = abs(score)` with zero transparent.
+The full-height candle backgrounds remain behind the thin white OI line, instead of the PDF's
+horizontal meter. These choices match the described normalization technique, not the original
+feed values or exact appearance. A positive score means raw imbalance is above the midpoint of
+its recent range; it does not necessarily mean raw imbalance itself is positive.
 
 `trade_delta` is additive to live CVD messages and persisted minute rows. It records aligned
 perp/spot quote deltas and whether observation began at the minute's start. Legacy rows without
