@@ -49,7 +49,7 @@ sysinfo = "0.30"  # Cross-platform system metrics
 toml = "0.8"  # Configuration files
 
 # HTTP client with circuit breaker
-reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
 
 # Memory mapping and caching
 memmap2 = "0.9.11"  # Memory-mapped files
