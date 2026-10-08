@@ -64,7 +64,7 @@ is usable immediately without a warm-up label; a flat range is transparent. Char
 remain fourteen days. OI accepts only samples with fresh values from all four venues.
 Funding uses
 each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
-bars in the bottom pane. The middle pane shows aggregate spot/perpetual trade counts per candle
+lines with a subdued gradient fill between the curve and zero in the bottom pane. The middle pane shows aggregate spot/perpetual trade counts per candle
 as a thin orange tape-speed line. The three lower panes have equal heights.
 On startup, the backend automatically backfills the previous fourteen days in the background using
 Binance's public candle/OI endpoints and free CryptoHFTData archives for the other inputs.

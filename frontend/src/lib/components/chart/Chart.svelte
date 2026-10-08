@@ -168,8 +168,7 @@
 		position: relative;
 		z-index: 10;
 		flex: 0 0 auto;
-		background: #0a0a0a;
-		border-bottom: 1px solid #1a1a1a;
+		background: transparent;
 	}
 
 	.maintenance-banner {

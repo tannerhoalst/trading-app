@@ -3,6 +3,7 @@ import { IndicatorRenderer } from './IndicatorRenderer.js';
 import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from './AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../core/axisTicks.js';
 import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
+import { renderFundingArea } from './FundingArea.js';
 
 const AXIS_STEPS = 4;
 const VERTICAL_PADDING = 5;
@@ -13,8 +14,9 @@ export function fundingPercentRange(basisPointValues) {
 		.filter((value) => Number.isFinite(value));
 	if (percentages.length === 0) return { min: -0.01, max: 0.01 };
 
-	const min = Math.min(...percentages);
-	const max = Math.max(...percentages);
+	// Keep the fill's true zero baseline visible, including in one-sided markets.
+	const min = Math.min(0, ...percentages);
+	const max = Math.max(0, ...percentages);
 	if (min === max) {
 		const padding = Math.max(0.0001, Math.abs(min) * 0.01);
 		return { min: min - padding, max: max + padding };
@@ -22,7 +24,7 @@ export function fundingPercentRange(basisPointValues) {
 	return { min, max };
 }
 
-/** Signed line scaled to the visible minimum and maximum, without a zero guide. */
+/** Signed line with a subtle area fill between the curve and zero. */
 export class FundingIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
@@ -96,6 +98,7 @@ export class FundingIndicator extends IndicatorRenderer {
 		const visible = this.timeScale?.getVisibleData();
 		const bars = this.visibleFundingBars(visible);
 		this.updateRange(bars.map((bar) => bar.basisPoints));
+		renderFundingArea(ctx, this, x, y, chartWidth, height, bars);
 		this.renderFundingLine(ctx, x, y, chartWidth, height, bars);
 		this.renderYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height, bars);
 	}

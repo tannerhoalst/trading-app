@@ -1,4 +1,4 @@
-import { CHART_FONT_FAMILY } from '../renderers/axisStyle.js';
+import { AXIS_SEPARATOR_COLOR, CHART_FONT_FAMILY } from '../renderers/axisStyle.js';
 import { renderCandles } from '../renderers/Candles.js';
 import { PANEL_CONFIG, INDICATOR_LABELS } from './panels.js';
 /**
@@ -616,12 +616,12 @@ export class ChartRenderer {
 	 * Render panel separator line
 	 */
 	renderPanelSeparator(ctx, y) {
-		ctx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
-		ctx.lineWidth = 1;
-		ctx.beginPath();
-		ctx.moveTo(0, y);
-		ctx.lineTo(this.width, y);
-		ctx.stroke();
+		ctx.save();
+		ctx.fillStyle = AXIS_SEPARATOR_COLOR;
+		const pixelRatio = ctx.getTransform?.().d || this.dpr || 1;
+		// Keep the one-physical-pixel divider inside this pane so the next pane cannot erase it.
+		ctx.fillRect(0, (Math.round(y * pixelRatio) - 1) / pixelRatio, this.width, 1 / pixelRatio);
+		ctx.restore();
 	}
 
 	/**

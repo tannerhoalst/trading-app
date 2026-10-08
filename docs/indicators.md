@@ -121,8 +121,11 @@ minute, never previously completed minutes. Larger chart candles use their closi
 estimate, so historical candles are not reweighted using today's OI. Historical OI is not inferred
 for periods before collection began.
 
-Funding is drawn as bars: green for positive, red for negative, and neutral for zero. The axis shows
-percent per eight hours and fits the visible range. Rates can move between settlements; an implied
+Funding is drawn as a one-physical-pixel line: green for positive, red for negative, and neutral
+for zero. A muted green/red gradient fills only between the line and zero, reaching 40% opacity
+at zero and fading to transparent at each side's visible extreme. Missing observations break both
+the fill and trace. The axis shows percent per eight hours and includes zero in the visible range
+so the fill always has a true baseline. Rates can move between settlements; an implied
 estimate is not a promised settlement rate. Coverage remains in the data payload without a caption.
 
 Sources: [Binance market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data),

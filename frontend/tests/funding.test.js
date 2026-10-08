@@ -5,9 +5,9 @@ import {
 	fundingPercentRange
 } from '../src/lib/chart/renderers/FundingIndicator.js';
 
-test('funding fits signed visible ranges and preserves percentage conversion', () => {
-	assert.deepEqual(fundingPercentRange([5, 10]), { min: 0.05, max: 0.1 });
-	assert.deepEqual(fundingPercentRange([-10, -5]), { min: -0.1, max: -0.05 });
+test('funding keeps zero visible and preserves percentage conversion', () => {
+	assert.deepEqual(fundingPercentRange([5, 10]), { min: 0, max: 0.1 });
+	assert.deepEqual(fundingPercentRange([-10, -5]), { min: -0.1, max: 0 });
 	const indicator = new FundingIndicator();
 	indicator.updateRange([-25, 100]);
 	assert.equal(indicator.getCursorReadout(5, 100).text, '+1.0000%');
@@ -16,7 +16,9 @@ test('funding fits signed visible ranges and preserves percentage conversion', (
 	assert.equal(indicator.colorForValue(0.01), '#00cc00');
 	assert.equal(indicator.colorForValue(-0.01), '#ff3333');
 	const flat = fundingPercentRange([5, 5]);
-	assert.ok(flat.min < 0.05 && flat.max > 0.05 && flat.min > 0);
+	assert.deepEqual(flat, { min: 0, max: 0.05 });
+	const zero = fundingPercentRange([0, 0]);
+	assert.ok(zero.min < 0 && zero.max > 0);
 });
 
 test('funding draws only a line, splits colors exactly at zero, and breaks at missing values', () => {

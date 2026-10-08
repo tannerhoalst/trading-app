@@ -14,6 +14,12 @@ export const CVD_BACKGROUND_STYLE = {
 	intensityPower: 1.5
 };
 
+export const FUNDING_FILL_STYLE = {
+	positiveColor: '#43956a',
+	negativeColor: '#cc5661',
+	maxOpacity: 0.4
+};
+
 export function indicatorColorWithOpacity(color, opacity) {
 	const rgb = [1, 3, 5].map((offset) => Number.parseInt(color.slice(offset, offset + 2), 16));
 	return `rgba(${rgb.join(', ')}, ${opacity})`;
