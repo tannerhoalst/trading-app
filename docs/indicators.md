@@ -123,7 +123,8 @@ for periods before collection began.
 
 Funding is drawn as a one-physical-pixel white line. A muted green/red gradient fills only
 between the line and zero, reaching 40% opacity
-at zero and fading to transparent at each side's visible extreme. Missing observations break both
+at zero and fading quadratically to transparent at each side's visible extreme (10% opacity halfway
+from zero to the extreme). Each side scales independently as the visible range changes. Missing observations break both
 the fill and trace. The axis shows percent per eight hours and includes zero in the visible range
 so the fill always has a true baseline. Rates can move between settlements; an implied
 estimate is not a promised settlement rate. Coverage remains in the data payload without a caption.

@@ -70,12 +70,16 @@ test('funding fill follows the curve to zero, with opposite colors clipped to ea
 	]);
 	assert.deepEqual(fills[1], fills[0]);
 	assert.deepEqual(
-		gradients.map(({ coordinates, stops }) => ({ coordinates, stops })),
+		gradients.map(({ coordinates, stops }) => ({
+			coordinates,
+			stops: stops.filter(([position]) => position === 0 || position === 0.5 || position === 1)
+		})),
 		[
 			{
 				coordinates: [0, 60, 0, 15],
 				stops: [
 					[0, 'rgba(67, 149, 106, 0.4)'],
+					[0.5, 'rgba(67, 149, 106, 0.1)'],
 					[1, 'rgba(67, 149, 106, 0)']
 				]
 			},
@@ -83,6 +87,7 @@ test('funding fill follows the curve to zero, with opposite colors clipped to ea
 				coordinates: [0, 60, 0, 105],
 				stops: [
 					[0, 'rgba(204, 86, 97, 0.4)'],
+					[0.5, 'rgba(204, 86, 97, 0.1)'],
 					[1, 'rgba(204, 86, 97, 0)']
 				]
 			}

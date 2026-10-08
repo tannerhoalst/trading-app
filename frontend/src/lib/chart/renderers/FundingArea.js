@@ -16,8 +16,15 @@ export function renderFundingArea(ctx, indicator, x, y, width, height, bars) {
 		if (side.value === 0) continue;
 		const edgeY = indicator.percentToPaneY(side.value, y, height);
 		const gradient = ctx.createLinearGradient(0, zeroY, 0, edgeY);
-		gradient.addColorStop(0, indicatorColorWithOpacity(side.color, FUNDING_FILL_STYLE.maxOpacity));
-		gradient.addColorStop(1, indicatorColorWithOpacity(side.color, 0));
+		// Fade faster away from zero, normalized independently to each visible extreme.
+		// Intermediate stops approximate the curve while preserving transparent endpoints.
+		const steps = 16;
+		for (let step = 0; step <= steps; step++) {
+			const distance = step / steps;
+			const opacity =
+				FUNDING_FILL_STYLE.maxOpacity * (1 - distance) ** FUNDING_FILL_STYLE.fadePower;
+			gradient.addColorStop(distance, indicatorColorWithOpacity(side.color, opacity));
+		}
 		ctx.save();
 		// Splitting at zero colors every crossing exactly, without painting outside the curve.
 		ctx.beginPath();

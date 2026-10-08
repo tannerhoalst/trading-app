@@ -17,7 +17,8 @@ export const CVD_BACKGROUND_STYLE = {
 export const FUNDING_FILL_STYLE = {
 	positiveColor: '#43956a',
 	negativeColor: '#cc5661',
-	maxOpacity: 0.4
+	maxOpacity: 0.4,
+	fadePower: 2
 };
 
 export function indicatorColorWithOpacity(color, opacity) {
