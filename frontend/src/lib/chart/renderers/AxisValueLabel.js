@@ -1,7 +1,7 @@
 import { CHART_FONT_FAMILY } from './axisStyle.js';
 const AXIS_VALUE_FONT_SIZE = 11;
-// One pixel of vertical padding above and below the shared price/indicator font.
-export const AXIS_VALUE_LABEL_HEIGHT = AXIS_VALUE_FONT_SIZE + 2;
+// Two pixels of vertical padding above and below the shared price/indicator font.
+export const AXIS_VALUE_LABEL_HEIGHT = AXIS_VALUE_FONT_SIZE + 4;
 
 /** The price axis and indicator axes share one full-height chevron label. */
 export function drawAxisValueLabel(ctx, { x, y, width, text, color, textColor = '#ffffff' }) {
