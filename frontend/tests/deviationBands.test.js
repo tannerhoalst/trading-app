@@ -107,7 +107,7 @@ test('hourly bands use the observation session when the reset falls inside a can
 	);
 });
 
-test('latest guide sits one candle ahead with four signed percentages relative to VWAP', () => {
+test('latest guide sits three candles ahead with four signed percentages relative to VWAP', () => {
 	const chart = Object.create(ChartRenderer.prototype);
 	chart.dataSeries = {
 		bars: [0, 1, 2].map((i) => ({
@@ -128,13 +128,13 @@ test('latest guide sits one candle ahead with four signed percentages relative t
 	chart.rightMargin = 80;
 	const ctx = context();
 	chart.renderDeviationBands(ctx, chart.timeScale.getVisibleData(), { y: 0, height: 200 });
-	const guideX = chart.timeScale.indexToX(3);
+	const guideX = chart.timeScale.indexToX(5);
 	assert.ok(
-		Math.abs(guideX - chart.timeScale.indexToX(2) - chart.timeScale.getBarTotalWidth()) < 1e-9
+		Math.abs(guideX - chart.timeScale.indexToX(2) - 3 * chart.timeScale.getBarTotalWidth()) < 1e-9
 	);
 	assert.deepEqual(ctx.paths.at(-1), [
-		['move', guideX, 0],
-		['line', guideX, 200]
+		['move', guideX, 95],
+		['line', guideX, 105]
 	]);
 	assert.deepEqual(ctx.labels, [
 		['5.00%', guideX + 6, 95],
@@ -145,7 +145,7 @@ test('latest guide sits one candle ahead with four signed percentages relative t
 	chart.bandsEnabled = true;
 	chart.timeScale.setRange(-146, 4);
 	chart.reserveBandLabelSpace();
-	assert.ok(chart.timeScale.getChartWidth() - chart.timeScale.indexToX(3) >= 76 - 1e-9);
+	assert.ok(chart.timeScale.getChartWidth() - chart.timeScale.indexToX(5) >= 76 - 1e-9);
 	chart.timeScale.setLogicalRange(-100, -50);
 	chart.reserveBandLabelSpace();
 	assert.deepEqual(chart.timeScale.logicalRange, { from: -100, to: -50 });

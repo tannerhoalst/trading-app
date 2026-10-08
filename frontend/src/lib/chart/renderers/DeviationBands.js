@@ -52,12 +52,14 @@ export class DeviationBands {
 		ctx.beginPath();
 		ctx.rect(0, panel.y, chartWidth, panel.height);
 		ctx.clip();
-		ctx.strokeStyle = '#666';
-		ctx.lineWidth = 1;
-		ctx.beginPath();
-		ctx.moveTo(guideX, panel.y);
-		ctx.lineTo(guideX, panel.y + panel.height);
-		ctx.stroke();
+		if (validPrice(latest.outer_upper) && validPrice(latest.outer_lower)) {
+			ctx.strokeStyle = this.lineColor;
+			ctx.lineWidth = this.lineWidth;
+			ctx.beginPath();
+			ctx.moveTo(guideX, yMapper(latest.outer_upper));
+			ctx.lineTo(guideX, yMapper(latest.outer_lower));
+			ctx.stroke();
+		}
 		ctx.font = `11px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'left';
 		ctx.textBaseline = 'middle';

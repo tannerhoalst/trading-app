@@ -23,6 +23,8 @@ import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
 
+const BAND_GUIDE_OFFSET_BARS = 3;
+
 const isDev = import.meta.env?.DEV && import.meta.env?.VITE_CHART_DEBUG === 'true';
 const debug = (...args) => {
 	if (isDev) {
@@ -376,7 +378,7 @@ export class ChartRenderer {
 
 	reserveBandLabelSpace() {
 		if (!this.bandsEnabled || !this.timeScale.followingLive || !this.dataSeries.length) return;
-		const guideX = this.timeScale.indexToX(this.dataSeries.length);
+		const guideX = this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS);
 		const available = this.timeScale.getChartWidth() - guideX;
 		const labelWidth = 76;
 		if (available >= labelWidth) return;
@@ -537,7 +539,7 @@ export class ChartRenderer {
 		this.bandsRenderer.renderLabels(
 			ctx,
 			toBand(latest),
-			this.timeScale.indexToX(this.dataSeries.length),
+			this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS),
 			yMapper,
 			panel,
 			this.width - this.rightMargin
