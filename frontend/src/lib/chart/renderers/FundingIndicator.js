@@ -166,7 +166,7 @@ export class FundingIndicator extends IndicatorRenderer {
 		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
 		drawAxisSeparator(ctx, x, y, height);
-		ctx.fillStyle = '#808080';
+		ctx.fillStyle = '#ffffff';
 		ctx.font = `11px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
@@ -201,7 +201,6 @@ export class FundingIndicator extends IndicatorRenderer {
 				y: boxY,
 				width,
 				text: this.formatAxisValue(latest.percent),
-				textColor: '#000',
 				color: this.colorForValue(latest.percent)
 			});
 		}

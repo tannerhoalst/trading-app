@@ -183,7 +183,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
 		drawAxisSeparator(ctx, x, y, height);
-		ctx.fillStyle = '#666';
+		ctx.fillStyle = '#ffffff';
 		ctx.font = `10px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';

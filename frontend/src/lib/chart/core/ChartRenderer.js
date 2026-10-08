@@ -603,11 +603,12 @@ export class ChartRenderer {
 		if (!label) return;
 
 		ctx.save();
-		ctx.font = `500 11px ${CHART_FONT_FAMILY}`;
+		const fontSize = 11;
+		const padding = 2;
+		ctx.font = `500 ${fontSize}px ${CHART_FONT_FAMILY}`;
 		const y = panel.y + 5;
-		const horizontalPadding = 5;
-		const labelHeight = 19;
-		const labelWidth = Math.ceil(ctx.measureText(label).width) + horizontalPadding * 2;
+		const labelHeight = fontSize + padding * 2;
+		const labelWidth = Math.ceil(ctx.measureText(label).width) + padding * 2;
 		const plotRight = this.width - this.rightMargin;
 		const x = Math.max(8, plotRight - labelWidth - 8);
 
@@ -619,7 +620,7 @@ export class ChartRenderer {
 		ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
 		ctx.textAlign = 'left';
 		ctx.textBaseline = 'top';
-		ctx.fillText(label, x + horizontalPadding, y + 3);
+		ctx.fillText(label, x + padding, y + padding);
 		ctx.restore();
 	}
 

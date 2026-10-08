@@ -231,7 +231,7 @@ export class IndicatorRenderer {
 		drawAxisSeparator(ctx, x, y, height);
 
 		// Labels
-		ctx.fillStyle = '#666';
+		ctx.fillStyle = '#ffffff';
 		ctx.font = `10px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';

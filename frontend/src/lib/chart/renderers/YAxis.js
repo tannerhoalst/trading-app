@@ -8,7 +8,7 @@ export class YAxis {
 	constructor(options = {}) {
 		// Configuration
 		this.width = options.width || 80; // Increased default width
-		this.textColor = options.textColor || '#808080';
+		this.textColor = options.textColor || '#ffffff';
 		this.fontSize = options.fontSize || 11;
 		this.fontFamily = options.fontFamily || CHART_FONT_FAMILY;
 		this.backgroundColor = options.backgroundColor || '#000'; // Dark background for Y-axis

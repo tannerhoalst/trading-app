@@ -3,23 +3,23 @@ import assert from 'node:assert/strict';
 import { resolveCandleColors } from '../src/lib/indicators/candleColors.js';
 import { renderCandles } from '../src/lib/chart/renderers/Candles.js';
 
-test('default candles use hollow white up bodies, filled blue down bodies and white wicks', () => {
+test('candles use filled white up bodies and gray down bodies with matching wicks', () => {
 	const up = resolveCandleColors({ open: 10, close: 11 });
 	const down = resolveCandleColors({ open: 11, close: 10 });
 	const flat = resolveCandleColors({ open: 10, close: 10 });
 	assert.equal(up.body, '#ffffff');
-	assert.equal(up.hollow, true);
-	assert.equal(down.body, '#0066ff');
+	assert.equal(up.hollow, false);
+	assert.equal(down.body, '#808080');
 	assert.equal(down.hollow, false);
 	assert.equal(flat.body, '#ffffff');
 	assert.equal(flat.hollow, false);
 	for (const colors of [up, down, flat]) {
-		assert.equal(colors.wick, '#ffffff');
+		assert.equal(colors.wick, colors.body);
 		assert.equal(colors.wickWidth, 1);
 	}
 });
 
-test('default renderer masks hollow interiors, fills down bodies and draws thin white wicks and dojis', () => {
+test('renderer fills white and gray bodies and draws matching thin wicks and white dojis', () => {
 	const bars = [
 		{ open: 10, close: 12 },
 		{ open: 12, close: 10 },
@@ -55,10 +55,13 @@ test('default renderer masks hollow interiors, fills down bodies and draws thin 
 					priceScale: { priceToY: (price) => 100 - price * 5 }
 				}
 			);
-			assert.deepEqual(fills, ['#000000', '#0066ff']);
-			assert.deepEqual(outlines, width > 2 ? ['#ffffff', '#0066ff'] : ['#ffffff']);
+			assert.deepEqual(fills, ['#ffffff', '#808080']);
+			assert.deepEqual(outlines, width > 2 ? ['#ffffff', '#808080'] : []);
 			// Three wicks plus the doji's horizontal body; all one physical pixel wide.
-			assert.deepEqual(strokes, Array(4).fill({ color: '#ffffff', width: 1 / dpr }));
+			assert.deepEqual(
+				strokes,
+				['#ffffff', '#808080', '#ffffff', '#ffffff'].map((color) => ({ color, width: 1 / dpr }))
+			);
 		}
 	}
 });

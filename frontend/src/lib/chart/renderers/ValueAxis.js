@@ -20,7 +20,7 @@ export function renderValueAxis(
 	ctx.fillStyle = '#000';
 	ctx.fillRect(x, y, width, height);
 	drawAxisSeparator(ctx, x, y, height);
-	ctx.fillStyle = '#808080';
+	ctx.fillStyle = '#ffffff';
 	ctx.font = `11px ${CHART_FONT_FAMILY}`;
 	ctx.textAlign = 'right';
 	ctx.textBaseline = 'middle';
@@ -59,8 +59,7 @@ export function renderValueAxis(
 			y: marker.y,
 			width,
 			text: indicator.formatDisplayValue(marker.value),
-			color: marker.color,
-			textColor: '#000'
+			color: marker.color
 		});
 	}
 	ctx.restore();
