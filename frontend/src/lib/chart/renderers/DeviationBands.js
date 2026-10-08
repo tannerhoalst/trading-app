@@ -1,3 +1,4 @@
+import { CHART_FONT_FAMILY } from './axisStyle.js';
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 // Matches the backend's configured Monday 13:30 UTC reset until its profile arrives.
 const DEFAULT_SESSION_ANCHOR = Date.UTC(1970, 0, 5, 13, 30);
@@ -57,7 +58,7 @@ export class DeviationBands {
 		ctx.moveTo(guideX, panel.y);
 		ctx.lineTo(guideX, panel.y + panel.height);
 		ctx.stroke();
-		ctx.font = '11px monospace';
+		ctx.font = `11px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'left';
 		ctx.textBaseline = 'middle';
 		ctx.fillStyle = '#aaa';

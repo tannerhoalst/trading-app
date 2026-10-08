@@ -1,4 +1,5 @@
-import { drawAxisValuePointer } from './AxisValuePointer.js';
+import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
+import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from './AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../core/axisTicks.js';
 
 export function renderValueAxis(
@@ -18,10 +19,23 @@ export function renderValueAxis(
 	ctx.clip();
 	ctx.fillStyle = '#000';
 	ctx.fillRect(x, y, width, height);
+	drawAxisSeparator(ctx, x, y, height);
 	ctx.fillStyle = '#808080';
-	ctx.font = '11px monospace';
+	ctx.font = `11px ${CHART_FONT_FAMILY}`;
 	ctx.textAlign = 'right';
 	ctx.textBaseline = 'middle';
+	const markers = values
+		.filter((marker) => Number.isFinite(marker.value))
+		.map((marker) => ({
+			...marker,
+			y: Math.max(
+				y,
+				Math.min(
+					y + height - AXIS_VALUE_LABEL_HEIGHT,
+					indicator.valueToPaneY(marker.value, y, height) - AXIS_VALUE_LABEL_HEIGHT / 2
+				)
+			)
+		}));
 	const labels = selectSpacedAxisLabels(
 		ticks.map((value) => ({
 			value,
@@ -29,19 +43,24 @@ export function renderValueAxis(
 		})),
 		{
 			top: y,
-			bottom: y + height
+			bottom: y + height,
+			blockedRanges: markers.map((marker) => ({
+				min: marker.y - 7,
+				max: marker.y + AXIS_VALUE_LABEL_HEIGHT + 7
+			}))
 		}
 	);
 	for (const label of labels) {
 		ctx.fillText(indicator.formatDisplayValue(label.value), x + width - 5, label.y);
 	}
-	for (const [index, marker] of values.entries()) {
-		if (!Number.isFinite(marker.value)) continue;
-		// Horizontal slots keep nearby markers visible without shifting their values.
-		drawAxisValuePointer(ctx, {
-			x: x + index * 9,
-			y: indicator.valueToPaneY(marker.value, y, height),
-			color: marker.color
+	for (const marker of markers) {
+		drawAxisValueLabel(ctx, {
+			x,
+			y: marker.y,
+			width,
+			text: indicator.formatDisplayValue(marker.value),
+			color: marker.color,
+			textColor: '#000'
 		});
 	}
 	ctx.restore();

@@ -1,3 +1,4 @@
+import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
 // YAxis.js - Handles y-axis rendering for charts and indicators
 
 import { generateInteriorTicks } from '../core/axisTicks.js';
@@ -9,7 +10,7 @@ export class YAxis {
 		this.width = options.width || 80; // Increased default width
 		this.textColor = options.textColor || '#808080';
 		this.fontSize = options.fontSize || 11;
-		this.fontFamily = options.fontFamily || 'monospace';
+		this.fontFamily = options.fontFamily || CHART_FONT_FAMILY;
 		this.backgroundColor = options.backgroundColor || '#000'; // Dark background for Y-axis
 		this.gridLineColor = options.gridLineColor || '#1a1a1a';
 		this.currentPriceBoxColor = options.currentPriceBoxColor || '#1e3a8a';
@@ -194,6 +195,7 @@ export class YAxis {
 		// Clear axis area
 		ctx.fillStyle = this.backgroundColor;
 		ctx.fillRect(x, y, width, height);
+		drawAxisSeparator(ctx, x, y, height);
 
 		// Set text properties
 		ctx.font = `${this.fontSize}px ${this.fontFamily}`;
@@ -260,14 +262,6 @@ export class YAxis {
 			ctx.textAlign = 'right';
 			ctx.textBaseline = 'middle';
 		}
-
-		// Draw vertical separator line
-		ctx.strokeStyle = '#333';
-		ctx.lineWidth = 1;
-		ctx.beginPath();
-		ctx.moveTo(x, y);
-		ctx.lineTo(x, y + height);
-		ctx.stroke();
 
 		// Restore context state
 		ctx.restore();

@@ -1,3 +1,4 @@
+import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
 /**
  * Base class for indicator rendering with proper implementation
  * Provides common functionality for all indicators
@@ -227,10 +228,11 @@ export class IndicatorRenderer {
 		// Background
 		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
+		drawAxisSeparator(ctx, x, y, height);
 
 		// Labels
 		ctx.fillStyle = '#666';
-		ctx.font = '10px monospace';
+		ctx.font = `10px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
 
@@ -259,7 +261,7 @@ export class IndicatorRenderer {
 
 			// Draw value text
 			ctx.fillStyle = '#000';
-			ctx.font = 'bold 11px monospace';
+			ctx.font = `bold 11px ${CHART_FONT_FAMILY}`;
 			ctx.textAlign = 'center';
 			ctx.textBaseline = 'middle';
 			ctx.fillText(this.formatValue(lastBar.value), x + width / 2, clampedBoxY + boxHeight / 2);

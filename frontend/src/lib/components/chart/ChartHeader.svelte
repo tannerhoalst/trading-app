@@ -244,7 +244,7 @@
 		align-items: center;
 		gap: 8px;
 		padding: 1px 6px;
-		font-family: sans-serif;
+		font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 		color: #fff;
 		height: 30px;
 		background-color: #000;

@@ -1,3 +1,4 @@
+import { CHART_FONT_FAMILY } from '../renderers/axisStyle.js';
 import { renderCandles } from '../renderers/Candles.js';
 import { PANEL_CONFIG, INDICATOR_LABELS } from './panels.js';
 /**
@@ -591,7 +592,7 @@ export class ChartRenderer {
 		if (!label) return;
 
 		ctx.save();
-		ctx.font = '500 11px Inter, ui-sans-serif, system-ui, sans-serif';
+		ctx.font = `500 11px ${CHART_FONT_FAMILY}`;
 		const y = panel.y + 5;
 		const horizontalPadding = 5;
 		const labelHeight = 19;

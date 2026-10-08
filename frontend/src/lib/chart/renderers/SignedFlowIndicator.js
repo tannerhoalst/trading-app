@@ -1,3 +1,4 @@
+import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
 import { IndicatorRenderer } from './IndicatorRenderer.js';
 import { selectSpacedAxisLabels } from '../core/axisTicks.js';
 
@@ -181,8 +182,9 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 	renderYAxis(ctx, x, y, width, height, bars) {
 		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
+		drawAxisSeparator(ctx, x, y, height);
 		ctx.fillStyle = '#666';
-		ctx.font = '10px monospace';
+		ctx.font = `10px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'right';
 		ctx.textBaseline = 'middle';
 		const last = [...bars].reverse().find((bar) => finiteFieldValue(bar, this.field) !== null);
@@ -218,7 +220,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 		ctx.closePath();
 		ctx.fill();
 		ctx.fillStyle = this.valueBoxTextColor;
-		ctx.font = 'bold 10px monospace';
+		ctx.font = `bold 10px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'center';
 		ctx.fillText(this.formatDisplayValue(value), x + width / 2 + 3, boxY + boxHeight / 2);
 	}

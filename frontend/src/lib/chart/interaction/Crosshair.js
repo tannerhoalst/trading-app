@@ -1,3 +1,4 @@
+import { CHART_FONT_FAMILY } from '../renderers/axisStyle.js';
 // crosshair.js
 
 export class Crosshair {
@@ -109,7 +110,7 @@ export class Crosshair {
 		);
 
 		ctx.fillStyle = '#ffffff';
-		ctx.font = '600 11px monospace';
+		ctx.font = `600 11px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 		ctx.fillText(

@@ -86,7 +86,8 @@ export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 		ctx.lineJoin = 'round';
 		ctx.setLineDash([]);
 		ctx.strokeStyle = '#ffffff';
-		ctx.lineWidth = 1;
+		// One physical pixel, matching the tape-speed trace.
+		ctx.lineWidth = 1 / (ctx.getTransform?.().a || 1);
 		ctx.stroke();
 		ctx.restore();
 	}
