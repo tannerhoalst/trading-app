@@ -1,9 +1,8 @@
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { renderValueAxis } from './ValueAxis.js';
 import { formatGroupedInteger } from '../../shared/numberFormat.js';
-import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
 
-const COLOR = INDICATOR_PALETTE.orange;
+const COLOR = '#ffffff';
 const countOf = (bar) =>
 	Number.isSafeInteger(bar?.tradeCount) && bar.tradeCount >= 0 ? bar.tradeCount : null;
 
@@ -66,7 +65,7 @@ export class TapeSpeedRenderer extends SignedFlowIndicator {
 
 	renderYAxis(ctx, x, y, width, height, bars) {
 		renderValueAxis(this, ctx, x, y, width, height, [
-			{ value: countOf(bars.at(-1)), color: COLOR }
+			{ value: countOf(bars.at(-1)), color: this.valueBoxColor }
 		]);
 	}
 }

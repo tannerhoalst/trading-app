@@ -11,7 +11,7 @@ export class IndependentAnchoredVwapRenderer {
 
 	calculate(bars) {
 		// The final display candle may still be receiving trades. It contributes to the active VWAPs,
-		// but cannot establish a new record anchor until it closes.
+		// but cannot establish or confirm a swing anchor until it closes.
 		const closedCount = Math.max(0, bars.length - 1);
 		const first = bars[0];
 		const lastClosed = bars[closedCount - 1];
@@ -59,7 +59,8 @@ export class IndependentAnchoredVwapRenderer {
 			timeScale,
 			priceScale,
 			panel,
-			SELL_COLOR
+			SELL_COLOR,
+			signals.redAnchors
 		);
 		this.renderSeries(
 			ctx,
@@ -69,7 +70,8 @@ export class IndependentAnchoredVwapRenderer {
 			timeScale,
 			priceScale,
 			panel,
-			BUY_COLOR
+			BUY_COLOR,
+			signals.tealAnchors
 		);
 		this.renderMarkers(
 			ctx,
@@ -99,7 +101,8 @@ export class IndependentAnchoredVwapRenderer {
 		ctx.restore();
 	}
 
-	renderSeries(ctx, values, fromIndex, toIndex, timeScale, priceScale, panel, color) {
+	renderSeries(ctx, values, fromIndex, toIndex, timeScale, priceScale, panel, color, anchors = []) {
+		const resets = new Set(anchors.map((anchor) => anchor.index));
 		ctx.strokeStyle = color;
 		ctx.lineWidth = 1.6;
 		ctx.lineJoin = 'round';
@@ -115,7 +118,7 @@ export class IndependentAnchoredVwapRenderer {
 				continue;
 			}
 			const y = panel.y + priceScale.priceToY(value);
-			if (segmentOpen) ctx.lineTo(x, y);
+			if (segmentOpen && !resets.has(index)) ctx.lineTo(x, y);
 			else {
 				ctx.moveTo(x, y);
 				segmentOpen = true;
@@ -126,6 +129,7 @@ export class IndependentAnchoredVwapRenderer {
 
 	renderMarkers(ctx, anchors, bars, fromIndex, toIndex, timeScale, priceScale, panel, color, side) {
 		for (const anchor of anchors) {
+			if (anchor.initial) continue;
 			if (anchor.index < fromIndex || anchor.index > toIndex) continue;
 			const bar = bars[anchor.index];
 			const x = timeScale.indexToX(anchor.index);

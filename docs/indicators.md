@@ -14,9 +14,9 @@ below. Price-chart overlays remain available.
 
 Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 
-The indicator panes use a shared Bloomberg-inspired palette: amber-orange `#FF9900` for tape
-speed, green `#00CC00` and red `#FF3333` for funding. The CVD background uses a separate muted
-red `#CC5661` / teal `#4399A5` palette for positive / negative scores. The OI trace remains white.
+The OI, tape-speed, and funding panes use white `#FFFFFF` traces. Their current-value boxes
+match the chart blue `#1E3A8A`, with solid outlines, 45% opacity fills, and white text. Funding retains its muted green/red gradient fill.
+The CVD background uses muted red `#CC5661` / teal `#4399A5` for positive / negative scores.
 
 The fixed monochrome candle style uses filled white `#FFFFFF` bodies for closes above the open,
 filled gray `#808080` bodies for closes below the open, and matching one-physical-pixel wicks.
@@ -121,8 +121,8 @@ minute, never previously completed minutes. Larger chart candles use their closi
 estimate, so historical candles are not reweighted using today's OI. Historical OI is not inferred
 for periods before collection began.
 
-Funding is drawn as a one-physical-pixel line: green for positive, red for negative, and neutral
-for zero. A muted green/red gradient fills only between the line and zero, reaching 40% opacity
+Funding is drawn as a one-physical-pixel white line. A muted green/red gradient fills only
+between the line and zero, reaching 40% opacity
 at zero and fading to transparent at each side's visible extreme. Missing observations break both
 the fill and trace. The axis shows percent per eight hours and includes zero in the visible range
 so the fill always has a true baseline. Rates can move between settlements; an implied
@@ -135,7 +135,7 @@ and [Hyperliquid funding](https://hyperliquid.gitbook.io/hyperliquid-docs/tradin
 
 ## Aggregate tape speed
 
-The middle lower pane shows aggregate trades per displayed candle as a one-physical-pixel orange
+The middle lower pane shows aggregate trades per displayed candle as a one-physical-pixel white
 line. It sums observed spot and perpetual trade records from the configured Binance, Bybit, OKX,
 and Hyperliquid feeds. This is a count, not volume or trades per second; a five-minute candle sums
 its available one-minute counts. The in-progress candle grows as trades arrive, and repeated
@@ -199,8 +199,26 @@ The anchored center and variance use each completed minute's closing per-venue p
 Live updates replace the forming minute's moments, so high message counts do not add weight.
 Each minute is committed once. The outer bands use the configured standard-deviation multiplier;
 inner bands sit halfway between the center and each outer band. The legacy wire field `vwap` now
-holds this OI-weighted center. Independently anchored user-drawn VWAP overlays keep their separate
-candle-volume definition.
+holds this OI-weighted center.
+
+The red and teal automatic anchored VWAP overlays use a separate candle-volume definition:
+red weights candle highs by volume, and teal weights candle lows by volume. Both initialize at
+the first valid closed candle (a seed, without a swing marker). A strictly higher wick high than
+all earlier valid highs in loaded history becomes a red candidate; a strictly lower wick low
+becomes a teal candidate. Red confirms after the next two closed candles both have lower highs;
+teal confirms after both have higher lows. A more extreme wick replaces a pending candidate;
+an equal extreme or invalid candle cancels confirmation. Smaller swings do not restart either
+line. These are loaded-history records, not weekly reset rules. The forming candle contributes
+to active VWAPs but cannot establish or confirm an anchor.
+
+Every confirmed swing retains its completed line segment and a matching dot above the candle
+high or below its low. Segments stop before the next same-color anchor, with no connecting jump.
+This preserves the visible history of restarts in the reference image. The screenshot and PDF
+do not establish the author's exact restart rule; confirmed record wick extremes are an inferred
+approximation. Confirmation takes two closed candles on the selected timeframe. Only then is
+the new segment drawn back to its extreme candle, revising that short tail of the plot; its dot
+is not a signal that was available on the extreme candle. Detection exposes `confirmedIndex`
+separately from the anchor index. Loading earlier history or correcting candles may revise anchors.
 
 CVD, liquidation totals, and total open interest remain sums, not weighted averages.
 

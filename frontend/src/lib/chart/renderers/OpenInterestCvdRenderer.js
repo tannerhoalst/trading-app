@@ -87,7 +87,7 @@ export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 
 	renderYAxis(ctx, x, y, width, height, bars) {
 		renderValueAxis(this, ctx, x, y, width, height, [
-			{ value: bars.at(-1)?.openInterest ?? null, color: '#ffffff' }
+			{ value: bars.at(-1)?.openInterest ?? null, color: this.valueBoxColor }
 		]);
 	}
 }

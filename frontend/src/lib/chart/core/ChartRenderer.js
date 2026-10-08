@@ -80,7 +80,7 @@ export class ChartRenderer {
 			priceMargin: 0.1
 		});
 		this.yAxis = new YAxis({
-			currentPriceBoxColor: config.currentPriceColor || '#1e3a8a',
+			currentPriceBoxColor: config.currentPriceColor,
 			currentPriceTextColor: config.currentPriceTextColor || '#ffffff',
 			currentPriceLineColor: config.lastPriceLineColor || '#e2e8f0'
 		});
@@ -98,11 +98,15 @@ export class ChartRenderer {
 		this.usSessionRangeEnabled = config.usSessionRangeEnabled ?? false;
 		this.lastPriceEnabled = config.lastPriceEnabled ?? false;
 
-		// Indicators
+		// Indicators share the chart current-price box color.
+		const indicatorOptions = {
+			rightMargin: this.rightMargin,
+			valueBoxColor: this.yAxis.currentPriceBoxColor
+		};
 		this.indicators = {
-			cvd: new OpenInterestCvdRenderer({ rightMargin: this.rightMargin }),
-			tapeSpeed: new TapeSpeedRenderer({ rightMargin: this.rightMargin }),
-			funding: new FundingIndicator({ rightMargin: this.rightMargin })
+			cvd: new OpenInterestCvdRenderer(indicatorOptions),
+			tapeSpeed: new TapeSpeedRenderer(indicatorOptions),
+			funding: new FundingIndicator(indicatorOptions)
 		};
 
 		// Rendering state

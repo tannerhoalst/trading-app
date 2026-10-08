@@ -50,7 +50,6 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 		this.showMidline = options.showMidline ?? true;
 		this.fixedRange = options.fixedRange ?? null;
 		this.decimalValues = options.decimalValues ?? false;
-		this.valueBoxColor = options.valueBoxColor || '#155e75';
 		this.valueBoxTextColor = '#ffffff';
 		this.currentMin = this.fixedRange ? -this.fixedRange : -1;
 		this.currentMax = this.fixedRange || 1;
@@ -185,7 +184,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 		drawAxisSeparator(ctx, x, y, height);
 		ctx.fillStyle = '#ffffff';
 		ctx.font = `10px ${CHART_FONT_FAMILY}`;
-		ctx.textAlign = 'right';
+		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 		const last = [...bars].reverse().find((bar) => finiteFieldValue(bar, this.field) !== null);
 		const value = last ? finiteFieldValue(last, this.field) : null;
@@ -206,7 +205,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 			}
 		);
 		for (const label of labels) {
-			ctx.fillText(this.formatDisplayValue(label.value), x + width - 5, label.y);
+			ctx.fillText(this.formatDisplayValue(label.value), x + width / 2, label.y);
 		}
 
 		if (!last || !Number.isFinite(boxY)) return;

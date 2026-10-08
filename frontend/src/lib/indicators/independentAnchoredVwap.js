@@ -63,55 +63,83 @@ export function calculateAnchoredVwap(cumulative, side, anchorIndex, endIndex) {
 	return Number.isFinite(vwap) ? vwap : null;
 }
 
-function recordAnchor(side, index, close) {
-	return { side, index, recordClose: close };
+function validAnchorBar(bar) {
+	return [bar?.high, bar?.low, bar?.close, bar?.volume].every((value) =>
+		isFinitePositive(Number(value))
+	);
 }
 
 /**
- * Detect independent red and teal anchors from session-record closes.
- *
- * Both colors begin at the first valid closed candle. A strictly higher close replaces only the red
- * anchor, while a strictly lower close replaces only the teal anchor.
+ * Confirm a loaded-history record wick after two subsequent closed candles turn away from it.
+ * The anchor is drawn back at the extreme, but only becomes known at confirmedIndex.
+ * Initial seeds provide lines before any swing confirms; they are not swing signals.
  */
 export function detectIndependentAnchors(bars, barCount = bars.length) {
 	const limit = Math.max(0, Math.min(barCount, bars.length));
 	let redAnchor = null;
 	let tealAnchor = null;
-	let highestClose = null;
-	let lowestClose = null;
+	const redAnchors = [];
+	const tealAnchors = [];
+	let highestHigh = null;
+	let lowestLow = null;
+	let pendingRed = null;
+	let pendingTeal = null;
 
 	for (let index = 0; index < limit; index++) {
 		const bar = bars[index];
-		const close = Number(bar?.close);
-		if (!isFinitePositive(Number(bar?.volume)) || !isFinitePositive(close)) continue;
+		if (!validAnchorBar(bar)) {
+			pendingRed = null;
+			pendingTeal = null;
+			continue;
+		}
+		const high = Number(bar.high);
+		const low = Number(bar.low);
 
 		if (redAnchor === null) {
-			redAnchor = recordAnchor('red', index, close);
-			tealAnchor = recordAnchor('teal', index, close);
-			highestClose = close;
-			lowestClose = close;
+			redAnchor = { side: 'red', index, recordPrice: high, confirmedIndex: index, initial: true };
+			tealAnchor = { side: 'teal', index, recordPrice: low, confirmedIndex: index, initial: true };
+			redAnchors.push(redAnchor);
+			tealAnchors.push(tealAnchor);
+			highestHigh = high;
+			lowestLow = low;
 			continue;
 		}
 
-		if (close > highestClose) {
-			highestClose = close;
-			redAnchor = recordAnchor('red', index, close);
+		if (high > highestHigh) {
+			highestHigh = high;
+			pendingRed = { side: 'red', index, recordPrice: high };
+		} else if (pendingRed) {
+			if (high >= pendingRed.recordPrice) pendingRed = null;
+			else if (index - pendingRed.index === 2) {
+				redAnchor = { ...pendingRed, confirmedIndex: index, initial: false };
+				redAnchors.push(redAnchor);
+				pendingRed = null;
+			}
 		}
-		if (close < lowestClose) {
-			lowestClose = close;
-			tealAnchor = recordAnchor('teal', index, close);
+		if (low < lowestLow) {
+			lowestLow = low;
+			pendingTeal = { side: 'teal', index, recordPrice: low };
+		} else if (pendingTeal) {
+			if (low <= pendingTeal.recordPrice) pendingTeal = null;
+			else if (index - pendingTeal.index === 2) {
+				tealAnchor = { ...pendingTeal, confirmedIndex: index, initial: false };
+				tealAnchors.push(tealAnchor);
+				pendingTeal = null;
+			}
 		}
 	}
 
 	return {
 		redAnchor,
 		tealAnchor,
-		highestClose,
-		lowestClose
+		redAnchors,
+		tealAnchors,
+		highestHigh,
+		lowestLow
 	};
 }
 
-/** Build the two concurrently active VWAP series from the latest anchor of each color. */
+/** Keep each completed VWAP segment and extend the latest anchors through the live candle. */
 export function buildIndependentVwapSeries(
 	bars,
 	anchors,
@@ -123,17 +151,20 @@ export function buildIndependentVwapSeries(
 	const redVwap = Array.from({ length: bars.length }, () => null);
 	const tealVwap = Array.from({ length: bars.length }, () => null);
 
-	const fill = (anchor, side, target) => {
-		if (!anchor) return;
-		for (let index = anchor.index; index < limit; index++) {
-			if (!isFinitePositive(Number(bars[index]?.volume))) continue;
-			const vwap = calculateAnchoredVwap(prices, side, anchor.index, index);
-			if (Number.isFinite(vwap)) target[index] = vwap;
+	const fill = (history, side, target) => {
+		for (let segment = 0; segment < history.length; segment++) {
+			const anchor = history[segment];
+			const end = Math.min(limit, history[segment + 1]?.index ?? limit);
+			for (let index = anchor.index; index < end; index++) {
+				if (!validAnchorBar(bars[index])) continue;
+				const vwap = calculateAnchoredVwap(prices, side, anchor.index, index);
+				if (Number.isFinite(vwap)) target[index] = vwap;
+			}
 		}
 	};
 
-	fill(anchors.redAnchor, 'red', redVwap);
-	fill(anchors.tealAnchor, 'teal', tealVwap);
+	fill(anchors.redAnchors ?? (anchors.redAnchor ? [anchors.redAnchor] : []), 'red', redVwap);
+	fill(anchors.tealAnchors ?? (anchors.tealAnchor ? [anchors.tealAnchor] : []), 'teal', tealVwap);
 	return { redVwap, tealVwap };
 }
 
@@ -144,8 +175,6 @@ export function calculateIndependentVwapSignals(bars, closedBarCount = bars.leng
 	return {
 		...detection,
 		...series,
-		cumulative,
-		redAnchors: detection.redAnchor ? [detection.redAnchor] : [],
-		tealAnchors: detection.tealAnchor ? [detection.tealAnchor] : []
+		cumulative
 	};
 }

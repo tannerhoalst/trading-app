@@ -102,7 +102,7 @@ test('compact header fixes candle style and fits the full session bar when resiz
 	expect(errors).toEqual([]);
 });
 
-test('orange tape is in the middle pane and funding line is at the bottom', async ({ page }) => {
+test('white tape and funding traces retain the signed funding fill', async ({ page }) => {
 	const { errors } = await setup(page);
 	const pixels = await page.locator('.chart-canvas').evaluate((canvas) => {
 		const dpr = window.devicePixelRatio;
@@ -111,24 +111,24 @@ test('orange tape is in the middle pane and funding line is at the bottom', asyn
 		const ctx = canvas.getContext('2d');
 		const countColors = (y, height) => {
 			const pixels = ctx.getImageData(0, y, canvas.width - 80 * dpr, height).data;
-			let orange = 0;
+			let white = 0;
 			let green = 0;
 			for (let i = 0; i < pixels.length; i += 4) {
 				const [r, g, b] = pixels.slice(i, i + 3);
-				if (r > 30 && g / r > 0.55 && g / r < 0.65 && b / r < 0.1) orange++;
-				if (g > 100 && g > r * 2 && g > b * 1.3) green++;
+				if (r > 100 && r === g && g === b) white++;
+				if (g > 10 && g > r * 1.8 && g > b * 1.3) green++;
 			}
-			return { orange, green };
+			return { white, green };
 		};
 		return {
 			middle: countColors(priceHeight + paneHeight, paneHeight),
 			bottom: countColors(priceHeight + 2 * paneHeight, paneHeight)
 		};
 	});
-	expect(pixels.middle.orange).toBeGreaterThan(0);
+	expect(pixels.middle.white).toBeGreaterThan(0);
 	expect(pixels.middle.green).toBe(0);
 	expect(pixels.bottom.green).toBeGreaterThan(0);
-	expect(pixels.bottom.orange).toBe(0);
+	expect(pixels.bottom.white).toBeGreaterThan(0);
 	expect(errors).toEqual([]);
 });
 
@@ -227,7 +227,7 @@ test('pan, zoom, reset and crosshair render without market events', async ({ pag
 	expect(errors).toEqual([]);
 });
 
-test('black axes, signed funding line and deviation percentages render together', async ({
+test('black axes, signed funding fill and deviation percentages render together', async ({
 	page
 }) => {
 	const { connections, errors } = await setup(page);
@@ -265,8 +265,14 @@ test('black axes, signed funding line and deviation percentages render together'
 			red = 0,
 			grayAxis = 0;
 		for (let i = 0; i < pixels.length; i += 4) {
-			if (pixels[i + 1] > 100 && pixels[i] < 50 && pixels[i + 2] < 50) green++;
-			if (pixels[i] > 100 && pixels[i + 1] < 80 && pixels[i + 2] < 80) red++;
+			if (
+				pixels[i + 1] > 10 &&
+				pixels[i + 1] > pixels[i] * 1.8 &&
+				pixels[i + 1] > pixels[i + 2] * 1.3
+			)
+				green++;
+			if (pixels[i] > 10 && pixels[i] > pixels[i + 1] * 1.8 && pixels[i] > pixels[i + 2] * 1.8)
+				red++;
 		}
 		const axis = ctx.getImageData((width - 80) * dpr, 0, 80 * dpr, canvas.height).data;
 		for (let i = 0; i < axis.length; i += 4) {

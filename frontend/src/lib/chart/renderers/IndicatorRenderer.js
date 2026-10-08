@@ -1,4 +1,4 @@
-import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
+import { AXIS_VALUE_BOX_COLOR, CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
 /**
  * Base class for indicator rendering with proper implementation
  * Provides common functionality for all indicators
@@ -10,6 +10,7 @@ export class IndicatorRenderer {
 		this.type = options.type || 'line'; // 'line', 'histogram', 'area'
 		this.field = options.field || 'value'; // Field name in bar data
 		this.color = options.color || '#ffffff';
+		this.valueBoxColor = options.valueBoxColor || AXIS_VALUE_BOX_COLOR;
 		this.lineWidth = options.lineWidth || 1;
 		this.showYAxis = options.showYAxis !== false;
 		this.yAxisWidth = options.yAxisWidth || 80;
@@ -233,7 +234,7 @@ export class IndicatorRenderer {
 		// Labels
 		ctx.fillStyle = '#ffffff';
 		ctx.font = `10px ${CHART_FONT_FAMILY}`;
-		ctx.textAlign = 'right';
+		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 
 		const steps = 5;
@@ -241,7 +242,7 @@ export class IndicatorRenderer {
 			const value = this.minValue + (this.maxValue - this.minValue) * (i / steps);
 			const yPos = y + height * (1 - i / steps);
 
-			ctx.fillText(this.formatValue(value), x + width - 5, yPos);
+			ctx.fillText(this.formatValue(value), x + width / 2, yPos);
 		}
 
 		// Current value box

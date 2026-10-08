@@ -2,7 +2,6 @@ import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
 import { IndicatorRenderer } from './IndicatorRenderer.js';
 import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from './AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../core/axisTicks.js';
-import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
 import { renderFundingArea } from './FundingArea.js';
 
 const AXIS_STEPS = 4;
@@ -24,7 +23,7 @@ export function fundingPercentRange(basisPointValues) {
 	return { min, max };
 }
 
-/** Signed line with a subtle area fill between the curve and zero. */
+/** White line with a signed, subtle area fill between the curve and zero. */
 export class FundingIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
@@ -35,9 +34,7 @@ export class FundingIndicator extends IndicatorRenderer {
 			...options
 		});
 		this.name = 'Funding Rate';
-		this.positiveColor = options.positiveColor || INDICATOR_PALETTE.green;
-		this.negativeColor = options.negativeColor || INDICATOR_PALETTE.red;
-		this.zeroColor = options.zeroColor || '#94a3b8';
+		this.color = '#ffffff';
 		this.minPercent = -0.01;
 		this.maxPercent = 0.01;
 	}
@@ -77,10 +74,6 @@ export class FundingIndicator extends IndicatorRenderer {
 	getCursorReadout(localY, height) {
 		const value = this.paneYToPercent(localY, height);
 		return Number.isFinite(value) ? { value, text: this.formatAxisValue(value) } : null;
-	}
-
-	colorForValue(value) {
-		return value < 0 ? this.negativeColor : value > 0 ? this.positiveColor : this.zeroColor;
 	}
 
 	axisValues() {
@@ -130,8 +123,8 @@ export class FundingIndicator extends IndicatorRenderer {
 		// One physical pixel, matching the tape-speed trace.
 		ctx.lineWidth = 1 / (ctx.getTransform?.().a || 1);
 		ctx.lineJoin = 'round';
-		const segment = (fromX, fromY, toX, toY, value) => {
-			ctx.strokeStyle = this.colorForValue(value);
+		ctx.strokeStyle = this.color;
+		const segment = (fromX, fromY, toX, toY) => {
 			ctx.beginPath();
 			ctx.moveTo(fromX, fromY);
 			ctx.lineTo(toX, toY);
@@ -144,15 +137,7 @@ export class FundingIndicator extends IndicatorRenderer {
 			if (current.index !== previous.index + 1) continue;
 			const previousY = this.percentToPaneY(previous.percent, y, height);
 			const currentY = this.percentToPaneY(current.percent, y, height);
-			if (previous.percent * current.percent < 0) {
-				const fraction = -previous.percent / (current.percent - previous.percent);
-				const zeroX = previous.x + fraction * (current.x - previous.x);
-				const zeroY = this.percentToPaneY(0, y, height);
-				segment(previous.x, previousY, zeroX, zeroY, previous.percent);
-				segment(zeroX, zeroY, current.x, currentY, current.percent);
-			} else {
-				segment(previous.x, previousY, current.x, currentY, current.percent || previous.percent);
-			}
+			segment(previous.x, previousY, current.x, currentY);
 		}
 		ctx.restore();
 	}
@@ -168,7 +153,7 @@ export class FundingIndicator extends IndicatorRenderer {
 		drawAxisSeparator(ctx, x, y, height);
 		ctx.fillStyle = '#ffffff';
 		ctx.font = `11px ${CHART_FONT_FAMILY}`;
-		ctx.textAlign = 'right';
+		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 		const latest = bars.at(-1)?.isLast === false ? null : bars.at(-1);
 		const desiredY = latest ? this.percentToPaneY(latest.percent, y, height) : null;
@@ -192,7 +177,7 @@ export class FundingIndicator extends IndicatorRenderer {
 			}
 		);
 		for (const label of labels) {
-			ctx.fillText(this.formatAxisValue(label.value), x + width - 5, label.y);
+			ctx.fillText(this.formatAxisValue(label.value), x + width / 2, label.y);
 		}
 
 		if (latest && Number.isFinite(boxY)) {
@@ -201,7 +186,7 @@ export class FundingIndicator extends IndicatorRenderer {
 				y: boxY,
 				width,
 				text: this.formatAxisValue(latest.percent),
-				color: this.colorForValue(latest.percent)
+				color: this.valueBoxColor
 			});
 		}
 		ctx.restore();

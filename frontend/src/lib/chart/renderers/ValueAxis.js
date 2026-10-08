@@ -22,7 +22,7 @@ export function renderValueAxis(
 	drawAxisSeparator(ctx, x, y, height);
 	ctx.fillStyle = '#ffffff';
 	ctx.font = `11px ${CHART_FONT_FAMILY}`;
-	ctx.textAlign = 'right';
+	ctx.textAlign = 'center';
 	ctx.textBaseline = 'middle';
 	const markers = values
 		.filter((marker) => Number.isFinite(marker.value))
@@ -51,7 +51,7 @@ export function renderValueAxis(
 		}
 	);
 	for (const label of labels) {
-		ctx.fillText(indicator.formatDisplayValue(label.value), x + width - 5, label.y);
+		ctx.fillText(indicator.formatDisplayValue(label.value), x + width / 2, label.y);
 	}
 	for (const marker of markers) {
 		drawAxisValueLabel(ctx, {

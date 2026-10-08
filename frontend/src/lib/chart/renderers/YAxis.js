@@ -1,4 +1,4 @@
-import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
+import { AXIS_VALUE_BOX_COLOR, CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
 // YAxis.js - Handles y-axis rendering for charts and indicators
 
 import { generateInteriorTicks } from '../core/axisTicks.js';
@@ -13,7 +13,7 @@ export class YAxis {
 		this.fontFamily = options.fontFamily || CHART_FONT_FAMILY;
 		this.backgroundColor = options.backgroundColor || '#000'; // Dark background for Y-axis
 		this.gridLineColor = options.gridLineColor || '#1a1a1a';
-		this.currentPriceBoxColor = options.currentPriceBoxColor || '#1e3a8a';
+		this.currentPriceBoxColor = options.currentPriceBoxColor || AXIS_VALUE_BOX_COLOR;
 		this.currentPriceTextColor = options.currentPriceTextColor || '#ffffff';
 		this.currentPriceLineColor = options.currentPriceLineColor || '#e2e8f0';
 		this.tickCount = options.tickCount || 8;
@@ -199,7 +199,7 @@ export class YAxis {
 
 		// Set text properties
 		ctx.font = `${this.fontSize}px ${this.fontFamily}`;
-		ctx.textAlign = 'right';
+		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 
 		// Generate nice tick values (only if we have valid range)
@@ -239,10 +239,10 @@ export class YAxis {
 			ctx.lineTo(x + 3, tickY);
 			ctx.stroke();
 
-			// Draw label on far right
+			// Center the label in the axis column
 			ctx.fillStyle = this.textColor;
 			const label = this.formatValue(value, formatOptions);
-			ctx.fillText(label, x + this.width - 5, tickY);
+			ctx.fillText(label, x + this.width / 2, tickY);
 		});
 
 		// Draw current value box if requested
@@ -259,7 +259,7 @@ export class YAxis {
 			});
 
 			// Reset text alignment for other labels
-			ctx.textAlign = 'right';
+			ctx.textAlign = 'center';
 			ctx.textBaseline = 'middle';
 		}
 

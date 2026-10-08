@@ -13,15 +13,14 @@ test('funding keeps zero visible and preserves percentage conversion', () => {
 	assert.equal(indicator.getCursorReadout(5, 100).text, '+1.0000%');
 	assert.equal(indicator.getCursorReadout(95, 100).text, '-0.2500%');
 	assert.equal(indicator.readBasisPoints({ fundingRate: 0.0001 }), 1);
-	assert.equal(indicator.colorForValue(0.01), '#00cc00');
-	assert.equal(indicator.colorForValue(-0.01), '#ff3333');
+	assert.equal(indicator.color, '#ffffff');
 	const flat = fundingPercentRange([5, 5]);
 	assert.deepEqual(flat, { min: 0, max: 0.05 });
 	const zero = fundingPercentRange([0, 0]);
 	assert.ok(zero.min < 0 && zero.max > 0);
 });
 
-test('funding draws only a line, splits colors exactly at zero, and breaks at missing values', () => {
+test('funding draws a white line across zero and breaks at missing values', () => {
 	const indicator = new FundingIndicator();
 	const data = [0.0001, -0.0001, null, 0.0002, 0.0001].map((fundingRate) => ({ fundingRate }));
 	indicator.timeScale = { indexToX: (i) => i * 10 };
@@ -54,15 +53,17 @@ test('funding draws only a line, splits colors exactly at zero, and breaks at mi
 		}
 	};
 	indicator.renderFundingLine(ctx, 0, 0, 100, 100, bars);
-	assert.equal(strokes.length, 3);
+	assert.equal(strokes.length, 2);
 	assert.deepEqual(
 		strokes.map((stroke) => stroke.color),
-		['#00cc00', '#ff3333', '#00cc00']
+		['#ffffff', '#ffffff']
 	);
-	assert.deepEqual(strokes[0].path.at(-1), [5, indicator.percentToPaneY(0, 0, 100)]);
-	assert.deepEqual(strokes[1].path[0], strokes[0].path.at(-1));
 	assert.deepEqual(
-		strokes[2].path.map(([x]) => x),
+		strokes[0].path.map(([x]) => x),
+		[0, 10]
+	);
+	assert.deepEqual(
+		strokes[1].path.map(([x]) => x),
 		[30, 40]
 	);
 });

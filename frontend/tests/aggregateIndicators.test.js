@@ -190,8 +190,7 @@ test('indicator labels and axes use funding percent and trade counts', () => {
 	assert.equal(funding.minPercent, -0.02);
 	assert.equal(funding.maxPercent, 0.01);
 	assert.equal(funding.readBasisPoints({ fundingRate: 0.0001 }), 1);
-	assert.equal(funding.colorForValue(0.01), '#00cc00');
-	assert.equal(funding.colorForValue(-0.01), '#ff3333');
+	assert.equal(funding.color, '#ffffff');
 	const tape = new TapeSpeedRenderer();
 	tape.setTimeScale({ getVisibleData: () => ({ data: [{ tradeCount: 1000 }] }) });
 	tape.updateRange();
@@ -249,7 +248,7 @@ test('long and short liquidations survive history, corrections, and timeframe ag
 	assert.equal(mixed.liquidationPartial, true);
 });
 
-test('tape speed draws an orange physical-pixel line and breaks across unavailable counts', () => {
+test('tape speed draws a white physical-pixel line and breaks across unavailable counts', () => {
 	const indicator = new TapeSpeedRenderer();
 	const visible = { data: [10, 20, null, 0, 30].map((tradeCount) => ({ tradeCount })) };
 	indicator.setTimeScale({ getVisibleData: () => visible, indexToX: (i) => i * 10 });
@@ -278,5 +277,5 @@ test('tape speed draws an orange physical-pixel line and breaks across unavailab
 	indicator.renderValues(ctx, 0, 0, 100, 100, visible);
 	assert.deepEqual(moves, [-0.25, 29.75]);
 	assert.deepEqual(lines, [0.25, 10, 30.25, 40]);
-	assert.deepEqual(strokes, [{ color: '#ff9900', width: 0.5 }]);
+	assert.deepEqual(strokes, [{ color: '#ffffff', width: 0.5 }]);
 });
