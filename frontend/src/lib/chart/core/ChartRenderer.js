@@ -265,6 +265,7 @@ export class ChartRenderer {
 
 	setOpenInterestProfile(profile) {
 		this.openInterestProfileRenderer.setProfile(profile);
+		if (profile?.sessionStart > 0) this.bandsRenderer.sessionAnchor = profile.sessionStart;
 		this.render();
 	}
 
@@ -363,6 +364,17 @@ export class ChartRenderer {
 		this.priceScale.updatePriceRange(minPrice, maxPrice);
 	}
 
+	reserveBandLabelSpace() {
+		if (!this.bandsEnabled || !this.timeScale.followingLive || !this.dataSeries.length) return;
+		const guideX = this.timeScale.indexToX(this.dataSeries.length);
+		const available = this.timeScale.getChartWidth() - guideX;
+		const labelWidth = 76;
+		if (available >= labelWidth) return;
+		const shift = (labelWidth - available) / this.timeScale.getBarTotalWidth();
+		const { from, to } = this.timeScale.logicalRange;
+		this.timeScale.setRange(from + shift, to + shift);
+	}
+
 	/**
 	 * Main render method with request animation frame batching
 	 */
@@ -390,6 +402,7 @@ export class ChartRenderer {
 			return;
 		}
 
+		this.reserveBandLabelSpace();
 		this.updatePriceScale();
 		const ctx = this.offscreenCtx;
 
@@ -492,44 +505,33 @@ export class ChartRenderer {
 	 * Render deviation bands
 	 */
 	renderDeviationBands(ctx, visible, panel) {
-		// Prepare bands data with the expected structure
-		const bandsData = [];
+		// Keep missing observations so paths cannot bridge unavailable band data.
+		const toBand = (bar) => ({
+			time: bar.time,
+			bandTime: bar.bandTime ?? bar.time,
+			vwap: bar.vwap,
+			inner_upper: bar.innerUpperBand,
+			inner_lower: bar.innerLowerBand,
+			outer_upper: bar.upperBand,
+			outer_lower: bar.lowerBand
+		});
+		const bands = visible.data.map(toBand);
+		const xPositions = new Map(
+			visible.data.map((bar, i) => [bar.time, this.timeScale.indexToX(visible.fromIndex + i)])
+		);
+		const yMapper = (value) => panel.y + this.priceScale.priceToY(value);
+		this.bandsRenderer.render(ctx, bands, (time) => xPositions.get(time), yMapper);
 
-		for (let i = 0; i < visible.data.length; i++) {
-			const bar = visible.data[i];
-			// Check if this bar has band data
-			if (bar.vwap !== null && bar.vwap !== undefined && bar.vwap > 0) {
-				bandsData.push({
-					time: bar.time,
-					vwap: bar.vwap,
-					inner_upper: bar.innerUpperBand,
-					inner_lower: bar.innerLowerBand,
-					outer_upper: bar.upperBand,
-					outer_lower: bar.lowerBand
-				});
-			}
-		}
-
-		if (bandsData.length === 0) return;
-
-		// Create mapper functions for DeviationBands
-		const xMapper = (time) => {
-			// Find the index for this timestamp
-			for (let i = 0; i < visible.data.length; i++) {
-				if (visible.data[i].time === time) {
-					const dataIndex = visible.fromIndex + i;
-					return this.timeScale.indexToX(dataIndex);
-				}
-			}
-			return null;
-		};
-
-		const yMapper = (value) => {
-			return panel.y + this.priceScale.priceToY(value);
-		};
-
-		// Render the bands
-		this.bandsRenderer.render(ctx, bandsData, xMapper, yMapper);
+		const latest = this.dataSeries.bars.at(-1);
+		if (!latest) return;
+		this.bandsRenderer.renderLabels(
+			ctx,
+			toBand(latest),
+			this.timeScale.indexToX(this.dataSeries.length),
+			yMapper,
+			panel,
+			this.width - this.rightMargin
+		);
 	}
 
 	/**
@@ -541,7 +543,7 @@ export class ChartRenderer {
 	 */
 	renderPriceAxis(ctx, panel) {
 		// Background
-		ctx.fillStyle = '#0E1013';
+		ctx.fillStyle = '#000';
 		ctx.fillRect(this.width - this.rightMargin, panel.y, this.rightMargin, panel.height);
 
 		// Get current price for highlight

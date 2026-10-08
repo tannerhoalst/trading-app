@@ -16,7 +16,7 @@ export function renderValueAxis(
 	ctx.beginPath();
 	ctx.rect(x, y, width, height);
 	ctx.clip();
-	ctx.fillStyle = '#0E1013';
+	ctx.fillStyle = '#000';
 	ctx.fillRect(x, y, width, height);
 	ctx.fillStyle = '#808080';
 	ctx.font = '11px monospace';

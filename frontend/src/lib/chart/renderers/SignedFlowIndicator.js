@@ -179,7 +179,7 @@ export class SignedFlowIndicator extends IndicatorRenderer {
 	}
 
 	renderYAxis(ctx, x, y, width, height, bars) {
-		ctx.fillStyle = '#0E1013';
+		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
 		ctx.fillStyle = '#666';
 		ctx.font = '10px monospace';

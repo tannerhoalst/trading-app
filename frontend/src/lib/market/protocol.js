@@ -146,6 +146,7 @@ export function historicalRowToBar(row) {
 		spotCvd: isMetricAvailable(row, 'spot_cvd')
 			? numberOrNull(row.cumulative_spot_volume_delta)
 			: null,
+		bandTime: row.candle_open_time,
 		vwap: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.vwap) : null,
 		bandStd: isMetricAvailable(row, 'bands') ? numberOrNull(row.bands?.std) : null,
 		upperBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.outer_upper) : null,
@@ -201,6 +202,7 @@ export function liveMessageToPatch(payload) {
 		};
 	return {
 		time,
+		bandTime: time,
 		vwap: finiteNumber(payload.vwap),
 		bandStd: finiteNumber(payload.std),
 		upperBand: finiteNumber(payload.outer_upper),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	rollingCvd,
 	imbalanceColor,
-	CVD_WINDOW_MS,
+	CVD_WINDOW_BARS,
 	tradeDeltaToBar
 } from '../src/lib/indicators/rollingCvd.js';
 import { aggregateCandles } from '../src/lib/market/timeframes.js';
@@ -25,7 +25,7 @@ const candle = (time, perp, spot = 0, interval = DAY) => ({
 	deltaEndTime: time + interval
 });
 
-test('scores two weeks using the PDF’s five-day range of cumulative imbalance', () => {
+test('short history uses all observed cumulative values without a calendar cutoff', () => {
 	const bars = [10, -8, 4, -3, 2, -1, 1, -2, 0, 0, 0, 0, 0, 0].map((delta, i) =>
 		candle(i * DAY, delta)
 	);
@@ -37,22 +37,22 @@ test('scores two weeks using the PDF’s five-day range of cumulative imbalance'
 	assert.equal(results[4].minD, 2);
 	assert.equal(results[4].maxD, 10);
 	assert.equal(results[4].score, -0.25);
-	// At five days, the old +10 extreme leaves the range; the CVD never resets.
+	// Elapsed time alone does not expire the original extreme.
 	assert.equal(results[5].difference, 4);
 	assert.equal(results[5].minD, 2);
-	assert.equal(results[5].maxD, 6);
-	assert.equal(results[5].score, 0);
+	assert.equal(results[5].maxD, 10);
+	assert.equal(results[5].score, -0.5);
 	assert.equal(results[13].difference, 3);
-	assert.equal(results[13].minD, 3);
-	assert.equal(results[13].maxD, 3);
-	assert.equal(results[13].score, 0);
+	assert.equal(results[13].minD, 2);
+	assert.equal(results[13].maxD, 10);
+	assert.equal(results[13].score, -0.75);
 });
 
-test('the PDF’s 1440 five-minute observations stay a five-day window on every timeframe', () => {
-	assert.equal(CVD_WINDOW_MS, 5 * DAY);
+test('extrema expire after exactly 1440 candles on every selectable timeframe', () => {
+	assert.equal(CVD_WINDOW_BARS, 1440);
 	for (const minutes of [1, 5, 15, 30, 60]) {
 		const interval = minutes * 60_000;
-		const count = (5 * DAY) / interval;
+		const count = 1440;
 		const bars = Array.from({ length: count + 1 }, (_, i) =>
 			candle(i * interval, i === 0 ? 10 : i === 1 ? -8 : 0, 0, interval)
 		);
@@ -63,16 +63,20 @@ test('the PDF’s 1440 five-minute observations stay a five-day window on every 
 	}
 });
 
-test('a gap longer than the lookback leaves no invented extrema', () => {
-	const missing = { ...candle(6 * DAY, 0), spotDelta: null };
-	const results = rollingCvd([candle(0, 10), missing, candle(7 * DAY, -5)]);
-	assert.equal(results[1].minD, null);
-	assert.equal(results[1].maxD, null);
-	assert.equal(results[1].score, null);
-	assert.equal(results[2].difference, 5);
-	assert.equal(results[2].minD, 5);
-	assert.equal(results[2].maxD, 5);
-	assert.equal(results[2].score, 0);
+test('missing candle slots count toward expiry without inventing imbalance observations', () => {
+	const missing = Array.from({ length: 1440 }, (_, i) => ({
+		...candle((i + 1) * 60_000, 0),
+		spotDelta: null
+	}));
+	const results = rollingCvd([candle(0, 10), ...missing, candle(1441 * 60_000, -5)]);
+	assert.equal(results[1439].minD, 10);
+	assert.equal(results[1440].minD, null);
+	assert.equal(results[1440].maxD, null);
+	assert.equal(results[1440].score, null);
+	assert.equal(results[1441].difference, 5);
+	assert.equal(results[1441].minD, 5);
+	assert.equal(results[1441].maxD, 5);
+	assert.equal(results[1441].score, 0);
 });
 
 test('flat paths, one-sided paths, and linear opacity examples', () => {
@@ -98,7 +102,7 @@ test('flat paths, one-sided paths, and linear opacity examples', () => {
 });
 
 test('matches independently computed cumulative imbalance extrema through expiry and gaps', () => {
-	const bars = Array.from({ length: 1000 }, (_, i) =>
+	const bars = Array.from({ length: 3500 }, (_, i) =>
 		candle(i * 3_600_000, ((i * 17) % 41) - 20, ((i * 23) % 53) - 26, 3_600_000)
 	);
 	bars.splice(90, 3);
@@ -112,8 +116,8 @@ test('matches independently computed cumulative imbalance extrema through expiry
 	});
 	for (let i = 0; i < bars.length; i++) {
 		const window = observations
-			.slice(0, i + 1)
-			.filter((bar) => bar.time > bars[i].time - 5 * DAY && bar.raw !== null)
+			.slice(Math.max(0, i - 1439), i + 1)
+			.filter((bar) => bar.raw !== null)
 			.map((bar) => bar.raw);
 		const minD = Math.min(...window);
 		const maxD = Math.max(...window);

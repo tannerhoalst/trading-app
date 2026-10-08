@@ -11,6 +11,7 @@ const INDICATOR_FIELDS = [
 	'spotCvd',
 	'vwap',
 	'bandStd',
+	'bandTime',
 	'upperBand',
 	'lowerBand',
 	'innerUpperBand',

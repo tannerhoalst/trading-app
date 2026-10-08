@@ -102,7 +102,7 @@ test('compact header fixes candle style and fits the full session bar when resiz
 	expect(errors).toEqual([]);
 });
 
-test('orange tape is in the middle pane and funding bars are at the bottom', async ({ page }) => {
+test('orange tape is in the middle pane and funding line is at the bottom', async ({ page }) => {
 	const { errors } = await setup(page);
 	const pixels = await page.locator('.chart-canvas').evaluate((canvas) => {
 		const dpr = window.devicePixelRatio;
@@ -225,4 +225,58 @@ test('pan, zoom, reset and crosshair render without market events', async ({ pag
 	);
 	expect(pixels).toBe(true);
 	expect(errors).toEqual([]);
+});
+
+test('black axes, signed funding line and deviation percentages render together', async ({
+	page
+}) => {
+	const { connections, errors } = await setup(page);
+	const payload = historical();
+	for (const [i, row] of payload.data.entries()) {
+		row.bands = {
+			vwap: 105,
+			inner_upper: 107,
+			outer_upper: 110,
+			inner_lower: 103,
+			outer_lower: 100
+		};
+		row.derivatives.funding_rate = Math.sin(i / 30) * 0.0001;
+	}
+	const before = await image(page);
+	connections[0].send(JSON.stringify(payload));
+	await expect.poll(() => image(page)).not.toBe(before);
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	await page.getByRole('button', { name: /Deviation Bands/ }).click();
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	const stats = await page.locator('.chart-canvas').evaluate((canvas) => {
+		const dpr = window.devicePixelRatio;
+		const width = canvas.width / dpr;
+		const height = canvas.height / dpr;
+		const ctx = canvas.getContext('2d');
+		const priceHeight = Math.floor(height * 0.73);
+		const fundingTop = priceHeight + 2 * Math.floor(height * 0.09);
+		const pixels = ctx.getImageData(
+			0,
+			fundingTop * dpr,
+			(width - 80) * dpr,
+			canvas.height - fundingTop * dpr
+		).data;
+		let green = 0,
+			red = 0,
+			grayAxis = 0;
+		for (let i = 0; i < pixels.length; i += 4) {
+			if (pixels[i + 1] > 100 && pixels[i] < 50 && pixels[i + 2] < 50) green++;
+			if (pixels[i] > 100 && pixels[i + 1] < 80 && pixels[i + 2] < 80) red++;
+		}
+		const axis = ctx.getImageData((width - 80) * dpr, 0, 80 * dpr, canvas.height).data;
+		for (let i = 0; i < axis.length; i += 4) {
+			if (axis[i] === 14 && axis[i + 1] === 16 && axis[i + 2] === 19) grayAxis++;
+		}
+		return { green, red, grayAxis };
+	});
+	expect(stats.green).toBeGreaterThan(0);
+	expect(stats.red).toBeGreaterThan(0);
+	expect(stats.grayAxis).toBe(0);
+	expect(errors).toEqual([]);
+	await page.screenshot({ path: test.info().outputPath('bands-and-funding.png') });
 });

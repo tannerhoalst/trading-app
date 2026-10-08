@@ -18,6 +18,7 @@ const CLOSING_FIELDS = [
 	'spotCvd',
 	'vwap',
 	'bandStd',
+	'bandTime',
 	'upperBand',
 	'lowerBand',
 	'innerUpperBand',
@@ -105,13 +106,8 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			candle.shortLiquidations == null ||
 			candle.time - current.lastMinute !== 60_000;
 		current.lastMinute = candle.time;
-		for (const field of CLOSING_FIELDS) {
-			if (field === 'spotCvd' || field === 'perpCvd') {
-				current[field] = candle[field] ?? null;
-				continue;
-			}
-			if (candle[field] !== undefined && candle[field] !== null) current[field] = candle[field];
-		}
+		// A missing closing observation must also clear the old week's band state.
+		for (const field of CLOSING_FIELDS) current[field] = candle[field] ?? null;
 	}
 	for (const aggregate of grouped.values()) delete aggregate.lastMinute;
 	return Array.from(grouped.values()).sort((left, right) => left.time - right.time);

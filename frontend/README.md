@@ -44,8 +44,9 @@ current connection take precedence; a reconnect releases the old live overrides 
 chart visible until the new snapshot arrives. Missing price candles can temporarily buffer indicator
 updates, with a five-minute expiry and a 2,048-entry limit. Retention is bounded to fourteen days;
 this is display history, not a warm-up requirement. The CVD calculation normalizes cumulative
-perp-minus-spot imbalance against five days of observed extrema, following the PDF’s 1,440 five-minute
-bar lookback. It immediately uses whatever valid data is available, with a flat range scored as zero.
+perp-minus-spot imbalance against the latest 1,440 candles of the selected timeframe. It immediately
+uses whatever valid data is available, with a flat range scored as zero. Fourteen days holds fewer
+than 1,440 candles on the 15m, 30m, and 1h timeframes; those use the available shorter history.
 
 Live updates replace their previous contribution and recalculate the affected timeframe bucket,
 including late corrections and corrections that reduce a high or raise a low. Full snapshots and

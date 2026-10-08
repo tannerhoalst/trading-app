@@ -1,6 +1,6 @@
 import { INDICATOR_PALETTE, indicatorColorWithOpacity } from '../shared/indicatorPalette.js';
 
-export const CVD_WINDOW_MS = 5 * 24 * 60 * 60 * 1000;
+export const CVD_WINDOW_BARS = 1440;
 export const TRADE_DELTA_FIELDS = [
 	'perpDelta',
 	'spotDelta',
@@ -32,8 +32,8 @@ export function imbalanceColor(score) {
 
 /**
  * PDF p. 4: normalize cumulative perp CVD minus spot CVD against its own
- * trailing five-day extrema (1,440 bars on the document's five-minute chart).
- * The elapsed-time window stays five days on other chart timeframes too.
+ * trailing 1,440-candle extrema, including the current candle. Apply this count
+ * after timeframe aggregation, so the elapsed lookback scales with the timeframe.
  * Only observed candle values enter the range; no synthetic zero is inserted.
  * Sorted, unique candles use absolute deltas, so live replacements are idempotent.
  * Missing observations stay unavailable; partial history is usable immediately.
@@ -56,11 +56,11 @@ export function rollingCvd(bars) {
 		}
 		const difference = available ? perpCvd - spotCvd : null;
 		raw.push(difference);
-		const cutoff = bar.time - CVD_WINDOW_MS;
+		const cutoff = index - CVD_WINDOW_BARS;
 		// Expire extrema, not the cumulative sums. Their arbitrary starting offset
 		// cancels from (raw - min) / (max - min).
-		while (minHead < minimum.length && bars[minimum[minHead]].time <= cutoff) minHead++;
-		while (maxHead < maximum.length && bars[maximum[maxHead]].time <= cutoff) maxHead++;
+		while (minHead < minimum.length && minimum[minHead] <= cutoff) minHead++;
+		while (maxHead < maximum.length && maximum[maxHead] <= cutoff) maxHead++;
 		if (available) {
 			while (minimum.length > minHead && raw[minimum.at(-1)] >= difference) minimum.pop();
 			while (maximum.length > maxHead && raw[maximum.at(-1)] <= difference) maximum.pop();

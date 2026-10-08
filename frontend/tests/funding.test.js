@@ -18,3 +18,49 @@ test('funding fits signed visible ranges and preserves percentage conversion', (
 	const flat = fundingPercentRange([5, 5]);
 	assert.ok(flat.min < 0.05 && flat.max > 0.05 && flat.min > 0);
 });
+
+test('funding draws only a line, splits colors exactly at zero, and breaks at missing values', () => {
+	const indicator = new FundingIndicator();
+	const data = [0.0001, -0.0001, null, 0.0002, 0.0001].map((fundingRate) => ({ fundingRate }));
+	indicator.timeScale = { indexToX: (i) => i * 10 };
+	const bars = indicator.visibleFundingBars({ data, fromIndex: 0 });
+	indicator.updateRange(bars.map((bar) => bar.basisPoints));
+	const strokes = [];
+	let path;
+	const ctx = {
+		save() {},
+		restore() {},
+		rect() {},
+		clip() {},
+		beginPath() {
+			path = [];
+		},
+		moveTo(x, y) {
+			path.push([x, y]);
+		},
+		lineTo(x, y) {
+			path.push([x, y]);
+		},
+		stroke() {
+			strokes.push({ color: this.strokeStyle, path });
+		},
+		fillRect() {
+			assert.fail('Funding trace must not fill bars or areas');
+		},
+		fill() {
+			assert.fail('Funding trace must not fill bars or areas');
+		}
+	};
+	indicator.renderFundingLine(ctx, 0, 0, 100, 100, bars);
+	assert.equal(strokes.length, 3);
+	assert.deepEqual(
+		strokes.map((stroke) => stroke.color),
+		['#00cc00', '#ff3333', '#00cc00']
+	);
+	assert.deepEqual(strokes[0].path.at(-1), [5, indicator.percentToPaneY(0, 0, 100)]);
+	assert.deepEqual(strokes[1].path[0], strokes[0].path.at(-1));
+	assert.deepEqual(
+		strokes[2].path.map(([x]) => x),
+		[30, 40]
+	);
+});

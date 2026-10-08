@@ -56,7 +56,8 @@ in `trade_data/` and is preserved between launches.
 
 The combined OI/CVD pane plots aggregate open interest in BTC as a white line over a perp-minus-spot
 CVD imbalance background. Following the PDF's Perp Imbalance Meter, cumulative perp CVD minus spot
-CVD is normalized against its observed minimum and maximum over five days (1,440 five-minute bars).
+CVD is normalized against its observed minimum and maximum over the latest 1,440 candles of the
+selected timeframe, or fewer when available history is shorter.
 Red is positive and blue negative, with opacity equal to the score's absolute value. Partial history
 is usable immediately without a warm-up label; a flat range is transparent. Chart history and backfill
 remain fourteen days. OI accepts only samples with fresh values from all four venues.

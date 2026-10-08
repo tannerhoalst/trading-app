@@ -225,7 +225,7 @@ export class IndicatorRenderer {
 	 */
 	renderYAxis(ctx, x, y, width, height) {
 		// Background
-		ctx.fillStyle = '#0E1013';
+		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
 
 		// Labels

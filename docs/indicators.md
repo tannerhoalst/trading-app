@@ -53,22 +53,26 @@ The calculation follows **Perp Imbalance Meter** on page 4 of
 
 - Accumulate aggressive buy minus sell volume separately for perpetuals and spot.
 - Calculate `raw = cumulativePerpDelta - cumulativeSpotDelta` at each candle.
-- Find the minimum and maximum of observed raw imbalance values over the preceding five days,
+- Find the minimum and maximum of observed raw imbalance values over the latest 1,440 candles,
   including the current candle.
 - Calculate `score = 2 × (raw - minRaw) / (maxRaw - minRaw) - 1`, clamped to [-1, 1].
 
-The PDF specifies 1,440 five-minute bars, equivalent to five days. This application keeps that
-elapsed-time window on every selectable timeframe. Larger candles sum minute deltas first.
+The PDF specifies 1,440 five-minute bars, equivalent to five days. This application uses the same
+1,440-candle count on every selectable timeframe. Larger candles sum minute deltas first.
+With continuous data the lookback spans one day at 1m, five days at 5m, fifteen days at 15m,
+thirty days at 30m, and sixty days at 1h, subject to available retained history.
 Only the min/max lookback rolls: cumulative CVD does not reset at a calendar boundary and is
 not replaced with a rolling sum. There is no synthetic zero observation in the min/max range.
 The arbitrary starting offset of cumulative CVD cancels from the normalization formula.
 
 A flat range, including a single observed candle, produces score zero. Partial history is used
-immediately without a warm-up label; missing observations do not enter the range and their
-candles have no background. Live updates replace absolute minute deltas to avoid double-counting.
+immediately without a warm-up label; candle slots with missing observations count toward the
+1,440-candle limit but do not contribute extrema, and have no background. Live updates replace
+absolute minute deltas to avoid double-counting.
 Scores use only observations through the candle being colored; panning, zooming, and future
 extremes do not rescale earlier scores. Chart retention and indicator backfill remain fourteen days.
-Older candles use whatever preceding data is available within that retained history.
+Older candles use whatever preceding data is available within that retained history. At 1h,
+fourteen days provides about 336 candles, so the indicator uses those without waiting for 1,440.
 
 **Adaptations from the PDF:** its sources are Bybit perpetuals and Bitstamp spot, while this app
 keeps its four-venue spot/perp aggregates in matching quote-notional units. The PDF does not specify

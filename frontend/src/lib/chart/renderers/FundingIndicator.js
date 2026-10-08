@@ -21,7 +21,7 @@ export function fundingPercentRange(basisPointValues) {
 	return { min, max };
 }
 
-/** Signed bars scaled to the visible minimum and maximum, without a zero guide. */
+/** Signed line scaled to the visible minimum and maximum, without a zero guide. */
 export class FundingIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
@@ -95,7 +95,7 @@ export class FundingIndicator extends IndicatorRenderer {
 		const visible = this.timeScale?.getVisibleData();
 		const bars = this.visibleFundingBars(visible);
 		this.updateRange(bars.map((bar) => bar.basisPoints));
-		this.renderFundingBars(ctx, x, y, chartWidth, height, bars);
+		this.renderFundingLine(ctx, x, y, chartWidth, height, bars);
 		this.renderYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height, bars);
 	}
 
@@ -108,6 +108,7 @@ export class FundingIndicator extends IndicatorRenderer {
 			const x = this.timeScale.indexToX(fromIndex + offset);
 			if (basisPoints === null || !Number.isFinite(x)) continue;
 			bars.push({
+				index: fromIndex + offset,
 				basisPoints,
 				percent: basisPoints / 100,
 				x,
@@ -117,24 +118,36 @@ export class FundingIndicator extends IndicatorRenderer {
 		return bars;
 	}
 
-	renderFundingBars(ctx, x, y, chartWidth, height, bars) {
-		if (bars.length === 0) return;
-		const baseline = Math.max(this.minPercent, Math.min(this.maxPercent, 0));
-		const zeroY = this.percentToPaneY(baseline, y, height);
-		const barWidth = Math.max(1, Math.min(12, (this.timeScale.getBarWidth?.() || 3) * 0.72));
+	renderFundingLine(ctx, x, y, chartWidth, height, bars) {
 		ctx.save();
 		ctx.beginPath();
 		ctx.rect(x, y, chartWidth, height);
 		ctx.clip();
-		for (const bar of bars) {
-			const valueY = this.percentToPaneY(bar.percent, y, height);
-			ctx.fillStyle = this.colorForValue(bar.percent);
-			ctx.fillRect(
-				bar.x - barWidth / 2,
-				Math.min(zeroY, valueY),
-				barWidth,
-				Math.max(1, Math.abs(valueY - zeroY))
-			);
+		ctx.lineWidth = 1.5;
+		ctx.lineJoin = 'round';
+		const segment = (fromX, fromY, toX, toY, value) => {
+			ctx.strokeStyle = this.colorForValue(value);
+			ctx.beginPath();
+			ctx.moveTo(fromX, fromY);
+			ctx.lineTo(toX, toY);
+			ctx.stroke();
+		};
+		for (let i = 1; i < bars.length; i++) {
+			const previous = bars[i - 1];
+			const current = bars[i];
+			// Missing funding observations break the trace.
+			if (current.index !== previous.index + 1) continue;
+			const previousY = this.percentToPaneY(previous.percent, y, height);
+			const currentY = this.percentToPaneY(current.percent, y, height);
+			if (previous.percent * current.percent < 0) {
+				const fraction = -previous.percent / (current.percent - previous.percent);
+				const zeroX = previous.x + fraction * (current.x - previous.x);
+				const zeroY = this.percentToPaneY(0, y, height);
+				segment(previous.x, previousY, zeroX, zeroY, previous.percent);
+				segment(zeroX, zeroY, current.x, currentY, current.percent);
+			} else {
+				segment(previous.x, previousY, current.x, currentY, current.percent || previous.percent);
+			}
 		}
 		ctx.restore();
 	}
@@ -145,7 +158,7 @@ export class FundingIndicator extends IndicatorRenderer {
 		ctx.beginPath();
 		ctx.rect(x, y, width, height);
 		ctx.clip();
-		ctx.fillStyle = '#0E1013';
+		ctx.fillStyle = '#000';
 		ctx.fillRect(x, y, width, height);
 		ctx.fillStyle = '#808080';
 		ctx.font = '11px monospace';

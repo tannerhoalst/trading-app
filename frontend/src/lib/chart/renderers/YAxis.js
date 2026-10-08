@@ -10,7 +10,7 @@ export class YAxis {
 		this.textColor = options.textColor || '#808080';
 		this.fontSize = options.fontSize || 11;
 		this.fontFamily = options.fontFamily || 'monospace';
-		this.backgroundColor = options.backgroundColor || '#0E1013'; // Dark background for Y-axis
+		this.backgroundColor = options.backgroundColor || '#000'; // Dark background for Y-axis
 		this.gridLineColor = options.gridLineColor || '#1a1a1a';
 		this.currentPriceBoxColor = options.currentPriceBoxColor || '#1e3a8a';
 		this.currentPriceTextColor = options.currentPriceTextColor || '#ffffff';
