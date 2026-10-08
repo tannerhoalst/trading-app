@@ -489,7 +489,8 @@ export class ChartRenderer {
 					this.timeScale,
 					this.priceScale,
 					panel,
-					this.width - this.rightMargin
+					this.width - this.rightMargin,
+					{ sessionAnchor: this.bandsRenderer.sessionAnchor, revision: this.dataSeries.revision }
 				);
 			}
 

@@ -1,4 +1,4 @@
-import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
+import { CHART_FONT_FAMILY, axisLabelCenter, drawAxisSeparator } from './axisStyle.js';
 import { IndicatorRenderer } from './IndicatorRenderer.js';
 import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from './AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../core/axisTicks.js';
@@ -177,7 +177,7 @@ export class FundingIndicator extends IndicatorRenderer {
 			}
 		);
 		for (const label of labels) {
-			ctx.fillText(this.formatAxisValue(label.value), x + width / 2, label.y);
+			ctx.fillText(this.formatAxisValue(label.value), axisLabelCenter(x, width), label.y);
 		}
 
 		if (latest && Number.isFinite(boxY)) {

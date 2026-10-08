@@ -1,4 +1,4 @@
-import { CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
+import { CHART_FONT_FAMILY, axisLabelCenter, drawAxisSeparator } from './axisStyle.js';
 import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from './AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../core/axisTicks.js';
 
@@ -51,7 +51,7 @@ export function renderValueAxis(
 		}
 	);
 	for (const label of labels) {
-		ctx.fillText(indicator.formatDisplayValue(label.value), x + width / 2, label.y);
+		ctx.fillText(indicator.formatDisplayValue(label.value), axisLabelCenter(x, width), label.y);
 	}
 	for (const marker of markers) {
 		drawAxisValueLabel(ctx, {

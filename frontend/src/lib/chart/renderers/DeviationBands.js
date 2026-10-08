@@ -1,7 +1,5 @@
 import { CHART_FONT_FAMILY } from './axisStyle.js';
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-// Matches the backend's configured Monday 13:30 UTC reset until its profile arrives.
-const DEFAULT_SESSION_ANCHOR = Date.UTC(1970, 0, 5, 13, 30);
+import { bandSession, DEFAULT_BAND_SESSION_ANCHOR } from '../../indicators/bandSession.js';
 const BAND_FIELDS = ['outer_upper', 'inner_upper', 'inner_lower', 'outer_lower'];
 const validPrice = (value) => Number.isFinite(value) && value > 0;
 
@@ -9,11 +7,11 @@ export class DeviationBands {
 	constructor(options = {}) {
 		this.lineColor = options.lineColor || '#333';
 		this.lineWidth = options.lineWidth || 1;
-		this.sessionAnchor = options.sessionAnchor ?? DEFAULT_SESSION_ANCHOR;
+		this.sessionAnchor = options.sessionAnchor ?? DEFAULT_BAND_SESSION_ANCHOR;
 	}
 
 	sessionFor(band) {
-		return Math.floor(((band.bandTime ?? band.time) - this.sessionAnchor) / WEEK_MS);
+		return bandSession(band, this.sessionAnchor);
 	}
 
 	/** Draw separate paths for each weekly session and break at missing observations. */

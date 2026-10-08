@@ -1,4 +1,9 @@
-import { AXIS_VALUE_BOX_COLOR, CHART_FONT_FAMILY, drawAxisSeparator } from './axisStyle.js';
+import {
+	AXIS_VALUE_BOX_COLOR,
+	CHART_FONT_FAMILY,
+	axisLabelCenter,
+	drawAxisSeparator
+} from './axisStyle.js';
 // YAxis.js - Handles y-axis rendering for charts and indicators
 
 import { generateInteriorTicks } from '../core/axisTicks.js';
@@ -239,10 +244,10 @@ export class YAxis {
 			ctx.lineTo(x + 3, tickY);
 			ctx.stroke();
 
-			// Center the label in the axis column
+			// Align with the text inside the current-value chevron.
 			ctx.fillStyle = this.textColor;
 			const label = this.formatValue(value, formatOptions);
-			ctx.fillText(label, x + this.width / 2, tickY);
+			ctx.fillText(label, axisLabelCenter(x, this.width), tickY);
 		});
 
 		// Draw current value box if requested

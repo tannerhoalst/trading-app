@@ -12,96 +12,151 @@ import {
 	tealPriceSource
 } from '../src/lib/indicators/independentAnchoredVwap.js';
 
-function bar(close, { high = close, low = close, volume = 1 } = {}) {
-	return { open: close, high, low, close, volume };
+function bar(close, overrides = {}) {
+	return {
+		open: close,
+		high: close,
+		low: close,
+		close,
+		volume: 1,
+		vwap: 100,
+		innerUpperBand: 105,
+		upperBand: 110,
+		innerLowerBand: 95,
+		lowerBand: 90,
+		perpDelta: 1,
+		spotDelta: 0,
+		deltaComplete: true,
+		...overrides
+	};
 }
 
-const swingBars = () =>
-	[100, 103, 102, 101, 98, 99, 100, 104, 102, 101, 97, 99, 100].map((p) => bar(p));
+const excursionBars = () =>
+	[100, 112, 111, 104, 100, 88, 89, 96, 100, 108, 104, 100, 92, 96].map((price, i) =>
+		bar(price, { perpDelta: i >= 11 ? -100 : 1 })
+	);
 
-test('both colors initialize without a swing signal on the first valid closed candle', () => {
-	const result = detectIndependentAnchors([bar(100, { high: 101, low: 99 })]);
-	assert.deepEqual(result.redAnchor, {
-		side: 'red',
-		index: 0,
-		recordPrice: 101,
-		confirmedIndex: 0,
-		initial: true
-	});
-	assert.deepEqual(result.tealAnchor, {
-		side: 'teal',
-		index: 0,
-		recordPrice: 99,
-		confirmedIndex: 0,
-		initial: true
-	});
+test('first valid candle seeds both lines without claiming an excursion', () => {
+	const result = detectIndependentAnchors([bar(100)]);
+	for (const side of ['red', 'teal']) {
+		assert.deepEqual(result[`${side}Anchor`], {
+			side,
+			index: 0,
+			extremePrice: 100,
+			confirmedIndex: 0,
+			initial: true
+		});
+	}
 });
 
-test('record wicks confirm independently after exactly two subsequent closed candles', () => {
-	const bars = swingBars();
+test('outer-band excursions confirm independently on a later return inside the inner band', () => {
+	const bars = excursionBars();
 	assert.equal(detectIndependentAnchors(bars, 3).redAnchor.index, 0);
 	const red = detectIndependentAnchors(bars, 4);
 	assert.equal(red.redAnchor.index, 1);
 	assert.equal(red.redAnchor.confirmedIndex, 3);
+	assert.equal(red.redAnchor.trigger, 'outer-band');
 	assert.equal(red.tealAnchor.index, 0);
-	assert.equal(detectIndependentAnchors(bars, 6).tealAnchor.index, 0);
-	const teal = detectIndependentAnchors(bars, 7);
+	assert.equal(detectIndependentAnchors(bars, 7).tealAnchor.index, 0);
+	const teal = detectIndependentAnchors(bars, 8);
 	assert.equal(teal.redAnchor.index, 1);
-	assert.equal(teal.tealAnchor.index, 4);
-	assert.equal(teal.tealAnchor.confirmedIndex, 6);
+	assert.equal(teal.tealAnchor.index, 5);
+	assert.equal(teal.tealAnchor.confirmedIndex, 7);
 });
 
-test('wicks trigger even when closes never set a record', () => {
-	const bars = [bar(100), bar(100, { high: 110, low: 90 }), bar(100), bar(100)];
-	const result = detectIndependentAnchors(bars);
-	assert.equal(result.redAnchor.index, 1);
-	assert.equal(result.tealAnchor.index, 1);
-	assert.equal(result.highestHigh, 110);
-	assert.equal(result.lowestLow, 90);
-});
-
-test('a more extreme wick replaces the pending candidate before confirmation', () => {
-	for (const [side, prices] of [
-		['red', [100, 110, 111, 109, 108]],
-		['teal', [100, 90, 89, 91, 92]]
-	]) {
-		const bars = prices.map((p) => bar(p));
-		assert.equal(detectIndependentAnchors(bars, 4)[`${side}Anchor`].index, 0);
-		assert.equal(detectIndependentAnchors(bars)[`${side}Anchor`].index, 2);
-	}
-});
-
-test('equal extremes cancel pending swings, and smaller swings never restart the line', () => {
-	for (const [side, prices] of [
-		['red', [100, 110, 110, 105, 109, 106, 105]],
-		['teal', [100, 90, 90, 95, 91, 94, 95]]
-	]) {
-		const result = detectIndependentAnchors(prices.map((p) => bar(p)));
-		assert.equal(result[`${side}Anchor`].index, 0);
-	}
-	const result = detectIndependentAnchors([100, 110, 105, 104, 109, 106, 105].map((p) => bar(p)));
+test('inner-band extensions need matching strong complete CVD and can reset inside older records', () => {
+	const result = detectIndependentAnchors(excursionBars());
 	assert.deepEqual(
 		result.redAnchors.map((a) => a.index),
-		[0, 1]
+		[0, 1, 9]
 	);
+	assert.deepEqual(
+		result.tealAnchors.map((a) => a.index),
+		[0, 5, 12]
+	);
+	assert.equal(result.redAnchor.trigger, 'inner-band-cvd');
+	assert.equal(result.tealAnchor.trigger, 'inner-band-cvd');
+	assert.equal(result.redAnchor.triggerCvdScore, 1);
+	assert.equal(result.tealAnchor.triggerCvdScore, -1);
+	assert.equal(result.redAnchor.extremePrice, 108); // Below the earlier 112 high.
+	assert.equal(result.tealAnchor.extremePrice, 92); // Above the earlier 88 low.
 });
 
-test('confirmed anchors retain historical segments while the latest anchors continue', () => {
-	const signals = calculateIndependentVwapSignals(swingBars());
+test('weak, opposite, missing or incomplete CVD cannot qualify inner-band extensions', () => {
+	for (const side of ['red', 'teal']) {
+		const extension = side === 'red' ? 108 : 92;
+		const oppositeDelta = side === 'red' ? -1 : 1;
+		for (const fields of [
+			{ perpDelta: oppositeDelta },
+			{ perpDelta: 0 },
+			{ perpDelta: null },
+			{ deltaComplete: false }
+		]) {
+			const bars = [bar(100, fields), bar(extension, fields), bar(100, fields)];
+			assert.equal(detectIndependentAnchors(bars)[`${side}Anchor`].index, 0);
+		}
+	}
+});
+
+test('CVD threshold is inclusive at half-scale and ignores the display gradient', () => {
+	// Cumulative differences 0, 100, 0, 75 normalize the final score to +0.5.
+	for (const [delta, expectedCount] of [
+		[75, 2],
+		[74, 1]
+	]) {
+		const bars = [
+			bar(100, { perpDelta: 0 }),
+			bar(100, { perpDelta: 100 }),
+			bar(100, { perpDelta: -100 }),
+			bar(108, { perpDelta: delta }),
+			bar(104)
+		];
+		assert.equal(detectIndependentAnchors(bars).redAnchors.length, expectedCount);
+	}
+});
+
+test('outer-band wicks qualify without CVD, but strong CVD alone cannot trigger', () => {
+	const noCvd = { perpDelta: null, spotDelta: null, deltaComplete: false };
+	const result = detectIndependentAnchors([
+		bar(100, noCvd),
+		bar(104, { ...noCvd, high: 112 }),
+		bar(103, noCvd)
+	]);
+	assert.equal(result.redAnchor.index, 1);
+	assert.equal(result.redAnchor.confirmedIndex, 2);
+	assert.equal(result.redAnchor.triggerCvdScore, null);
+	const inside = detectIndependentAnchors([100, 102, 101, 104, 100].map((p) => bar(p)));
+	assert.equal(inside.redAnchors.length, 1);
+	assert.equal(inside.tealAnchors.length, 1);
+});
+
+test('one excursion tracks its most recent extreme and produces one confirmed anchor', () => {
+	const bars = [100, 112, 111, 114, 114, 108, 107, 104, 103].map((p) => bar(p));
+	assert.equal(detectIndependentAnchors(bars, 7).redAnchor.index, 0);
+	const result = detectIndependentAnchors(bars);
 	assert.deepEqual(
-		signals.redAnchors.map((anchor) => anchor.index),
-		[0, 1, 7]
+		result.redAnchors.map((a) => a.index),
+		[0, 4]
 	);
-	assert.deepEqual(
-		signals.tealAnchors.map((anchor) => anchor.index),
-		[0, 4, 10]
-	);
-	assert.equal(signals.redVwap[2], (103 + 102) / 2);
-	assert.equal(signals.tealVwap[5], (98 + 99) / 2);
-	assert.equal(signals.redVwap[7], 104);
-	assert.equal(signals.tealVwap[10], 97);
-	assert.equal(signals.redVwap[12], (104 + 102 + 101 + 97 + 99 + 100) / 6);
-	assert.equal(signals.tealVwap[12], (97 + 99 + 100) / 3);
+	assert.equal(result.redAnchor.triggerIndex, 1);
+	assert.equal(result.redAnchor.confirmedIndex, 7);
+});
+
+test('the initial seed becomes a genuine marker if its excursion later confirms', () => {
+	const result = detectIndependentAnchors([bar(112), bar(104)]);
+	assert.equal(result.redAnchors.length, 1);
+	assert.equal(result.redAnchor.index, 0);
+	assert.equal(result.redAnchor.initial, false);
+	assert.equal(result.redAnchor.confirmedIndex, 1);
+});
+
+test('confirmed anchors retain their volume-weighted historical segments', () => {
+	const signals = calculateIndependentVwapSignals(excursionBars());
+	assert.equal(signals.redVwap[2], (112 + 111) / 2);
+	assert.equal(signals.tealVwap[6], (88 + 89) / 2);
+	assert.equal(signals.redVwap[9], 108);
+	assert.equal(signals.tealVwap[12], 92);
+	assert.equal(signals.tealVwap[13], (92 + 96) / 2);
 });
 
 test('red and teal price sources and anchored VWAPs match manual calculations', () => {
@@ -147,55 +202,89 @@ test('barCount excludes an unclosed record from both anchors', () => {
 	assert.equal(signals.tealVwap[1], (99 + 90) / 2);
 });
 
-test('invalid candles cannot seed or confirm swings and break the visible line', () => {
-	const bars = [
+test('invalid candles and unavailable bands cancel a pending excursion', () => {
+	for (const fields of [
+		{ volume: 0 },
+		{ close: NaN },
+		{ vwap: null },
+		{ upperBand: 100 },
+		{ innerUpperBand: 100 }
+	]) {
+		const result = calculateIndependentVwapSignals([
+			bar(100),
+			bar(112),
+			bar(108, fields),
+			bar(104)
+		]);
+		assert.equal(result.redAnchor.index, 0);
+	}
+	const result = calculateIndependentVwapSignals([
 		bar(200, { volume: 0 }),
 		bar(NaN),
 		bar(100),
-		bar(110),
-		bar(105, { volume: 0 }),
-		bar(104),
-		bar(103)
-	];
-	const result = calculateIndependentVwapSignals(bars);
+		bar(101, { volume: 0 })
+	]);
 	assert.equal(result.redAnchor.index, 2);
-	assert.equal(result.tealAnchor.index, 2);
-	assert.equal(result.highestHigh, 110);
-	assert.equal(result.lowestLow, 100);
-	assert.equal(result.redVwap[4], null);
-	assert.equal(result.tealVwap[4], null);
+	assert.equal(result.redVwap[3], null);
 });
 
-test('record selection is independent of VWAP and deviation-band fields', () => {
-	const bars = swingBars();
-	const enriched = bars.map((item) => ({
-		...item,
-		vwap: NaN,
-		innerUpperBand: NaN,
-		innerLowerBand: NaN
-	}));
-	assert.deepEqual(detectIndependentAnchors(enriched), detectIndependentAnchors(bars));
+test('a weekly reset cancels candidates without restarting established VWAPs', () => {
+	const monday = Date.UTC(2026, 9, 5, 13, 30);
+	for (const shift of [0, 60 * 60_000]) {
+		const bars = [100, 112, 104, 112, 108, 104].map((p, i) =>
+			bar(p, {
+				time: monday + shift + (i - 4) * 60_000,
+				bandTime: monday + shift + (i - 4) * 60_000
+			})
+		);
+		const result = detectIndependentAnchors(bars, bars.length, { sessionAnchor: monday + shift });
+		assert.deepEqual(
+			result.redAnchors.map((a) => a.index),
+			[0, 1]
+		);
+	}
 });
 
-test('the live candle cannot confirm a swing but still contributes to its active VWAP', () => {
-	const bars = [bar(100), bar(110), bar(105), bar(104)];
+test('aggregated candles use bandTime to identify a reset within the candle', () => {
+	const monday = Date.UTC(2026, 9, 5, 13, 30);
+	const bars = [
+		bar(100, { time: monday - 90 * 60_000 }),
+		bar(112, { time: monday - 60 * 60_000 }),
+		bar(104, { time: monday - 30 * 60_000, bandTime: monday }),
+		bar(103, { time: monday + 30 * 60_000 })
+	];
+	assert.equal(detectIndependentAnchors(bars).redAnchor.index, 0);
+});
+
+test('the live candle cannot confirm an excursion but still contributes to the active VWAP', () => {
+	const bars = [bar(100), bar(112), bar(104)];
 	const renderer = new IndependentAnchoredVwapRenderer();
 	const before = renderer.calculate(bars);
 	assert.equal(before.redAnchor.index, 0);
-	assert.equal(before.redVwap[3], (100 + 110 + 105 + 104) / 4);
+	assert.equal(before.redVwap[2], (100 + 112 + 104) / 3);
 	const after = renderer.calculate([...bars, bar(103)]);
 	assert.equal(after.redAnchor.index, 1);
-	assert.equal(after.redAnchor.confirmedIndex, 3);
-	assert.equal(after.redVwap[4], (110 + 105 + 104 + 103) / 4);
+	assert.equal(after.redAnchor.confirmedIndex, 2);
+	assert.equal(after.redVwap[3], (112 + 104 + 103) / 3);
 });
 
-test('later confirmed anchors preserve completed history before the new extreme', () => {
-	const bars = swingBars();
+test('corrected CVD or band data invalidates cached anchor decisions', () => {
+	const bars = [bar(100), bar(108, { deltaComplete: false }), bar(104), bar(103)];
+	const renderer = new IndependentAnchoredVwapRenderer();
+	assert.equal(renderer.calculate(bars, { revision: 1 }).redAnchor.index, 0);
+	bars[1].deltaComplete = true;
+	assert.equal(renderer.calculate(bars, { revision: 2 }).redAnchor.index, 1);
+	bars[1].innerUpperBand = 109;
+	assert.equal(renderer.calculate(bars, { revision: 3 }).redAnchor.index, 0);
+});
+
+test('later excursions preserve completed history before the new extreme', () => {
+	const bars = excursionBars();
 	const before = calculateIndependentVwapSignals(bars);
-	const after = calculateIndependentVwapSignals([...bars, bar(115), bar(102), bar(101)]);
+	const after = calculateIndependentVwapSignals([...bars, bar(115), bar(104)]);
 	assert.deepEqual(after.redVwap.slice(0, bars.length), before.redVwap);
 	assert.deepEqual(after.tealVwap.slice(0, bars.length), before.tealVwap);
-	assert.equal(after.redVwap[13], 115);
+	assert.equal(after.redVwap[14], 115);
 });
 
 test('empty and wholly invalid history do not produce anchors', () => {
@@ -207,7 +296,7 @@ test('empty and wholly invalid history do not produce anchors', () => {
 });
 
 test('colored lines break at each independent restart instead of connecting vertically', () => {
-	const bars = swingBars();
+	const bars = excursionBars();
 	const signals = calculateIndependentVwapSignals(bars);
 	const renderer = new IndependentAnchoredVwapRenderer();
 	for (const side of ['red', 'teal']) {
@@ -235,7 +324,7 @@ test('colored lines break at each independent restart instead of connecting vert
 		);
 		assert.deepEqual(
 			moves.filter(([command]) => command === 'move').map(([, x]) => x),
-			side === 'red' ? [0, 1, 7] : [0, 4, 10]
+			side === 'red' ? [0, 1, 9] : [0, 5, 12]
 		);
 		assert.equal(moves.length, bars.length);
 	}

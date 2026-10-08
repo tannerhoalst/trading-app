@@ -9,14 +9,16 @@ export class IndependentAnchoredVwapRenderer {
 		this.signals = null;
 	}
 
-	calculate(bars) {
+	calculate(bars, options = {}) {
 		// The final display candle may still be receiving trades. It contributes to the active VWAPs,
-		// but cannot establish or confirm a swing anchor until it closes.
+		// but cannot establish or confirm an excursion anchor until it closes.
 		const closedCount = Math.max(0, bars.length - 1);
 		const first = bars[0];
 		const lastClosed = bars[closedCount - 1];
 		const lastDisplay = bars[bars.length - 1];
 		const cacheKey = [
+			options.revision ?? '',
+			options.sessionAnchor ?? '',
 			closedCount,
 			first?.time ?? 0,
 			lastClosed?.time ?? 0,
@@ -28,18 +30,29 @@ export class IndependentAnchoredVwapRenderer {
 			lastDisplay?.high ?? 0,
 			lastDisplay?.low ?? 0,
 			lastDisplay?.close ?? 0,
-			lastDisplay?.volume ?? 0
+			lastDisplay?.volume ?? 0,
+			...[
+				'vwap',
+				'upperBand',
+				'lowerBand',
+				'innerUpperBand',
+				'innerLowerBand',
+				'bandTime',
+				'perpDelta',
+				'spotDelta',
+				'deltaComplete'
+			].map((field) => lastClosed?.[field] ?? '')
 		].join(':');
 		if (cacheKey !== this.cacheKey) {
 			this.cacheKey = cacheKey;
-			this.signals = calculateIndependentVwapSignals(bars, closedCount);
+			this.signals = calculateIndependentVwapSignals(bars, closedCount, options);
 		}
 		return this.signals;
 	}
 
-	render(ctx, bars, timeScale, priceScale, panel, plotWidth) {
+	render(ctx, bars, timeScale, priceScale, panel, plotWidth, options = {}) {
 		if (!bars?.length || !timeScale || !priceScale) return;
-		const signals = this.calculate(bars);
+		const signals = this.calculate(bars, options);
 		if (!signals) return;
 
 		const visible = timeScale.getVisibleData();

@@ -1,3 +1,9 @@
+import { rollingCvd } from './rollingCvd.js';
+import { bandSession } from './bandSession.js';
+
+// Inferred confluence threshold, not a documented rule from the reference trader.
+export const ANCHOR_CVD_THRESHOLD = 0.5;
+
 function isFinitePositive(value) {
 	return Number.isFinite(value) && value > 0;
 }
@@ -69,73 +75,95 @@ function validAnchorBar(bar) {
 	);
 }
 
+function validBands(bar) {
+	const values = [bar.lowerBand, bar.innerLowerBand, bar.vwap, bar.innerUpperBand, bar.upperBand];
+	return values.every((value, i) => isFinitePositive(value) && (i === 0 || value > values[i - 1]));
+}
+
 /**
- * Confirm a loaded-history record wick after two subsequent closed candles turn away from it.
- * The anchor is drawn back at the extreme, but only becomes known at confirmedIndex.
- * Initial seeds provide lines before any swing confirms; they are not swing signals.
+ * Track a band excursion, then anchor its extreme when a later close returns inside the inner band.
+ * Outer-band touches qualify alone; inner-band closes require the matching raw CVD regime.
+ * The displayed anchor is backdated to the extreme; confirmedIndex records when it became known.
  */
-export function detectIndependentAnchors(bars, barCount = bars.length) {
+export function detectIndependentAnchors(bars, barCount = bars.length, options = {}) {
 	const limit = Math.max(0, Math.min(barCount, bars.length));
-	let redAnchor = null;
-	let tealAnchor = null;
+	const scores = rollingCvd(bars.slice(0, limit));
 	const redAnchors = [];
 	const tealAnchors = [];
-	let highestHigh = null;
-	let lowestLow = null;
-	let pendingRed = null;
-	let pendingTeal = null;
+	const states = [
+		{ side: 'red', anchors: redAnchors, pending: null },
+		{ side: 'teal', anchors: tealAnchors, pending: null }
+	];
+	let previousSession = null;
 
 	for (let index = 0; index < limit; index++) {
 		const bar = bars[index];
-		if (!validAnchorBar(bar)) {
-			pendingRed = null;
-			pendingTeal = null;
-			continue;
+		const session = bandSession(bar, options.sessionAnchor);
+		const changedSession = previousSession !== null && session !== previousSession;
+		previousSession = session;
+		if (changedSession || !validAnchorBar(bar) || !validBands(bar)) {
+			for (const state of states) state.pending = null;
 		}
-		const high = Number(bar.high);
-		const low = Number(bar.low);
+		if (!validAnchorBar(bar)) continue;
 
-		if (redAnchor === null) {
-			redAnchor = { side: 'red', index, recordPrice: high, confirmedIndex: index, initial: true };
-			tealAnchor = { side: 'teal', index, recordPrice: low, confirmedIndex: index, initial: true };
-			redAnchors.push(redAnchor);
-			tealAnchors.push(tealAnchor);
-			highestHigh = high;
-			lowestLow = low;
-			continue;
-		}
-
-		if (high > highestHigh) {
-			highestHigh = high;
-			pendingRed = { side: 'red', index, recordPrice: high };
-		} else if (pendingRed) {
-			if (high >= pendingRed.recordPrice) pendingRed = null;
-			else if (index - pendingRed.index === 2) {
-				redAnchor = { ...pendingRed, confirmedIndex: index, initial: false };
-				redAnchors.push(redAnchor);
-				pendingRed = null;
+		for (const state of states) {
+			const red = state.side === 'red';
+			const price = Number(red ? bar.high : bar.low);
+			if (state.anchors.length === 0) {
+				state.anchors.push({
+					side: state.side,
+					index,
+					extremePrice: price,
+					confirmedIndex: index,
+					initial: true
+				});
 			}
-		}
-		if (low < lowestLow) {
-			lowestLow = low;
-			pendingTeal = { side: 'teal', index, recordPrice: low };
-		} else if (pendingTeal) {
-			if (low <= pendingTeal.recordPrice) pendingTeal = null;
-			else if (index - pendingTeal.index === 2) {
-				tealAnchor = { ...pendingTeal, confirmedIndex: index, initial: false };
-				tealAnchors.push(tealAnchor);
-				pendingTeal = null;
+			// A session reset itself must not generate an excursion or confirm an old one.
+			if (changedSession || !validBands(bar)) continue;
+			const inner = red ? bar.innerUpperBand : bar.innerLowerBand;
+			const outer = red ? bar.upperBand : bar.lowerBand;
+			const close = Number(bar.close);
+			const score = bar.deltaComplete === true ? scores[index].score : null;
+			const outerTouch = red ? price >= outer : price <= outer;
+			const innerExtension = red ? close >= inner : close <= inner;
+			const matchingCvd =
+				Number.isFinite(score) &&
+				(red ? score >= ANCHOR_CVD_THRESHOLD : score <= -ANCHOR_CVD_THRESHOLD);
+
+			if (!state.pending && (outerTouch || (innerExtension && matchingCvd))) {
+				state.pending = {
+					side: state.side,
+					index,
+					extremePrice: price,
+					initial: false,
+					triggerIndex: index,
+					trigger: outerTouch ? 'outer-band' : 'inner-band-cvd',
+					triggerCvdScore: score
+				};
+			}
+			const pending = state.pending;
+			if (!pending) continue;
+			// Keep the most recent equal extreme, so a flat top/bottom cannot confirm early.
+			if (red ? price >= pending.extremePrice : price <= pending.extremePrice) {
+				pending.index = index;
+				pending.extremePrice = price;
+			}
+			const returnedInside = red ? close < inner : close > inner;
+			if (index > pending.index && returnedInside) {
+				const anchor = { ...pending, confirmedIndex: index };
+				// A first-candle excursion upgrades the initial seed rather than duplicating it.
+				if (state.anchors.at(-1).index === anchor.index) state.anchors.pop();
+				state.anchors.push(anchor);
+				state.pending = null;
 			}
 		}
 	}
 
 	return {
-		redAnchor,
-		tealAnchor,
+		redAnchor: redAnchors.at(-1) ?? null,
+		tealAnchor: tealAnchors.at(-1) ?? null,
 		redAnchors,
-		tealAnchors,
-		highestHigh,
-		lowestLow
+		tealAnchors
 	};
 }
 
@@ -168,8 +196,8 @@ export function buildIndependentVwapSeries(
 	return { redVwap, tealVwap };
 }
 
-export function calculateIndependentVwapSignals(bars, closedBarCount = bars.length) {
-	const detection = detectIndependentAnchors(bars, closedBarCount);
+export function calculateIndependentVwapSignals(bars, closedBarCount = bars.length, options = {}) {
+	const detection = detectIndependentAnchors(bars, closedBarCount, options);
 	const cumulative = buildCumulativeColoredPrices(bars);
 	const series = buildIndependentVwapSeries(bars, detection, bars.length, cumulative);
 	return {

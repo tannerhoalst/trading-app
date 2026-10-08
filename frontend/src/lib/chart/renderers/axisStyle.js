@@ -1,6 +1,12 @@
 export const CHART_FONT_FAMILY = 'Inter, ui-sans-serif, system-ui, sans-serif';
 export const AXIS_VALUE_BOX_COLOR = '#1e3a8a';
 export const AXIS_SEPARATOR_COLOR = '#333';
+export const AXIS_VALUE_POINTER_WIDTH = 6;
+
+/** Align tick labels with the rectangular text area to the right of the chevron tip. */
+export function axisLabelCenter(x, width) {
+	return x + (width + AXIS_VALUE_POINTER_WIDTH) / 2;
+}
 
 /** A crisp, one-physical-pixel divider inside the black axis gutter. */
 export function drawAxisSeparator(ctx, x, y, height) {

@@ -204,22 +204,37 @@ holds this OI-weighted center.
 
 The red and teal automatic anchored VWAP overlays use a separate candle-volume definition:
 red weights candle highs by volume, and teal weights candle lows by volume. Both initialize at
-the first valid closed candle (a seed, without a swing marker). A strictly higher wick high than
-all earlier valid highs in loaded history becomes a red candidate; a strictly lower wick low
-becomes a teal candidate. Red confirms after the next two closed candles both have lower highs;
-teal confirms after both have higher lows. A more extreme wick replaces a pending candidate;
-an equal extreme or invalid candle cancels confirmation. Smaller swings do not restart either
-line. These are loaded-history records, not weekly reset rules. The forming candle contributes
-to active VWAPs but cannot establish or confirm an anchor.
+the first valid closed candle (an unmarked seed). Restart candidates now follow band excursions,
+not loaded-history records or a fixed swing lookback:
 
-Every confirmed swing retains its completed line segment and a matching dot above the candle
-high or below its low. Segments stop before the next same-color anchor, with no connecting jump.
-This preserves the visible history of restarts in the reference image. The screenshot and PDF
-do not establish the author's exact restart rule; confirmed record wick extremes are an inferred
-approximation. Confirmation takes two closed candles on the selected timeframe. Only then is
-the new segment drawn back to its extreme candle, revising that short tail of the plot; its dot
-is not a signal that was available on the extreme candle. Detection exposes `confirmedIndex`
-separately from the anchor index. Loading earlier history or correcting candles may revise anchors.
+- Red qualifies when a closed candle's high touches/exceeds the outer upper band, or its close
+  reaches/exceeds the inner upper band with a complete CVD observation scoring at least +0.5.
+- Teal qualifies when its low touches/falls below the outer lower band, or its close reaches/falls
+  below the inner lower band with a complete CVD observation scoring at most -0.5.
+- CVD uses the same causal 1,440-bar normalized perp-minus-spot series as the OI background,
+  before any display opacity/gradient. Outer-band touches do not require CVD availability.
+- During an excursion, track the highest high for red or lowest low for teal. Equal extremes
+  move the candidate to the latest matching candle. Confirm only when a later candle closes
+  back inside that side's inner band. This creates one anchor per confirmed excursion; another
+  excursion can qualify afterward even below an old high or above an old low.
+- Invalid prices/volume, unavailable or collapsed bands, and a weekly band-session change cancel
+  pending excursions. The first candle of a new band session cannot trigger an anchor. Previously
+  confirmed VWAPs continue through the reset. The configured band-session origin and `bandTime`
+  are shared with band rendering, including resets inside aggregated candles.
+
+The forming candle contributes to active VWAPs but cannot establish or confirm an anchor.
+Each confirmed excursion retains its completed line segment and a matching dot at its extreme.
+Segments stop before the next same-color anchor, with no connecting jump. Confirmation has a
+variable delay: only after the return inside the inner band is the segment drawn back to the
+extreme candle. That dot was not available at the extreme in real time. Detection exposes
+`confirmedIndex`, `triggerIndex`, `trigger`, and `triggerCvdScore` alongside the anchor index.
+Loading earlier history or correcting price, band, or CVD observations may revise anchors.
+
+This is an inferred visual approximation, not a recovered or performance-validated trading rule.
+The screenshot and PDF do not specify the author's restart condition. The PDF describes the
+band structure and normalized imbalance; the +0.5/-0.5 confluence thresholds and return-inside
+confirmation are explicit implementation choices. Also, this app's bands use OI weighting, while
+that PDF describes volume weighting, so identical triggers would still not guarantee an exact match.
 
 CVD, liquidation totals, and total open interest remain sums, not weighted averages.
 
