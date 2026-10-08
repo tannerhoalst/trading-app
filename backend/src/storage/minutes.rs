@@ -133,6 +133,7 @@ mod tests {
                 volume: 1.0,
             },
             bands: DeviationBand::default(),
+            band_moment: None,
             open_interest: 1.0,
             open_interest_ohlc: None,
             trade_delta: None,

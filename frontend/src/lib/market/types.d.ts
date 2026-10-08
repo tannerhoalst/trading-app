@@ -17,6 +17,16 @@ export interface OpenInterestOhlc {
 }
 
 export interface MarketBar extends Candle {
+	bandMoment?: {
+		weight: number;
+		weighted_price: number;
+		weighted_squared: number;
+		multiplier: number;
+	} | null;
+	bandSessionStart?: number | null;
+	bandObservedFrom?: number | null;
+	bandPartial?: boolean | null;
+	bandTime?: number | null;
 	openInterest?: number | null;
 	openInterestOhlc?: OpenInterestOhlc | null;
 	perpDelta?: number | null;

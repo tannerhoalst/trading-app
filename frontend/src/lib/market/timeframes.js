@@ -19,6 +19,9 @@ const CLOSING_FIELDS = [
 	'vwap',
 	'bandStd',
 	'bandTime',
+	'bandSessionStart',
+	'bandObservedFrom',
+	'bandPartial',
 	'upperBand',
 	'lowerBand',
 	'innerUpperBand',
@@ -47,6 +50,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				close: candle.close,
 				volume: candle.volume || 0
 			};
+			aggregate.bandInputPartial = candle.time !== time;
 			for (const field of CLOSING_FIELDS) aggregate[field] = candle[field] ?? null;
 			for (const field of TRADE_DELTA_FIELDS) aggregate[field] = candle[field] ?? null;
 			aggregate.deltaComplete = candle.deltaComplete === true && candle.time === time;
@@ -88,6 +92,7 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				: oi;
 		}
 		current.high = Math.max(current.high, candle.high);
+		current.bandInputPartial ||= candle.time - current.lastMinute !== 60_000;
 		current.low = Math.min(current.low, candle.low);
 		current.close = candle.close;
 		current.volume += candle.volume || 0;
@@ -109,7 +114,15 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		// A missing closing observation must also clear the old week's band state.
 		for (const field of CLOSING_FIELDS) current[field] = candle[field] ?? null;
 	}
-	for (const aggregate of grouped.values()) delete aggregate.lastMinute;
+	const latestBucket = Math.max(...grouped.keys());
+	for (const aggregate of grouped.values()) {
+		if (
+			aggregate.time < latestBucket &&
+			aggregate.lastMinute < aggregate.time + TIMEFRAMES[targetTimeframe] * 1000 - 60_000
+		)
+			aggregate.bandInputPartial = true;
+		delete aggregate.lastMinute;
+	}
 	return Array.from(grouped.values()).sort((left, right) => left.time - right.time);
 }
 

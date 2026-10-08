@@ -18,6 +18,7 @@ export const HISTORICAL_INDICATOR_FIELDS = [
 	'spotCvd',
 	'vwap',
 	'bandStd',
+	'bandMoment',
 	'upperBand',
 	'lowerBand',
 	'innerUpperBand',

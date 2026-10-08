@@ -145,6 +145,15 @@ pub struct TradeDelta {
     pub complete: bool,
 }
 
+/// Raw closing-minute moments, reusable across calendar band periods.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub struct BandMoment {
+    pub weight: f64,
+    pub weighted_price: f64,
+    pub weighted_squared: f64,
+    pub multiplier: f64,
+}
+
 /// One-minute state consumed by the current chart and its indicator panes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
@@ -152,6 +161,8 @@ pub struct TotalData {
     pub current_time: u64,
     pub candle: Candle,
     pub bands: DeviationBand,
+    #[serde(default)]
+    pub band_moment: Option<BandMoment>,
     pub open_interest: f64,
     #[serde(default)]
     pub open_interest_ohlc: Option<OpenInterestOhlc>,

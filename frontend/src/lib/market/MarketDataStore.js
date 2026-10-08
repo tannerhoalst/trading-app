@@ -4,6 +4,7 @@ import { historicalRowToBar, liveMessageToPatch } from './protocol.js';
 import { mergeHistoricalAndLiveBars } from './history.js';
 import { toEpochMilliseconds } from '../shared/timestamp.js';
 import { CHART_HISTORY_MINUTES } from './retention.js';
+import { CalendarBands } from '../indicators/calendarBands.js';
 
 /**
  * Canonical minute data. History is replaceable; live patches contain only fields
@@ -31,6 +32,8 @@ export class MarketDataStore {
 		/** @type {Map<number, import('./types').MarketBar>} */
 		this.aggregates = new Map();
 		this.latestTime = -Infinity;
+		this.calendarBands = null;
+		this.bandSessionAnchor = undefined;
 	}
 
 	beginConnection() {
@@ -50,11 +53,23 @@ export class MarketDataStore {
 		return this.rebuild();
 	}
 
+	setBandSessionAnchor(sessionAnchor) {
+		if (!Number.isFinite(sessionAnchor) || this.bandSessionAnchor === sessionAnchor) return null;
+		this.bandSessionAnchor = sessionAnchor;
+		return this.timeframe === '5m' ? this.rebuild() : null;
+	}
+
 	/** @returns {import('./types').ChartChange} */
 	rebuild() {
 		const minutes = [...this.minutes.values()].sort((a, b) => a.time - b.time);
+		this.calendarBands = new CalendarBands(this.timeframe, {
+			sessionAnchor: this.bandSessionAnchor
+		});
 		this.aggregates = new Map(
-			aggregateCandles(minutes, this.timeframe).map((bar) => [bar.time, bar])
+			aggregateCandles(minutes, this.timeframe).map((bar) => [
+				bar.time,
+				{ ...bar, ...this.calendarBands.update(bar) }
+			])
 		);
 		return { kind: 'replace', bars: this.bars };
 	}
@@ -145,6 +160,14 @@ export class MarketDataStore {
 		if (this.prune()) return this.rebuild();
 		// Rebuild only the bucket affected by this update (including old corrections).
 		const start = getIntervalStart(time, this.timeframe);
+		// A price/volume correction changes all subsequent VWAPs. OI or other indicator
+		// updates do not affect band weights and can retain the cached band values.
+		if (
+			!this.calendarBands ||
+			(start < this.calendarBands.lastTime &&
+				(message.type === 'candle' || !this.calendarBands.values.has(start)))
+		)
+			return this.rebuild();
 		const end = start + TIMEFRAMES[this.timeframe] * 1000;
 		const bucket = [];
 		for (let minute = start; minute < end; minute += 60_000) {
@@ -153,6 +176,12 @@ export class MarketDataStore {
 		}
 		const bar = aggregateCandles(bucket, this.timeframe)[0];
 		if (!bar) return null;
+		Object.assign(
+			bar,
+			start >= this.calendarBands.lastTime
+				? this.calendarBands.update(bar)
+				: this.calendarBands.values.get(start)
+		);
 		this.aggregates.set(start, bar);
 		return { kind: 'update', bars: [bar] };
 	}

@@ -1,6 +1,7 @@
 import { toEpochMilliseconds } from '../shared/timestamp.js';
 import { tradeDeltaToBar } from '../indicators/rollingCvd.js';
 import { openInterestCandle } from '../indicators/openInterest.js';
+import { normalizeBandMoment } from '../indicators/calendarBands.js';
 export const SUPPORTED_SCHEMA_VERSION = 14;
 
 export function parseMarketMessage(raw) {
@@ -147,6 +148,7 @@ export function historicalRowToBar(row) {
 			? numberOrNull(row.cumulative_spot_volume_delta)
 			: null,
 		bandTime: row.candle_open_time,
+		bandMoment: normalizeBandMoment(row.band_moment),
 		vwap: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.vwap) : null,
 		bandStd: isMetricAvailable(row, 'bands') ? numberOrNull(row.bands?.std) : null,
 		upperBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.outer_upper) : null,
@@ -203,6 +205,7 @@ export function liveMessageToPatch(payload) {
 	return {
 		time,
 		bandTime: time,
+		bandMoment: normalizeBandMoment(payload.band_moment),
 		vwap: finiteNumber(payload.vwap),
 		bandStd: finiteNumber(payload.std),
 		upperBand: finiteNumber(payload.outer_upper),

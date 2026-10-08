@@ -1,5 +1,6 @@
 use crate::domain::{
-    Candle, DataProvenance, DeviationBand, MetricSource, OpenInterestOhlc, TotalData, TradeDelta,
+    BandMoment, Candle, DataProvenance, DeviationBand, MetricSource, OpenInterestOhlc, TotalData,
+    TradeDelta,
 };
 use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,7 @@ pub struct EnhancedCandlestickBuilder {
     last_computed_bands: DeviationBand,
     deviation_band_multiplier: f64,
     aggregate_deviation_bands: bool,
+    band_moments: BTreeMap<u64, BandMoment>,
     band_current_interval: Option<u64>,
     band_completed_weight: f64,
     band_completed_weighted_price: f64,
@@ -122,6 +124,7 @@ impl EnhancedCandlestickBuilder {
             last_computed_bands: DeviationBand::default(),
             deviation_band_multiplier: config.deviation_band_multiplier,
             aggregate_deviation_bands: config.aggregate_deviation_bands,
+            band_moments: BTreeMap::new(),
             band_current_interval: None,
             band_completed_weight: 0.0,
             band_completed_weighted_price: 0.0,
@@ -330,6 +333,19 @@ impl EnhancedCandlestickBuilder {
         self.band_current_weight = open_interest_btc;
         self.band_current_weighted_price = price * open_interest_btc;
         self.band_current_weighted_squared = price_second_moment * open_interest_btc;
+        self.band_moments.insert(
+            interval_start,
+            BandMoment {
+                weight: self.band_current_weight,
+                weighted_price: self.band_current_weighted_price,
+                weighted_squared: self.band_current_weighted_squared,
+                multiplier: self.deviation_band_multiplier,
+            },
+        );
+        // Keep the just-finalized candle available even when samples advance before price trades.
+        while self.band_moments.len() > 3 {
+            self.band_moments.pop_first();
+        }
         true
     }
 
@@ -406,6 +422,7 @@ impl EnhancedCandlestickBuilder {
             current_time: current_unix_time(),
             candle,
             bands: self.last_computed_bands.clone(),
+            band_moment: self.band_moments.get(&candle_open_time).copied(),
             open_interest: self
                 .open_interest_candles
                 .get(&candle_open_time)
@@ -496,6 +513,20 @@ impl EnhancedCandlestickBuilder {
         self.band_current_weight = checkpoint.band_current_weight;
         self.band_current_weighted_price = checkpoint.band_current_weighted_price;
         self.band_current_weighted_squared = checkpoint.band_current_weighted_squared;
+        if let Some(time) = self
+            .band_current_interval
+            .filter(|_| self.band_current_weight > 0.0)
+        {
+            self.band_moments.insert(
+                time,
+                BandMoment {
+                    weight: self.band_current_weight,
+                    weighted_price: self.band_current_weighted_price,
+                    weighted_squared: self.band_current_weighted_squared,
+                    multiplier: self.deviation_band_multiplier,
+                },
+            );
+        }
         self.recalculate_bands();
         true
     }
@@ -686,6 +717,31 @@ mod tests {
             .unwrap();
         assert!((finalized.bands.vwap - 150.0).abs() < 1e-9);
         assert!((finalized.bands.std - 50.0).abs() < 1e-9);
+        assert_eq!(
+            finalized.band_moment,
+            Some(BandMoment {
+                weight: 2.0,
+                weighted_price: 300.0,
+                weighted_squared: 50_000.0,
+                multiplier: 2.5,
+            })
+        );
+        assert_eq!(
+            builder
+                .get_current_candle_data()
+                .unwrap()
+                .band_moment
+                .unwrap()
+                .weight,
+            1.0
+        );
+        // Older JSON rows remain readable without inventing per-minute moments.
+        let mut legacy = serde_json::to_value(&finalized).unwrap();
+        legacy.as_object_mut().unwrap().remove("band_moment");
+        assert!(serde_json::from_value::<TotalData>(legacy)
+            .unwrap()
+            .band_moment
+            .is_none());
     }
 
     #[test]

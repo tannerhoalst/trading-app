@@ -191,16 +191,48 @@ and [Hyperliquid subscriptions](https://hyperliquid.gitbook.io/hyperliquid-docs/
 
 ## Aggregate deviation bands
 
-The anchored center and variance use each completed minute's closing per-venue price/OI snapshot:
+The displayed gray center and deviation bands use candle-volume weighting, following the PDF's
+HLC3 VWAP formula. For each candle on the selected chart timeframe:
 
-`center = sum_over_minutes_and_venues(OI × price) / sum_over_minutes_and_venues(OI)`
+`typical_price = (high + low + close) / 3`
 
-`variance = sum(OI × price²) / sum(OI) - center²`
+`VWAP = sum(volume × typical_price) / sum(volume)`
 
-Live updates replace the forming minute's moments, so high message counts do not add weight.
-Each minute is committed once. The outer bands use the configured standard-deviation multiplier;
-inner bands sit halfway between the center and each outer band. The legacy wire field `vwap` now
-holds this OI-weighted center.
+`variance = sum(volume × (typical_price - VWAP)²) / sum(volume)`
+
+The frontend computes the weighted population variance with Welford's online update. Outer bands
+are VWAP ± 2.5σ; inner bands are halfway out, at ±1.25σ. The existing Binance candle-volume series
+is quote notional (USD/USDT traded), and that same convention is preserved here and in the red/teal
+lines. This is volume weighting, but it is not a switch to base-BTC volume or to the PDF's Bitstamp
+price feed. No OI values or server OI-weighted band moments enter the displayed VWAP calculation.
+
+Band anchors scale with the selected chart timeframe:
+
+| Chart timeframe | Band period / reset |
+| --- | --- |
+| 1m | Daily, 00:00 UTC |
+| 5m | Weekly, Monday at the configured session open (default 13:30 UTC) |
+| 15m / 30m | Monthly, first day at 00:00 UTC |
+| 1h | Quarterly, Jan/Apr/Jul/Oct 1 at 00:00 UTC |
+| 4h / 1d | Yearly, January 1 at 00:00 UTC |
+
+All timeframes, including 5m, derive their bands from the displayed candles after aggregating
+canonical minute OHLCV. The forming candle is included and recalculated against its saved prefix,
+so live replacements never double-count volume. Zero-volume candles add no weight; invalid inputs
+break the line. Corrections to older prices or volume rebuild all dependent bands. Legacy server
+`bands` and `band_moment` observations remain readable but are never used as chart band values.
+The configured weekly opening is passed from the profile to the frontend's 5m band calculator.
+
+Derived bars carry an explicit `bandSessionStart`, shared by band rendering and VWAP trigger
+detection. Monday boundaries therefore do not break monthly/quarterly/yearly bands or cancel
+their pending anchors. Calendar boundaries remain stable when panning or changing zoom.
+
+Only available retained observations are used; the app still retains fourteen days of history.
+Monthly, quarterly and yearly bands can therefore represent a partial period, not full-period
+statistics. `bandObservedFrom` and `bandPartial` identify truncated/gapped candle input. Bands
+can be calculated as soon as price candles with traded volume are available; historical OI
+snapshots and raw OI moments are no longer required. Changing the weighting does not extend the
+fourteen-day price-history retention limit.
 
 The red and teal automatic anchored VWAP overlays use a separate candle-volume definition:
 red weights candle highs by volume, and teal weights candle lows by volume. Both initialize at
@@ -217,10 +249,10 @@ not loaded-history records or a fixed swing lookback:
   move the candidate to the latest matching candle. Confirm only when a later candle closes
   back inside that side's inner band. This creates one anchor per confirmed excursion; another
   excursion can qualify afterward even below an old high or above an old low.
-- Invalid prices/volume, unavailable or collapsed bands, and a weekly band-session change cancel
+- Invalid prices/volume, unavailable or collapsed bands, and the selected band-period change cancel
   pending excursions. The first candle of a new band session cannot trigger an anchor. Previously
-  confirmed VWAPs continue through the reset. The configured band-session origin and `bandTime`
-  are shared with band rendering, including resets inside aggregated candles.
+  confirmed VWAPs continue through the reset. The explicit period start (or configured weekly
+  origin and `bandTime` on 5m) is shared with band rendering, including resets inside aggregated candles.
 
 The forming candle contributes to active VWAPs but cannot establish or confirm an anchor.
 Each confirmed excursion retains its completed line segment and a matching dot at its extreme.
@@ -233,8 +265,8 @@ Loading earlier history or correcting price, band, or CVD observations may revis
 This is an inferred visual approximation, not a recovered or performance-validated trading rule.
 The screenshot and PDF do not specify the author's restart condition. The PDF describes the
 band structure and normalized imbalance; the +0.5/-0.5 confluence thresholds and return-inside
-confirmation are explicit implementation choices. Also, this app's bands use OI weighting, while
-that PDF describes volume weighting, so identical triggers would still not guarantee an exact match.
+confirmation are explicit implementation choices. The chart now follows the PDF's HLC3 volume
+weighting, but feed, volume-unit and history differences can still prevent an exact visual match.
 
 CVD, liquidation totals, and total open interest remain sums, not weighted averages.
 
@@ -317,6 +349,12 @@ contain different weighting methods or venue sets. Aggregate CVD/band state star
 upgrade; Binance price history remains available. Subsequent restarts restore the new state.
 WebSocket schema 14 uses bits 0–3 for Binance, Bybit, OKX, and Hyperliquid. Rebuild/deploy backend
 and frontend together, then reload existing browser tabs.
+
+The earlier OI-calendar implementation added optional `band_moment` fields to schema 14 band updates and schema 7 saved
+minute rows without invalidating old files. Updated backfill fills missing raw moments even in
+legacy rows that already have weekly bands, while preserving observed live moments. Deploy/restart
+the updated backend to publish those legacy diagnostic inputs. The current volume-weighted chart
+bands do not depend on them and work with existing candle messages.
 
 Long/short fields are additive to minute-history schema 7. Older total-only rows remain readable,
 but their directional bars stay unavailable because their side cannot be reconstructed. New

@@ -75,9 +75,10 @@ pub(crate) async fn broadcast_all_updates(ctx: &MarketContext, total_data: &Tota
     }
 
     // Send bands update
-    if total_data.bands.vwap != 0.0 {
+    if total_data.bands.vwap != 0.0 || total_data.band_moment.is_some() {
         let bands_msg = WebSocketMessage::BandsUpdate {
             time,
+            band_moment: total_data.band_moment,
             vwap: total_data.bands.vwap,
             std: total_data.bands.std,
             outer_upper: total_data.bands.outer_upper,

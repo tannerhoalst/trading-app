@@ -23,6 +23,7 @@ fn make_total_data(timestamp: u64) -> TotalData {
             inner_upper: 0.0,
             inner_lower: 0.0,
         },
+        band_moment: None,
         open_interest: 0.0,
         open_interest_ohlc: None,
         derivatives: Default::default(),

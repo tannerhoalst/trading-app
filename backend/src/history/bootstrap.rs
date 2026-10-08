@@ -81,6 +81,7 @@ fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalDa
             current_time: minute.open_time_ms.saturating_add(59_999),
             candle: minute.candle.clone(),
             bands: DeviationBand::default(),
+            band_moment: None,
             open_interest: 0.0,
             open_interest_ohlc: None,
             trade_delta: None,

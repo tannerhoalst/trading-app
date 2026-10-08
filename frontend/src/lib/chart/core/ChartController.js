@@ -33,7 +33,10 @@ export class ChartController {
 			onMessage: (message) => {
 				if (message.type === 'system') return onSystem(message);
 				if (message.type === 'open_interest_profile') {
-					this.renderer.setOpenInterestProfile(openInterestProfileMessageToState(message));
+					const profile = openInterestProfileMessageToState(message);
+					this.renderer.setOpenInterestProfile(profile);
+					const change = this.store.setBandSessionAnchor(profile?.sessionStart);
+					if (change) this.apply(change);
 					return;
 				}
 				const change = this.store.applyMessage(message);

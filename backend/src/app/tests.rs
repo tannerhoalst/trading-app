@@ -27,6 +27,7 @@ fn row(time_ms: u64) -> TotalData {
             volume: 1.0,
         },
         bands: Default::default(),
+        band_moment: None,
         open_interest: 0.0,
         open_interest_ohlc: None,
         trade_delta: Some(crate::domain::TradeDelta {

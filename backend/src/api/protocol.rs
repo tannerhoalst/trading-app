@@ -57,6 +57,7 @@ pub enum WebSocketMessage {
     #[serde(rename = "bands")]
     BandsUpdate {
         time: u64,
+        band_moment: Option<crate::domain::BandMoment>,
         vwap: f64,
         std: f64,
         outer_upper: f64,

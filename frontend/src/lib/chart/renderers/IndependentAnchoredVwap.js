@@ -38,6 +38,7 @@ export class IndependentAnchoredVwapRenderer {
 				'innerUpperBand',
 				'innerLowerBand',
 				'bandTime',
+				'bandSessionStart',
 				'perpDelta',
 				'spotDelta',
 				'deltaComplete'

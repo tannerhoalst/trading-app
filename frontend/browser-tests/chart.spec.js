@@ -327,3 +327,38 @@ test('CVD background uses subdued red and teal with near-black weak scores', asy
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('cvd-reference-style.png') });
 });
+
+test('monthly volume bands render from candles without OI or server band inputs', async ({
+	page
+}) => {
+	const { connections, errors } = await setup(page);
+	const payload = historical();
+	for (const row of payload.data) {
+		delete row.open_interest;
+		delete row.open_interest_ohlc;
+		delete row.bands;
+		delete row.band_moment;
+	}
+	connections[0].send(JSON.stringify(payload));
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '15m', exact: true }).click();
+	const countBandPixels = () =>
+		page.locator('.chart-canvas').evaluate((canvas) => {
+			const dpr = window.devicePixelRatio;
+			const pixels = canvas
+				.getContext('2d')
+				.getImageData(0, 0, canvas.width - 90 * dpr, Math.floor(canvas.height * 0.7)).data;
+			let count = 0;
+			for (let i = 0; i < pixels.length; i += 4) {
+				if (pixels[i] === 51 && pixels[i + 1] === 51 && pixels[i + 2] === 51) count++;
+			}
+			return count;
+		});
+	const before = await countBandPixels();
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	await page.getByRole('button', { name: /Deviation Bands/ }).click();
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	await expect.poll(countBandPixels).toBeGreaterThan(before + 30);
+	expect(errors).toEqual([]);
+	await page.screenshot({ path: test.info().outputPath('monthly-bands.png') });
+});

@@ -145,6 +145,11 @@ impl RollingWeeklyData {
                 target.open_interest_ohlc = source.open_interest_ohlc;
                 target.provenance.open_interest = source.provenance.open_interest;
             }
+            if source.band_moment.is_some()
+                && (target.band_moment.is_none() || replace(target.provenance.bands))
+            {
+                target.band_moment = source.band_moment;
+            }
             if replace(target.provenance.bands) {
                 target.bands = source.bands;
                 target.provenance.bands = source.provenance.bands;
@@ -294,6 +299,7 @@ mod tests {
                 volume: 1_000.0,
             },
             bands: DeviationBand::default(),
+            band_moment: None,
             open_interest: 0.0,
             open_interest_ohlc: None,
             trade_delta: None,

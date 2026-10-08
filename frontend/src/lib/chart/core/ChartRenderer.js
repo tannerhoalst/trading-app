@@ -526,6 +526,7 @@ export class ChartRenderer {
 		const toBand = (bar) => ({
 			time: bar.time,
 			bandTime: bar.bandTime ?? bar.time,
+			bandSessionStart: bar.bandSessionStart,
 			vwap: bar.vwap,
 			inner_upper: bar.innerUpperBand,
 			inner_lower: bar.innerLowerBand,

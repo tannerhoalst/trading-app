@@ -194,6 +194,7 @@ async fn publish(
                     current_time: time + MINUTE - 1,
                     candle: candle.clone(),
                     bands: Default::default(),
+                    band_moment: None,
                     open_interest: 0.0,
                     open_interest_ohlc: None,
                     trade_delta: None,
@@ -305,6 +306,7 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
             .is_some_and(|d| d.complete && d.trade_count.is_some())
             && row.provenance.open_interest.is_available()
             && row.provenance.bands.is_available()
+            && row.band_moment.is_some()
             && row.derivatives.funding_rate.is_some()
             && row.derivatives.liquidations.is_some()
         {

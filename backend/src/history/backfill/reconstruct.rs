@@ -1,5 +1,6 @@
 use super::archive::newest;
 use super::*;
+use crate::domain::BandMoment;
 use crate::indicators::bands::from_moments as bands;
 fn fresh(sample: Option<Timed>, close: u64, age: u64) -> Option<f64> {
     sample
@@ -89,6 +90,7 @@ pub(super) fn reconstruct(
         row.open_interest = 0.0;
         row.open_interest_ohlc = None;
         row.bands = DeviationBand::default();
+        row.band_moment = None;
         row.derivatives = Default::default();
         row.provenance.perp_cvd = MetricSource::Unavailable;
         row.provenance.spot_cvd = MetricSource::Unavailable;
@@ -222,6 +224,12 @@ pub(super) fn reconstruct(
             }
         }
         if full {
+            row.band_moment = Some(BandMoment {
+                weight: moment.weight,
+                weighted_price: moment.weighted_price,
+                weighted_squared: moment.weighted_squared,
+                multiplier,
+            });
             weight += moment.weight;
             weighted += moment.weighted_price;
             squared += moment.weighted_squared;

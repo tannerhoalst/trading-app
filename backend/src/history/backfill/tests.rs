@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::{Candle, DataProvenance};
+use crate::domain::{BandMoment, Candle, DataProvenance};
 
 const TIME: u64 = 1_790_812_800_000; // 2026-10-01 00:00 UTC
 
@@ -32,6 +32,7 @@ fn row(time: u64) -> TotalData {
             volume: 200.0,
         },
         bands: Default::default(),
+        band_moment: None,
         open_interest: 0.0,
         open_interest_ohlc: None,
         trade_delta: None,
@@ -361,6 +362,16 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
     for row in &mut rows {
         row.trade_delta.as_mut().unwrap().trade_count = Some(0);
     }
+    // Complete tape counts alone cannot skip hours that predate raw band moments.
+    assert_ne!(complete_local_hours(&rows).get(&TIME), Some(&60));
+    for row in &mut rows {
+        row.band_moment = Some(BandMoment {
+            weight: 1.0,
+            weighted_price: 100.0,
+            weighted_squared: 10_000.0,
+            multiplier: 2.5,
+        });
+    }
     // An observed zero is valid. Complete new-format hours retain the optimization.
     assert_eq!(complete_local_hours(&rows).get(&TIME), Some(&60));
     rows[59].trade_delta.as_mut().unwrap().trade_count = None;
@@ -401,6 +412,7 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
     buffer.merge_archive(historical.clone());
     buffer.merge_archive(historical);
     let merged = buffer.get_all_data().remove(0);
+    assert!(merged.band_moment.is_some());
     assert_eq!(merged.trade_delta.unwrap().perp, 800.0);
     assert_eq!(merged.trade_delta.unwrap().spot, -800.0);
     assert_eq!(merged.provenance.perp_cvd, MetricSource::HistoricalArchive);
@@ -412,6 +424,7 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
 
     // A later unavailable archive response must not erase already restored deltas.
     buffer.merge_archive(vec![row(TIME)]);
+    assert!(buffer.get_all_data()[0].band_moment.is_some());
     assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 800.0);
 }
 
