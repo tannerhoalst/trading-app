@@ -1,4 +1,4 @@
-import { INDICATOR_PALETTE, indicatorColorWithOpacity } from '../shared/indicatorPalette.js';
+import { CVD_BACKGROUND_STYLE, indicatorColorWithOpacity } from '../shared/indicatorPalette.js';
 
 export const CVD_WINDOW_BARS = 1440;
 export const TRADE_DELTA_FIELDS = [
@@ -21,11 +21,20 @@ export function tradeDeltaToBar(delta, time) {
 	};
 }
 
+/** A display-only intensity curve: weak scores fade toward the black pane. */
+export function imbalanceOpacity(score) {
+	if (!Number.isFinite(score)) return 0;
+	return (
+		CVD_BACKGROUND_STYLE.maxOpacity *
+		Math.min(1, Math.abs(score)) ** CVD_BACKGROUND_STYLE.intensityPower
+	);
+}
+
 export function imbalanceColor(score) {
-	if (!Number.isFinite(score) || score === 0) return 'rgba(0, 0, 0, 0)';
-	const opacity = Math.min(1, Math.abs(score));
+	const opacity = imbalanceOpacity(score);
+	if (opacity === 0) return 'rgba(0, 0, 0, 0)';
 	return indicatorColorWithOpacity(
-		score > 0 ? INDICATOR_PALETTE.red : INDICATOR_PALETTE.blue,
+		score > 0 ? CVD_BACKGROUND_STYLE.positiveColor : CVD_BACKGROUND_STYLE.negativeColor,
 		opacity
 	);
 }

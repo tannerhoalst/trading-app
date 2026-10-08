@@ -15,8 +15,8 @@ below. Price-chart overlays remain available.
 Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 
 The indicator panes use a shared Bloomberg-inspired palette: amber-orange `#FF9900` for tape
-speed, green `#00CC00` and red `#FF3333` for funding, and red `#FF3333` / blue `#0066FF`
-for positive / negative CVD scores. The OI trace remains white.
+speed, green `#00CC00` and red `#FF3333` for funding. The CVD background uses a separate muted
+red `#CC5661` / teal `#4399A5` palette for positive / negative scores. The OI trace remains white.
 
 The fixed **Bloomberg** candle style uses hollow white outlines for closes above the open,
 filled blue `#0066FF` bodies for closes below the open, and one-physical-pixel white wicks.
@@ -77,14 +77,17 @@ fourteen days provides about 336 candles, so the indicator uses those without wa
 **Adaptations from the PDF:** its sources are Bybit perpetuals and Bitstamp spot, while this app
 keeps its four-venue spot/perp aggregates in matching quote-notional units. The PDF does not specify
 base versus quote volume units, a flat-range fallback, or background opacity. Here positive scores
-are red, negative scores blue (the PDF uses cyan), and `opacity = abs(score)` with zero transparent.
-The full-height background interpolates scores linearly between candle centers, preserving each
+use muted red (`#cc5661`), negative scores use teal (`#4399a5`), and display opacity is
+`0.45 × abs(score)^1.5` with zero transparent. The 45% maximum and nonlinear intensity curve
+are visual approximations chosen to resemble the supplied reference screenshot, not formulas
+specified by the PDF. Weak scores fade toward black; extreme scores remain subdued behind OI.
+The full-height background blends the mapped colors between candle centers, preserving each
 candle's exact color at its center. Sign changes pass through black at the interpolated zero;
 there is no purple blend or EMA. The first and latest observations hold their colors to their
 outer half-candle edges. Missing observations remain blank and are not blended across. This
 visual interpolation does not change the CVD calculation or its normalization. The background
-remains behind the thin white OI line, instead of the PDF's horizontal meter. These choices match the described normalization technique, not the original
-feed values or exact appearance. A positive score means raw imbalance is above the midpoint of
+remains behind the thin white OI line, instead of the PDF's horizontal meter. These choices match
+the described normalization technique, not the original feed values or exact appearance. A positive score means raw imbalance is above the midpoint of
 its recent range; it does not necessarily mean raw imbalance itself is positive.
 
 `trade_delta` is additive to live CVD messages and persisted minute rows. It records aligned

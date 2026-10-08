@@ -280,3 +280,44 @@ test('black axes, signed funding line and deviation percentages render together'
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('bands-and-funding.png') });
 });
+
+test('CVD background uses subdued red and teal with near-black weak scores', async ({ page }) => {
+	const { connections, errors } = await setup(page);
+	const payload = historical();
+	let previous = 0;
+	for (const [i, row] of payload.data.entries()) {
+		const imbalance = Math.sin(i / 90) * 1000 + Math.sin(i / 11) * 60;
+		row.trade_delta.perp = imbalance - previous;
+		row.trade_delta.spot = 0;
+		previous = imbalance;
+	}
+	const before = await image(page);
+	connections[0].send(JSON.stringify(payload));
+	await expect.poll(() => image(page)).not.toBe(before);
+	const backdrop = await page.locator('.chart-canvas').evaluate((canvas) => {
+		const dpr = window.devicePixelRatio;
+		const priceHeight = Math.floor((canvas.height / dpr) * 0.73);
+		// Sample above the OI trace's five-pixel padding and away from the axis/title.
+		const pixels = canvas
+			.getContext('2d')
+			.getImageData(0, (priceHeight + 2) * dpr, canvas.width - 180 * dpr, 1).data;
+		let red = 0,
+			teal = 0,
+			dark = 0,
+			peak = 0;
+		for (let i = 0; i < pixels.length; i += 4) {
+			const [r, g, b] = pixels.slice(i, i + 3);
+			peak = Math.max(peak, r, g, b);
+			if (r > 15 && r > g * 1.8) red++;
+			if (g > 15 && g > r * 1.8 && b > r * 1.8) teal++;
+			if (Math.max(r, g, b) < 5) dark++;
+		}
+		return { red, teal, dark, peak };
+	});
+	expect(backdrop.red).toBeGreaterThan(0);
+	expect(backdrop.teal).toBeGreaterThan(0);
+	expect(backdrop.dark).toBeGreaterThan(0);
+	expect(backdrop.peak).toBeLessThanOrEqual(93);
+	expect(errors).toEqual([]);
+	await page.screenshot({ path: test.info().outputPath('cvd-reference-style.png') });
+});

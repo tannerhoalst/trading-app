@@ -1,10 +1,11 @@
-import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
+import { imbalanceOpacity } from '../../indicators/rollingCvd.js';
+import { CVD_BACKGROUND_STYLE } from '../../shared/indicatorPalette.js';
 
 // Composite the score onto the pane's black background before interpolation. Opaque
 // stops avoid browser alpha interpolation changing the intended score brightness.
 function scoreColor(score) {
-	const color = score > 0 ? INDICATOR_PALETTE.red : INDICATOR_PALETTE.blue;
-	const strength = Math.min(1, Math.abs(score));
+	const color = score > 0 ? CVD_BACKGROUND_STYLE.positiveColor : CVD_BACKGROUND_STYLE.negativeColor;
+	const strength = imbalanceOpacity(score);
 	const rgb = [1, 3, 5].map(
 		(offset) => Number.parseInt(color.slice(offset, offset + 2), 16) * strength
 	);

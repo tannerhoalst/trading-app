@@ -6,6 +6,14 @@ export const INDICATOR_PALETTE = {
 	blue: '#0066ff'
 };
 
+// Dedicated low-intensity colors for the CVD backdrop; foreground traces keep their palette.
+export const CVD_BACKGROUND_STYLE = {
+	positiveColor: '#cc5661',
+	negativeColor: '#4399a5',
+	maxOpacity: 0.45,
+	intensityPower: 1.5
+};
+
 export function indicatorColorWithOpacity(color, opacity) {
 	const rgb = [1, 3, 5].map((offset) => Number.parseInt(color.slice(offset, offset + 2), 16));
 	return `rgba(${rgb.join(', ')}, ${opacity})`;
