@@ -107,3 +107,52 @@ test('live following advances the range as a growing series receives new candles
 	assert.equal(chart.timeScale.logicalRange.to, oldTo + 20);
 	assert.equal(chart.timeScale.isIndexVisible(39), true);
 });
+
+test('enabled outer bands fit with padding and follow the visible window and live changes', () => {
+	const chart = fixture();
+	chart.priceScale.priceMargin = 0.1;
+	chart.addData(
+		Array.from({ length: 200 }, (_, i) => ({
+			...row(i),
+			vwap: i < 100 ? 100 : 1000,
+			upperBand: i < 100 ? 120 : 1200,
+			lowerBand: i < 100 ? 80 : 800
+		}))
+	);
+	chart.timeScale.setLogicalRange(120, 150);
+	chart.setBandsEnabled(true);
+	assert.equal(chart.priceScale.minPrice, 800);
+	assert.equal(chart.priceScale.maxPrice, 1200);
+	assert.ok(chart.priceScale.priceToY(1200) > 0);
+	assert.ok(chart.priceScale.priceToY(800) < chart.priceScale.height);
+	chart.panBy(chart.timeScale.getBarTotalWidth() * 100);
+	assert.equal(chart.priceScale.minPrice, 80);
+	assert.equal(chart.priceScale.maxPrice, 120);
+	chart.setBandsEnabled(false);
+	assert.equal(chart.priceScale.minPrice, 98);
+	assert.equal(chart.priceScale.maxPrice, 102);
+	chart.setBandsEnabled(true);
+	chart.resetView();
+	chart.updateCandle({ ...row(199), vwap: 1000, upperBand: 1500, lowerBand: 700 });
+	assert.equal(chart.priceScale.minPrice, 700);
+	assert.equal(chart.priceScale.maxPrice, 1500);
+});
+
+test('unavailable and invalid deviation bands cannot distort the price scale', () => {
+	const chart = fixture();
+	const invalid = [null, undefined, NaN, Infinity, 0, -1];
+	chart.addData(
+		invalid
+			.map((value, i) => ({
+				...row(i),
+				vwap: 100,
+				upperBand: value,
+				lowerBand: value
+			}))
+			.concat([{ ...row(6), vwap: null, upperBand: 10000, lowerBand: 1 }])
+	);
+	chart.timeScale.setLogicalRange(0, 7);
+	chart.setBandsEnabled(true);
+	assert.equal(chart.priceScale.minPrice, 98);
+	assert.equal(chart.priceScale.maxPrice, 102);
+});

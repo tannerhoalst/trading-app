@@ -261,6 +261,7 @@ export class ChartRenderer {
 	 */
 	setBandsEnabled(enabled) {
 		this.bandsEnabled = enabled;
+		this.updatePriceScale();
 		this.render();
 	}
 
@@ -359,6 +360,14 @@ export class ChartRenderer {
 		for (const bar of visible.data) {
 			if (bar.low < minPrice) minPrice = bar.low;
 			if (bar.high > maxPrice) maxPrice = bar.high;
+			// Fit the outer bands alongside candles, using the same availability rules as drawing.
+			if (this.bandsEnabled && Number.isFinite(bar.vwap) && bar.vwap > 0) {
+				for (const value of [bar.upperBand, bar.lowerBand]) {
+					if (!Number.isFinite(value) || value <= 0) continue;
+					minPrice = Math.min(minPrice, value);
+					maxPrice = Math.max(maxPrice, value);
+				}
+			}
 		}
 
 		// Update ScalingEngine with new price range
