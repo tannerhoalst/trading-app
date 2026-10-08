@@ -187,7 +187,7 @@ test('wire deltas survive history, live merges, storage, and timeframe aggregati
 	assert.equal(aggregateCandles([first, second], '5m')[0].deltaComplete, false);
 });
 
-test('background fills candle slots and panel height before the thin OI line', () => {
+test('gradient background fills the panel height before the thin OI line', () => {
 	const series = new DataSeries();
 	series.loadBars([
 		{ ...candle(0, 10), openInterest: 100 },
@@ -213,6 +213,9 @@ test('background fills candle slots and panel height before the thin OI line', (
 		moveTo() {},
 		lineTo() {},
 		setLineDash() {},
+		createLinearGradient() {
+			return { addColorStop() {} };
+		},
 		fillRect(x, y, width, height) {
 			draws.push({ kind: 'fill', x, y, width, height, color: this.fillStyle });
 		},
@@ -221,12 +224,13 @@ test('background fills candle slots and panel height before the thin OI line', (
 		}
 	};
 	indicator.renderValues(ctx, 0, 50, 200, 100, visible);
-	assert.deepEqual(draws.slice(0, 2), [
-		{ kind: 'fill', x: 20, y: 50, width: 20, height: 100, color: imbalanceColor(1) },
-		{ kind: 'fill', x: 40, y: 50, width: 20, height: 100, color: imbalanceColor(-1) }
-	]);
-	assert.deepEqual(draws.slice(2), [{ kind: 'line', color: '#ffffff', width: 1 }]);
-	assert.equal(draws.length, 3); // Short history draws the background and OI without a status overlay.
+	assert.deepEqual(
+		{ ...draws[0], color: 'gradient' },
+		{ kind: 'fill', x: 0, y: 50, width: 60, height: 100, color: 'gradient' }
+	);
+	assert.equal(typeof draws[0].color.addColorStop, 'function');
+	assert.deepEqual(draws.slice(1), [{ kind: 'line', color: '#ffffff', width: 1 }]);
+
 	const scores = indicator.results;
 	visible = { data: [series.bars[1]], fromIndex: 1 };
 	indicator.updateScores();

@@ -1,7 +1,8 @@
-import { rollingCvd, imbalanceColor } from '../../indicators/rollingCvd.js';
+import { rollingCvd } from '../../indicators/rollingCvd.js';
 import { formatGroupedInteger } from '../../shared/numberFormat.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { renderValueAxis } from './ValueAxis.js';
+import { renderCvdBackground } from './CvdBackground.js';
 
 /** Raw BTC open interest over a causal, fixed-window perp-minus-spot background. */
 export class OpenInterestCvdRenderer extends SignedFlowIndicator {
@@ -56,15 +57,7 @@ export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 		ctx.rect(x, y, width, height);
 		ctx.clip();
 		const from = visible.fromIndex ?? 0;
-		const barWidth = this.timeScale.getBarTotalWidth();
-		for (let index = 0; index < visible.data.length; index++) {
-			const result = this.results[from + index];
-			if (!Number.isFinite(result?.score) || result.score === 0) continue;
-			const center = this.timeScale.indexToX(from + index);
-			ctx.fillStyle = imbalanceColor(result.score);
-			// Full candle slot, including inter-candle spacing, from pane top to bottom.
-			ctx.fillRect(center - barWidth / 2, y, barWidth, height);
-		}
+		renderCvdBackground(ctx, this.results, this.timeScale, visible, y, height);
 		// A thin white trace stays distinct from both background colors.
 		ctx.beginPath();
 		let previous = false;

@@ -78,8 +78,12 @@ fourteen days provides about 336 candles, so the indicator uses those without wa
 keeps its four-venue spot/perp aggregates in matching quote-notional units. The PDF does not specify
 base versus quote volume units, a flat-range fallback, or background opacity. Here positive scores
 are red, negative scores blue (the PDF uses cyan), and `opacity = abs(score)` with zero transparent.
-The full-height candle backgrounds remain behind the thin white OI line, instead of the PDF's
-horizontal meter. These choices match the described normalization technique, not the original
+The full-height background interpolates scores linearly between candle centers, preserving each
+candle's exact color at its center. Sign changes pass through black at the interpolated zero;
+there is no purple blend or EMA. The first and latest observations hold their colors to their
+outer half-candle edges. Missing observations remain blank and are not blended across. This
+visual interpolation does not change the CVD calculation or its normalization. The background
+remains behind the thin white OI line, instead of the PDF's horizontal meter. These choices match the described normalization technique, not the original
 feed values or exact appearance. A positive score means raw imbalance is above the midpoint of
 its recent range; it does not necessarily mean raw imbalance itself is positive.
 
