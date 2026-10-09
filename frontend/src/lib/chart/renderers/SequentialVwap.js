@@ -31,6 +31,7 @@ export class SequentialVwapRenderer {
 		ctx.lineCap = 'round';
 		ctx.lineWidth = 1.6;
 		for (const segment of result.segments) {
+			if (!segment.visible) continue;
 			const start = Math.max(from, segment.anchorIndex),
 				end = Math.min(to, segment.endIndex);
 			if (start > end) continue;
@@ -55,7 +56,7 @@ export class SequentialVwapRenderer {
 		}
 		// A single circle represents closing the old anchor and opening its replacement.
 		for (const marker of result.markers) {
-			if (marker.index < from || marker.index > to) continue;
+			if (!marker.visible || marker.index < from || marker.index > to) continue;
 			const red = marker.side === 'red';
 			const bar = bars[marker.index];
 			const x = timeScale.indexToX(marker.index),

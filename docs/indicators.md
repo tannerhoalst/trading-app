@@ -256,8 +256,8 @@ recalculates the window from that timeframe's candles.
 
 ### Sequential anchored VWAPs
 
-Rolling Deviation Bands now displays **one active red VWAP and one active cyan VWAP**, evaluated
-in candle order across all retained history on the selected timeframe. Completed segments remain
+Rolling Deviation Bands calculates **one active red VWAP and one active cyan VWAP**, evaluated
+in candle order across all retained history on the selected timeframe. Qualifying completed segments remain
 visible but never overlap a newer segment of the same color. The gray bands retain their rolling
 1,440-candle calculation. The previous recursive extrema/endpoints are no longer used.
 
@@ -284,6 +284,16 @@ When a more extreme trigger arrives, the group's anchor moves to it, the discard
 removed, and the preceding segment extends up to the new anchor. All line values are recomputed
 from their retained anchors with volume counted once per candle.
 
+Lines and their circles are shown only when the retained segment spans **at least 17 candles**
+(more than 16, counting the anchor and the current forming candle). A shorter **active** segment
+appears immediately if its anchor high equals the highest high in all loaded history (red), or
+its anchor low equals the lowest low (cyan). Equal global extremes qualify. This exception ends
+when the segment closes; a completed segment still needs 17 candles. Placeholder, invalid, and
+zero-volume candles do not define global extremes. Hidden segments continue to calculate and
+trigger resets normally. Visibility is checked after grouping, using the final retained anchor;
+lines are never joined across hidden segments. Once eligible, the whole segment is drawn from
+its anchor. Duration counts candles on the selected timeframe, not minutes or visible screen bars.
+
 One matching **circle above the candle high (red) or below its low (cyan)** denotes the old segment closing and
 its replacement opening. Initial seeds also have circles. Closed-candle starts use filled
 circles; forming-candle starts use hollow circles and can withdraw if the close condition ceases
@@ -297,7 +307,8 @@ Unavailable/placeholder, invalid OHLC, or zero-volume candles end the current pa
 valid positive-volume candle seeds fresh anchors. A gap is not treated as a price-crossing event.
 `calculateSequentialVwaps` exposes separate red/cyan values, non-overlapping segments, and
 markers with their reason, trigger (`open`, `close`, or `open-and-close`), previous anchor and
-live/confirmed status. `barCount` allows historical prefix replay. The calculation processes only supplied candles, but a continuing trigger group can revise its
+live/confirmed status. Segments expose `candleCount`, `visible`, and `visibilityReason`; markers
+share their segment's `visible` flag. `barCount` allows historical prefix replay. The calculation processes only supplied candles, but a continuing trigger group can revise its
 anchor and the preceding segment retrospectively. Replay/backtests must evaluate each prefix
 rather than treating final grouped markers as signals known at their historical timestamps.
 Corrections and newly loaded earlier history can also change reconstructed results. This drawing rule is not a validated trading strategy.

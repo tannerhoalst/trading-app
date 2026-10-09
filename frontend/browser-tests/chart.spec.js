@@ -514,9 +514,14 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	await expect
 		.poll(() => page.evaluate(() => window.vwapLabels))
 		.toContain('Anchored VWAP · open/close resets');
+	// A short restart away from the global extreme stays hidden, including its circle.
+	for (const row of payload.data.slice(-5))
+		row.candle = { open: 104, high: 109, low: 100, close: 108, volume: 10 };
+	connections[0].send(JSON.stringify(payload));
+	await expect.poll(() => page.evaluate(() => window.vwapCircles.length)).toBe(0);
 	for (const [color, prices, withdrawClose] of [
-		['#d02030', { open: 104, high: 109, low: 100, close: 108, volume: 10 }, 103],
-		['#2596be', { open: 96, high: 100, low: 91, close: 92, volume: 10 }, 97]
+		['#d02030', { open: 104, high: 111, low: 100, close: 108, volume: 10 }, 103],
+		['#2596be', { open: 96, high: 100, low: 89, close: 92, volume: 10 }, 97]
 	]) {
 		for (const row of payload.data.slice(-5)) row.candle = { ...prices };
 		connections[0].send(JSON.stringify(payload));

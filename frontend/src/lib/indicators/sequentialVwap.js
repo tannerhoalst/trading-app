@@ -1,5 +1,7 @@
 import { redPriceSource, tealPriceSource } from './independentAnchoredVwap.js';
 
+export const MIN_VISIBLE_VWAP_CANDLES = 17;
+
 const validBar = (bar) =>
 	bar &&
 	!bar.isPlaceholder &&
@@ -30,8 +32,14 @@ export function calculateSequentialVwaps(
 		marker: null,
 		previousSegment: null
 	}));
+	let globalHigh = -Infinity,
+		globalLow = Infinity;
 	for (let index = 0; index < barCount; index++) {
 		const bar = bars[index];
+		if (validBar(bar)) {
+			globalHigh = Math.max(globalHigh, bar.high);
+			globalLow = Math.min(globalLow, bar.low);
+		}
 		for (const state of states) {
 			if (!validBar(bar)) {
 				if (state.segment) {
@@ -121,8 +129,21 @@ export function calculateSequentialVwaps(
 		}
 	}
 	// Rebuild from the retained anchors, including the old line extended through discarded starts.
+	const visibleAnchors = new Set();
 	for (const segment of segments) {
 		const red = segment.side === 'red';
+		segment.candleCount = segment.endIndex - segment.anchorIndex + 1;
+		const anchor = bars[segment.anchorIndex];
+		const globalExtreme =
+			segment.endReason === null && (red ? anchor.high === globalHigh : anchor.low === globalLow);
+		segment.visibilityReason =
+			segment.candleCount >= MIN_VISIBLE_VWAP_CANDLES
+				? 'minimum-duration'
+				: globalExtreme
+					? 'active-global-extreme'
+					: null;
+		segment.visible = segment.visibilityReason !== null;
+		if (segment.visible) visibleAnchors.add(`${segment.side}:${segment.anchorIndex}`);
 		const values = red ? redVwap : tealVwap;
 		let weight = 0,
 			mean = 0;
@@ -134,6 +155,8 @@ export function calculateSequentialVwaps(
 			values[index] = mean;
 		}
 	}
+	for (const marker of markers)
+		marker.visible = visibleAnchors.has(`${marker.side}:${marker.index}`);
 	markers.sort((a, b) => a.index - b.index || a.side.localeCompare(b.side));
 	return {
 		segments,
