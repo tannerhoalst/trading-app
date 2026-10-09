@@ -550,7 +550,7 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 			)
 			.toBe(0);
 	}
-	// A deep open that rebounds by the close must not create a cyan anchor.
+	// Cyan now accepts a record opening distance even if the candle rebounds by the close.
 	const beforeOpenOnly = await image(page);
 	for (const row of payload.data.slice(-5))
 		row.candle = { open: 80, high: 110, low: 70, close: 101, volume: 10 };
@@ -558,7 +558,7 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	await expect.poll(() => image(page)).not.toBe(beforeOpenOnly);
 	await expect
 		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be').length))
-		.toBe(0);
+		.toBe(1);
 	for (const row of payload.data.slice(-5))
 		row.candle = { open: 100, high: 110, low: 88, close: 89, volume: 10 };
 	payload.data.push({
