@@ -1,6 +1,6 @@
 import { redPriceSource, tealPriceSource } from './independentAnchoredVwap.js';
 
-export const MIN_VISIBLE_VWAP_CANDLES = 17;
+export const MIN_VISIBLE_VWAP_CANDLES = 36;
 
 const validBar = (bar) =>
 	bar &&
