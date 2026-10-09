@@ -6,6 +6,7 @@ import { toEpochMilliseconds } from '../shared/timestamp.js';
 import { CHART_HISTORY_MINUTES, PRICE_HISTORY_MINUTES } from './retention.js';
 import { CalendarBands } from '../indicators/calendarBands.js';
 import { RollingBands } from '../indicators/rollingBands.js';
+import { rollingCvd } from '../indicators/rollingCvd.js';
 
 /**
  * Canonical minute data. History is replaceable; live patches contain only fields
@@ -36,6 +37,8 @@ export class MarketDataStore {
 		this.calendarBands = null;
 		this.rollingBands = null;
 		this.bandSessionAnchor = undefined;
+		/** @type {Map<number, import('./types').MarketBar>} */
+		this.cvdHistory = new Map();
 	}
 
 	beginConnection() {
@@ -73,11 +76,19 @@ export class MarketDataStore {
 		});
 		this.rollingBands = new RollingBands();
 		this.aggregates = new Map();
-		for (const bar of aggregateCandles(minutes, this.timeframe)) {
-			// Warm the rolling moments with older prices before exposing any chart candles.
+		const history = aggregateCandles(minutes, this.timeframe);
+		this.cvdHistory = new Map(history.map((bar) => [bar.time, bar]));
+		const cvd = rollingCvd(history);
+		for (const [index, bar] of history.entries()) {
+			// Warm both rolling indicators before exposing any chart candles.
 			const rollingBands = this.rollingBands.update(bar);
 			if (bar.time < this.displayStart) continue;
-			this.aggregates.set(bar.time, { ...bar, ...this.calendarBands.update(bar), rollingBands });
+			this.aggregates.set(bar.time, {
+				...bar,
+				...this.calendarBands.update(bar),
+				rollingBands,
+				rollingCvd: cvd[index]
+			});
 		}
 		return { kind: 'replace', bars: this.bars };
 	}
@@ -170,12 +181,14 @@ export class MarketDataStore {
 		if (this.prune()) return this.rebuild();
 		// Rebuild only the bucket affected by this update (including old corrections).
 		const start = getIntervalStart(time, this.timeframe);
-		// A price/volume correction changes all subsequent VWAPs. OI or other indicator
-		// updates do not affect band weights and can retain the cached band values.
+		// Price/volume and CVD corrections affect subsequent rolling results. Other
+		// indicators can retain their cached band and CVD snapshots.
 		if (
 			!this.calendarBands ||
 			(start < this.calendarBands.lastTime &&
-				(message.type === 'candle' || !this.calendarBands.values.has(start)))
+				(message.type === 'candle' ||
+					message.type === 'cvd' ||
+					!this.calendarBands.values.has(start)))
 		)
 			return this.rebuild();
 		const end = start + TIMEFRAMES[this.timeframe] * 1000;
@@ -196,6 +209,12 @@ export class MarketDataStore {
 			start >= this.rollingBands.lastTime
 				? this.rollingBands.update(bar)
 				: this.rollingBands.values.get(start);
+		this.cvdHistory.set(start, bar);
+		// Only the latest CVD score changes on a live replacement. Older corrections rebuild above.
+		bar.rollingCvd =
+			message.type === 'cvd' || message.type === 'candle' || !this.aggregates.has(start)
+				? rollingCvd([...this.cvdHistory.values()]).at(-1)
+				: this.aggregates.get(start).rollingCvd;
 		this.aggregates.set(start, bar);
 		return { kind: 'update', bars: [bar] };
 	}

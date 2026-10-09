@@ -240,3 +240,26 @@ test('gradient background fills the panel height before the thin OI line', () =>
 	indicator.updateScores();
 	assert.equal(indicator.results.at(-1).score, 0);
 });
+
+test('CVD coverage counts expire missing and partial samples without claiming complete warmup', () => {
+	const bars = Array.from({ length: 7 }, (_, i) => ({
+		...candle(i * 60000, 1),
+		deltaComplete: true
+	}));
+	bars[1].perpDelta = null;
+	bars[2].deltaComplete = false;
+	const results = rollingCvd(bars, 3);
+	assert.equal(results[1].score, null);
+	assert.deepEqual(
+		results.map((r) => [r.windowCount, r.sampleCount, r.partial]),
+		[
+			[1, 1, true],
+			[2, 1, true],
+			[3, 2, true],
+			[3, 2, true],
+			[3, 3, true],
+			[3, 3, false],
+			[3, 3, false]
+		]
+	);
+});

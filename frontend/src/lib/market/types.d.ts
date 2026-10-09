@@ -17,6 +17,7 @@ export interface OpenInterestOhlc {
 }
 
 export interface MarketBar extends Candle {
+	rollingCvd?: ReturnType<typeof import('../indicators/rollingCvd.js').rollingCvd>[number] | null;
 	rollingBands?: {
 		vwap: number | null;
 		bandStd: number | null;

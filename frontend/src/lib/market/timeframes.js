@@ -119,8 +119,10 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		if (
 			aggregate.time < latestBucket &&
 			aggregate.lastMinute < aggregate.time + TIMEFRAMES[targetTimeframe] * 1000 - 60_000
-		)
+		) {
 			aggregate.bandInputPartial = true;
+			aggregate.deltaComplete = false;
+		}
 		delete aggregate.lastMinute;
 	}
 	return Array.from(grouped.values()).sort((left, right) => left.time - right.time);

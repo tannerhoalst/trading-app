@@ -45,7 +45,10 @@ export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 			this.cachedRevision !== undefined
 		)
 			return;
-		this.results = rollingCvd(this.dataSeries?.bars ?? []);
+		const bars = this.dataSeries?.bars ?? [];
+		// Store snapshots include hidden trade-flow history; never renormalize them after clipping.
+		const fallback = bars.some((bar) => !bar.rollingCvd) ? rollingCvd(bars) : [];
+		this.results = bars.map((bar, index) => bar.rollingCvd ?? fallback[index]);
 		this.cachedSeries = this.dataSeries;
 		this.cachedRevision = this.dataSeries?.revision;
 	}

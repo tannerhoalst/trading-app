@@ -213,3 +213,111 @@ test('display advances after fourteen days even when the hidden price buffer is 
 	assert.equal(store.bars.length, 4032);
 	assert.equal(store.minutes.size, count + 5);
 });
+
+test('hidden CVD context warms every displayed 5m score, survives corrections and reaches the renderer', async () => {
+	const { aggregateCandles } = await import('../src/lib/market/timeframes.js');
+	const { DataSeries } = await import('../src/lib/chart/core/DataSeries.js');
+	const { OpenInterestCvdRenderer } =
+		await import('../src/lib/chart/renderers/OpenInterestCvdRenderer.js');
+	const count = 19 * 24 * 60 + 5;
+	for (let alignment = 0; alignment < 5; alignment++) {
+		const store = new MarketDataStore();
+		const rows = Array.from({ length: count }, (_, i) =>
+			row(i + alignment, 100, (Math.floor((i + alignment) / 5) % 11) - 5)
+		);
+		store.applyHistory(rows);
+		const expected = () =>
+			rollingCvd(
+				aggregateCandles(
+					[...store.minutes.values()].sort((a, b) => a.time - b.time),
+					store.timeframe
+				)
+			).filter((r) => r.time >= store.displayStart);
+		assert.deepEqual(
+			store.bars.map((b) => b.rollingCvd),
+			expected()
+		);
+		assert.ok(
+			store.bars.every(
+				(b) =>
+					b.rollingCvd.windowCount === 1440 &&
+					b.rollingCvd.sampleCount === 1440 &&
+					!b.rollingCvd.partial
+			)
+		);
+		const first = store.bars[0];
+		assert.notEqual(first.rollingCvd.score, 0); // Display-only normalization would incorrectly start neutral.
+		assert.equal(rollingCvd(store.bars)[0].score, 0);
+		// Independently normalize the first displayed value using the hidden five-day delta path.
+		const window = aggregateCandles([...store.minutes.values()], '5m').filter(
+			(b) => b.time >= first.time - 1439 * 300000 && b.time <= first.time
+		);
+		let sum = 0;
+		const path = window.map((b) => (sum += b.perpDelta - b.spotDelta));
+		const lo = Math.min(...path),
+			hi = Math.max(...path);
+		assert.equal(first.rollingCvd.score, (2 * (path.at(-1) - lo)) / (hi - lo) - 1);
+		const prior = first.rollingCvd.score;
+		const hiddenMinute = (first.time - start) / 60000 - 5;
+		assert.equal(store.applyMessage(delta(hiddenMinute, 1e6)).kind, 'replace');
+		assert.notEqual(store.bars[0].rollingCvd.score, prior);
+		assert.deepEqual(
+			store.bars.map((b) => b.rollingCvd),
+			expected()
+		);
+		// Displayed historical corrections must refresh subsequent scores, not only their own bucket.
+		assert.equal(store.applyMessage(delta(hiddenMinute + 10, -1e6)).kind, 'replace');
+		assert.deepEqual(
+			store.bars.map((b) => b.rollingCvd),
+			expected()
+		);
+		const series = new DataSeries();
+		series.loadBars(store.bars);
+		const renderer = new OpenInterestCvdRenderer();
+		renderer.setDataSeries(series);
+		renderer.updateScores();
+		assert.deepEqual(renderer.results, expected());
+		// A forming-candle replacement carries the warmed snapshot through DataSeries.addBar.
+		const update = store.applyMessage(delta(count + alignment - 1, 33));
+		assert.equal(update.kind, 'update');
+		for (const b of update.bars) series.addBar(b);
+		renderer.updateScores();
+		assert.deepEqual(renderer.results, expected());
+		const before = store.bars.at(-1).rollingCvd;
+		store.applyMessage(delta(count + alignment - 1, 33));
+		assert.deepEqual(store.bars.at(-1).rollingCvd, before);
+		for (let i = 0; i < 5; i++) {
+			store.applyMessage(candle(count + alignment + i, 100));
+			store.applyMessage(delta(count + alignment + i, 1));
+		}
+		assert.deepEqual(
+			store.bars.map((b) => b.rollingCvd),
+			expected()
+		);
+		assert.ok(store.bars.every((b) => b.rollingCvd.sampleCount === 1440));
+		store.setTimeframe('1m');
+		assert.deepEqual(
+			store.bars.map((b) => b.rollingCvd),
+			expected()
+		);
+		store.setTimeframe('5m');
+		assert.deepEqual(
+			store.bars.map((b) => b.rollingCvd),
+			expected()
+		);
+	}
+});
+
+test('price-only hidden history cannot count as observed CVD warmup', () => {
+	const store = new MarketDataStore();
+	const rows = Array.from({ length: 19 * 24 * 60 + 5 }, (_, i) => row(i));
+	for (const r of rows.slice(0, 5 * 24 * 60 + 5)) r.trade_delta = null;
+	store.applyHistory(rows);
+	const first = store.bars[0].rollingCvd;
+	assert.equal(first.windowCount, 1440);
+	assert.equal(first.sampleCount, 1);
+	assert.equal(first.partial, true);
+	assert.equal(first.score, 0);
+	assert.equal(store.bars[1439].rollingCvd.sampleCount, 1440);
+	assert.equal(store.bars[1439].rollingCvd.partial, false);
+});

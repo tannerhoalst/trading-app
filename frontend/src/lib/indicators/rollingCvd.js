@@ -57,6 +57,8 @@ export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 	const maximum = [];
 	let minHead = 0;
 	let maxHead = 0;
+	let sampleCount = 0;
+	let incompleteCount = 0;
 	const results = [];
 	for (let index = 0; index < bars.length; index++) {
 		const bar = bars[index];
@@ -68,6 +70,14 @@ export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 		const difference = available ? perpCvd - spotCvd : null;
 		raw.push(difference);
 		const cutoff = index - windowBars;
+		if (available) {
+			sampleCount++;
+			if (bar.deltaComplete !== true) incompleteCount++;
+		}
+		if (cutoff >= 0 && raw[cutoff] !== null) {
+			sampleCount--;
+			if (bars[cutoff].deltaComplete !== true) incompleteCount--;
+		}
 		// Expire extrema, not the cumulative sums. Their arbitrary starting offset
 		// cancels from (raw - min) / (max - min).
 		while (minHead < minimum.length && minimum[minHead] <= cutoff) minHead++;
@@ -97,7 +107,10 @@ export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 			maxD,
 			score,
 			previousMinD,
-			previousMaxD
+			previousMaxD,
+			windowCount: Math.min(index + 1, windowBars),
+			sampleCount,
+			partial: sampleCount < windowBars || incompleteCount > 0
 		});
 	}
 	return results;

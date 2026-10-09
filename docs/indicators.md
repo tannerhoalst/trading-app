@@ -70,9 +70,20 @@ immediately without a warm-up label; candle slots with missing observations coun
 1,440-candle limit but do not contribute extrema, and have no background. Live updates replace
 absolute minute deltas to avoid double-counting.
 Scores use only observations through the candle being colored; panning, zooming, and future
-extremes do not rescale earlier scores. Chart display retention and indicator backfill remain fourteen days.
-Older candles use whatever preceding data is available within that retained history. At 1h,
-fourteen days provides about 336 candles, so the indicator uses those without waiting for 1,440.
+extremes do not rescale earlier scores. The chart displays fourteen days, but the canonical store
+retains nineteen days plus five minutes of price and trade-flow context. CVD scores are calculated
+on the full timeframe-aggregated history **before** the hidden prefix is removed, and those
+snapshots are passed through to the OI background renderer. With available trade-flow inputs,
+every displayed 5m candle therefore has 1,440 observations, including the oldest displayed candle.
+Live replacements, corrections to hidden or displayed deltas, and timeframe changes refresh these
+snapshots. The renderer does not renormalize them against only displayed candles.
+
+Each CVD snapshot includes `windowCount`, `sampleCount` (finite spot/perp pairs), and `partial`.
+Missing pairs never count as warmup data; a partial candle makes its containing window partial.
+Archive reconstruction retains its conservative partial-coverage flag even when all required
+feeds are present. Partial scores remain usable while archives load, and missing observations
+remain blank; downloading prices alone does not complete CVD warmup. At higher timeframes,
+the same retained history may not supply a full 1,440-candle window for every displayed candle.
 
 **Adaptations from the PDF:** its sources are Bybit perpetuals and Bitstamp spot, while this app
 keeps its four-venue spot/perp aggregates in matching quote-notional units. The PDF does not specify
@@ -402,7 +413,9 @@ false open-interest activity. The point of control and value area use absolute O
 Startup automatically downloads about nineteen days of price candles without delaying live
 collection. Five days plus one 5m alignment bucket are hidden warmup context for the displayed
 fourteen-day chart. The backend snapshot and frontend canonical minute store retain that whole
-price range, while aggregate indicators are still backfilled over fourteen days. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
+range. Spot/perpetual trade-flow backfill uses the same nineteen-day-plus-five-minute range,
+rounded outward to whole archive hours, so hidden CVD context is restored as well. Other
+indicator archives (OI, funding, liquidations) remain limited to fourteen days. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
 configuration omits the setting. Set it to `false` to collect locally only.
 
 | Indicator | Historical input |
@@ -420,10 +433,11 @@ No API key or Python installation is required. Files publish approximately 15 mi
 hour closes, so a fresh installation can initially have a gap between archived and live data.
 The worker retries missing and newly published hours every 15 minutes. It processes newer hours
 first, progressively refreshes the chart, and limits requests to at most 50/minute. Downloading a
-full two weeks involves thousands of requests and can take several hours depending on network
+fourteen displayed days plus the hidden trade-flow warmup involves thousands of requests and can take several hours depending on network
 speed and archive availability.
 Restarting reuses the summaries in `<data_dir>/indicator-backfill-v1`; raw archive trades are not
-retained. Old cache hours expire as the fourteen-day window advances.
+retained. Old cache hours expire as the extended CVD retention window advances. Already cached trade-flow
+hours are reused; older OI, funding and liquidation files are not required for CVD reconstruction.
 
 Validation checks instrument names, timestamp units and bounds, finite positive prices/sizes,
 aggressor sides, duplicate/conflicting trade IDs, OKX contract units against its instrument

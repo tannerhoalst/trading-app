@@ -1,4 +1,4 @@
-//! Bounded, resumable reconstruction of the trailing fortnight from public hourly archives.
+//! Bounded, resumable reconstruction of displayed indicators and hidden CVD warmup history.
 //! Archive data never enters the live collectors or their cumulative trade counters.
 use crate::domain::HistoricalMoment;
 
@@ -9,6 +9,7 @@ use crate::{
         Candle, DataProvenance, DeviationBand, MetricSource, OpenInterestOhlc, TotalData,
         TradeDelta,
     },
+    storage::minute_buffer::PRICE_HISTORY_MINUTES,
 };
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -43,6 +44,7 @@ use cache::read_cache;
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 const BACKFILL_WINDOW: u64 = 14 * 24 * HOUR;
+const TRADE_BACKFILL_WINDOW: u64 = PRICE_HISTORY_MINUTES as u64 * MINUTE;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_VERSION: u8 = 2;
 type Result<T> = std::result::Result<T, String>;
@@ -124,6 +126,15 @@ fn sources() -> Vec<Source> {
         }
     }
     result
+}
+
+fn source_start(now: u64, kind: Kind) -> u64 {
+    let window = if kind == Kind::Trades {
+        TRADE_BACKFILL_WINDOW
+    } else {
+        BACKFILL_WINDOW
+    };
+    now.saturating_sub(window) / HOUR * HOUR
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -388,7 +399,7 @@ async fn worker(ctx: Arc<MarketContext>) {
                 }
             }
         };
-        let start = (now.saturating_sub(BACKFILL_WINDOW) / HOUR) * HOUR;
+        let start = source_start(now, Kind::Trades);
         let end = now.saturating_sub(15 * MINUTE) / HOUR * HOUR;
         files.retain(|(hour, _), _| *hour >= start);
         let cache_directory = directory.clone();
@@ -401,19 +412,23 @@ async fn worker(ctx: Arc<MarketContext>) {
             Ok(cached) => files.extend(cached),
             Err(error) => tracing::warn!(%error, "archive cache scan failed"),
         }
+        let sources = sources();
+        files.retain(|(hour, index), _| *hour >= source_start(now, sources[*index].kind));
         publish(&ctx, &files, start, end).await;
         let local_hours = complete_local_hours(&ctx.buffer.lock().await.get_all_data());
         tracing::info!(
             cached_files = files.len(),
-            "backfilling fourteen days of indicators; live collection continues"
+            "backfilling fourteen displayed days plus hidden CVD warmup; live collection continues"
         );
-        let sources = sources();
         let mut failures = SourceFailures::new(sources.len());
         let mut failed_requests = 0;
         for offset in (0..((end - start) / HOUR)).rev() {
             let hour = start + offset * HOUR;
             let mut changed = false;
             for (index, spec) in sources.iter().enumerate() {
+                if hour < source_start(now, spec.kind) {
+                    continue;
+                }
                 // The profile is not persisted at tick resolution, so even complete local
                 // minutes still need historical perp prices/OI for its sampled reconstruction.
                 if local_hours.get(&hour) == Some(&60)

@@ -621,3 +621,43 @@ async fn live_archive_smoke() {
     assert!(funding >= 45);
     assert!(moments.len() >= 40);
 }
+
+#[test]
+fn cvd_archive_range_covers_hidden_5m_warmup_without_expanding_other_sources() {
+    for minute in 0..60 {
+        let now = TIME + 30 * 24 * HOUR + minute * MINUTE;
+        let first_visible = (now - (14 * 24 * 60 - 1) * MINUTE) / (5 * MINUTE) * (5 * MINUTE);
+        let needed = first_visible - 1_439 * 5 * MINUTE;
+        for spec in sources() {
+            let start = source_start(now, spec.kind);
+            assert_eq!(start % HOUR, 0);
+            if spec.kind == Kind::Trades {
+                assert!(start <= needed);
+                assert!(now - start >= PRICE_HISTORY_MINUTES as u64 * MINUTE);
+            } else {
+                assert_eq!(start, (now - BACKFILL_WINDOW) / HOUR * HOUR);
+            }
+        }
+    }
+}
+
+#[test]
+fn hidden_cvd_archives_survive_cache_reload_and_reconstruct_without_oi_or_funding() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = TIME + 18 * 24 * HOUR;
+    for ((hour, index), summary) in complete_files() {
+        if sources()[index].kind == Kind::Trades {
+            save_cache(&cache_path(dir.path(), hour, index), &summary).unwrap();
+        }
+    }
+    let start = source_start(now, Kind::Trades);
+    let files = cache::read_available(dir.path(), start, now, 1.0, &BTreeSet::new());
+    assert_eq!(files.len(), 8);
+    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
+    let (rows, _) = reconstruct(&[row(TIME)], &files, settings, 2.5, start, now);
+    let delta = rows[0].trade_delta.unwrap();
+    assert_eq!(delta.perp, 800.0);
+    assert_eq!(delta.spot, -800.0);
+    assert!(rows[0].derivatives.funding_rate.is_none());
+    assert!(rows[0].open_interest_ohlc.is_none());
+}
