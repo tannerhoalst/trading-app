@@ -39,23 +39,23 @@ test('same-sign scores preserve center brightness and hold the outer half-candle
 			width: 40,
 			height: 100,
 			stops: [
-				{ x: 0, color: [11.475, 4.838, 5.456] },
-				{ x: 10, color: [11.475, 4.838, 5.456] },
-				{ x: 30, color: [91.8, 38.7, 43.65] },
-				{ x: 40, color: [91.8, 38.7, 43.65] }
+				{ x: 0, color: [13, 2, 3] },
+				{ x: 10, color: [13, 2, 3] },
+				{ x: 30, color: [104, 16, 24] },
+				{ x: 40, color: [104, 16, 24] }
 			]
 		}
 	]);
 });
 
-test('unequal red/teal scores cross black at the interpolated zero rather than the midpoint', () => {
+test('unequal red/cyan scores cross black at the interpolated zero rather than the midpoint', () => {
 	const stops = render([0.25, -1])[0].stops;
 	assert.deepEqual(stops, [
-		{ x: 0, color: [11.475, 4.838, 5.456] },
-		{ x: 10, color: [11.475, 4.838, 5.456] },
+		{ x: 0, color: [13, 2, 3] },
+		{ x: 10, color: [13, 2, 3] },
 		{ x: 14, color: [0, 0, 0] },
-		{ x: 30, color: [30.15, 68.85, 74.25] },
-		{ x: 40, color: [30.15, 68.85, 74.25] }
+		{ x: 30, color: [32, 98, 110] },
+		{ x: 40, color: [32, 98, 110] }
 	]);
 	assert.deepEqual(render([-0.25, 1])[0].stops[2], { x: 14, color: [0, 0, 0] });
 });

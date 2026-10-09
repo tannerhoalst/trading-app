@@ -123,7 +123,7 @@ test('outer-band wicks qualify without CVD, but strong CVD alone cannot trigger'
 		bar(103, noCvd)
 	]);
 	assert.equal(result.redAnchor.index, 1);
-	assert.equal(result.redAnchor.confirmedIndex, 2);
+	assert.equal(result.redAnchor.confirmedIndex, 1); // The wick itself rejected before closing.
 	assert.equal(result.redAnchor.triggerCvdScore, null);
 	const inside = detectIndependentAnchors([100, 102, 101, 104, 100].map((p) => bar(p)));
 	assert.equal(inside.redAnchors.length, 1);
@@ -293,6 +293,134 @@ test('empty and wholly invalid history do not produce anchors', () => {
 		assert.equal(result.redAnchor, null);
 		assert.equal(result.tealAnchor, null);
 	}
+});
+
+test('live excursion previews track the extreme without changing established anchors', () => {
+	const renderer = new IndependentAnchoredVwapRenderer();
+	const bars = [bar(100), bar(112)];
+	const first = renderer.calculate(bars);
+	assert.equal(first.redAnchor.index, 0);
+	assert.equal(first.livePreviews[0].status, 'watch');
+	assert.equal(first.livePreviews[0].index, 1);
+	assert.equal(first.livePreviews[0].values[1], 112);
+	bars[1] = bar(114);
+	const moved = renderer.calculate(bars);
+	assert.equal(moved.livePreviews[0].extremePrice, 114);
+	assert.equal(moved.redAnchor.index, 0);
+});
+
+test('intrabar rejection can withdraw and only commits when the candle closes', () => {
+	const renderer = new IndependentAnchoredVwapRenderer();
+	const bars = [bar(100), bar(112), bar(104, { high: 108, low: 103 })];
+	const ready = renderer.calculate(bars);
+	assert.equal(ready.livePreviews[0].status, 'rejection');
+	assert.equal(ready.redAnchor.index, 0);
+	bars[2].close = 107;
+	assert.equal(renderer.calculate(bars).livePreviews[0].status, 'watch');
+	bars[2].close = 104;
+	const closed = renderer.calculate([...bars, bar(103)]);
+	assert.equal(closed.redAnchor.index, 1);
+	assert.equal(closed.redAnchor.confirmedIndex, 2);
+	assert.equal(closed.livePreviews.length, 0);
+});
+
+test('same-candle rejection previews work on both sides without requiring another candle', () => {
+	for (const [side, candle] of [
+		['red', bar(104, { high: 112, low: 103 })],
+		['teal', bar(96, { low: 88, high: 97 })]
+	]) {
+		const bars = [bar(100), candle];
+		const preview = calculateIndependentVwapSignals(bars, 1);
+		assert.equal(preview.livePreviews[0].side, side);
+		assert.equal(preview.livePreviews[0].status, 'rejection');
+		assert.equal(preview[`${side}Anchor`].initial, true);
+		const closed = calculateIndependentVwapSignals(bars);
+		assert.equal(closed[`${side}Anchor`].confirmedIndex, 1);
+	}
+});
+
+test('a moving band or a marginal cross cannot confirm the frozen rejection threshold', () => {
+	const bars = [bar(100), bar(112)];
+	const widerBands = { upperBand: 122, innerUpperBand: 111 };
+	assert.equal(detectIndependentAnchors([...bars, bar(110, widerBands)]).redAnchor.index, 0);
+	assert.equal(detectIndependentAnchors([...bars, bar(104.9)]).redAnchor.index, 0);
+	assert.equal(detectIndependentAnchors([...bars, bar(104.5)]).redAnchor.index, 1);
+});
+
+test('stale candidates expire instead of treating an unrelated later move as a rejection', () => {
+	const bars = [bar(100), bar(112), ...Array.from({ length: 12 }, () => bar(109))];
+	const result = detectIndependentAnchors([...bars, bar(104)]);
+	assert.equal(result.redAnchor.index, 0);
+	assert.equal(result.pendingAnchors.length, 0);
+});
+
+test('live CVD corrections invalidate a preview without any change in OHLCV', () => {
+	const renderer = new IndependentAnchoredVwapRenderer();
+	const bars = [bar(100), bar(108, { deltaComplete: false })];
+	assert.equal(renderer.calculate(bars).livePreviews.length, 0);
+	bars[1].deltaComplete = true;
+	assert.equal(renderer.calculate(bars).livePreviews[0].status, 'watch');
+	bars[1].perpDelta = -100;
+	assert.equal(renderer.calculate(bars).livePreviews.length, 0);
+});
+
+test('repeated rejection wicks require a full return inside before another setup', () => {
+	const wick = () => bar(104, { high: 112, low: 103 });
+	const repeated = [bar(100), wick(), wick(), wick()];
+	assert.equal(detectIndependentAnchors(repeated).redAnchors.length, 2);
+	const rearmed = detectIndependentAnchors([...repeated, bar(100), wick()]);
+	assert.deepEqual(
+		rearmed.redAnchors.map((anchor) => anchor.index),
+		[0, 1, 5]
+	);
+});
+
+test('missing live inputs and calendar resets cancel previews', () => {
+	for (const fields of [{ volume: 0 }, { vwap: null }, { bandSessionStart: 2 }]) {
+		const bars = [
+			bar(100, { bandSessionStart: 1 }),
+			bar(112, { bandSessionStart: 1 }),
+			bar(104, { bandSessionStart: 1, ...fields })
+		];
+		const result = calculateIndependentVwapSignals(bars, 2);
+		assert.equal(result.livePreviews.length, 0);
+		assert.equal(result.redAnchor.index, 0);
+	}
+});
+
+test('confirmed decisions are prefix-causal and live updates never rewrite them', () => {
+	const bars = excursionBars();
+	const complete = detectIndependentAnchors(bars);
+	for (let length = 1; length <= bars.length; length++) {
+		const prefix = calculateIndependentVwapSignals(bars.slice(0, length), length - 1);
+		for (const side of ['red', 'teal']) {
+			const actual = prefix[`${side}Anchors`].filter((anchor) => !anchor.initial);
+			const expected = complete[`${side}Anchors`].filter(
+				(anchor) => !anchor.initial && anchor.confirmedIndex < length - 1
+			);
+			assert.deepEqual(actual, expected);
+		}
+	}
+});
+
+test('the visible confirmation marker uses availability time, not the backdated anchor', () => {
+	const renderer = new IndependentAnchoredVwapRenderer();
+	const signalIndices = [];
+	renderer.renderSignalMarker = (_ctx, index) => signalIndices.push(index);
+	const ctx = { setLineDash() {}, beginPath() {}, arc() {}, stroke() {} };
+	renderer.renderMarkers(
+		ctx,
+		[{ index: 1, confirmedIndex: 3 }],
+		excursionBars(),
+		0,
+		4,
+		{ indexToX: (index) => index },
+		{ priceToY: (price) => price },
+		{ y: 0 },
+		'#fff',
+		'red'
+	);
+	assert.deepEqual(signalIndices, [3]);
 });
 
 test('colored lines break at each independent restart instead of connecting vertically', () => {

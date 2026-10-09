@@ -6,18 +6,24 @@ export const INDICATOR_PALETTE = {
 	blue: '#0066ff'
 };
 
-// Dedicated low-intensity colors for the CVD backdrop; foreground traces keep their palette.
+// A shared blood red / cool cyan pair, subdued against the pure-black chart.
+export const SIGNAL_PALETTE = {
+	red: '#d02030',
+	cyan: '#40c4dc',
+	opacity: 0.5
+};
+
 export const CVD_BACKGROUND_STYLE = {
-	positiveColor: '#cc5661',
-	negativeColor: '#4399a5',
-	maxOpacity: 0.45,
+	positiveColor: SIGNAL_PALETTE.red,
+	negativeColor: SIGNAL_PALETTE.cyan,
+	maxOpacity: SIGNAL_PALETTE.opacity,
 	intensityPower: 1.5
 };
 
 export const FUNDING_FILL_STYLE = {
-	positiveColor: '#43956a',
-	negativeColor: '#cc5661',
-	maxOpacity: 0.4,
+	positiveColor: SIGNAL_PALETTE.cyan,
+	negativeColor: SIGNAL_PALETTE.red,
+	maxOpacity: SIGNAL_PALETTE.opacity,
 	fadePower: 2
 };
 

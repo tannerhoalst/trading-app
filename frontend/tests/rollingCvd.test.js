@@ -84,20 +84,20 @@ test('flat paths, one-sided paths, and subdued background opacity', () => {
 	assert.equal(rollingCvd([candle(0, 0, 3)])[0].score, 0);
 	assert.equal(rollingCvd([candle(0, 0), candle(DAY, -3)])[1].score, -1);
 	assert.equal(rollingCvd([candle(0, 0), candle(DAY, 3)])[1].score, 1);
-	assert.equal(imbalanceColor(1), 'rgba(204, 86, 97, 0.45)');
+	assert.equal(imbalanceColor(1), 'rgba(208, 32, 48, 0.5)');
 	for (const score of [0, null, NaN, Infinity]) {
 		assert.equal(imbalanceColor(score), 'rgba(0, 0, 0, 0)');
 	}
 	for (const magnitude of [0.25, 0.5, 0.6, 0.7, 0.8, 0.9]) {
 		for (const sign of [-1, 1]) {
 			const color = imbalanceColor(sign * magnitude);
-			assert.ok(color.startsWith(sign > 0 ? 'rgba(204, 86, 97, ' : 'rgba(67, 153, 165, '));
+			assert.ok(color.startsWith(sign > 0 ? 'rgba(208, 32, 48, ' : 'rgba(64, 196, 220, '));
 			const opacity = Number(color.slice(color.lastIndexOf(',') + 1, -1));
-			assert.ok(opacity > 0 && opacity < 0.45 * magnitude);
+			assert.ok(opacity > 0 && opacity < 0.5 * magnitude);
 		}
 	}
-	assert.equal(imbalanceColor(0.25), 'rgba(204, 86, 97, 0.05625)');
-	assert.equal(imbalanceColor(-1), 'rgba(67, 153, 165, 0.45)');
+	assert.equal(imbalanceColor(0.25), 'rgba(208, 32, 48, 0.0625)');
+	assert.equal(imbalanceColor(-1), 'rgba(64, 196, 220, 0.5)');
 	assert.equal(imbalanceColor(2), imbalanceColor(1));
 	assert.equal(imbalanceColor(-2), imbalanceColor(-1));
 });

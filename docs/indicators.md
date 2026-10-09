@@ -15,8 +15,8 @@ below. Price-chart overlays remain available.
 Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 
 The OI, tape-speed, and funding panes use white `#FFFFFF` traces. Their current-value boxes
-match the chart blue `#1E3A8A`, with solid outlines, 45% opacity fills, and white text. Funding retains its muted green/red gradient fill.
-The CVD background uses muted red `#CC5661` / teal `#4399A5` for positive / negative scores.
+match the chart blue `#1E3A8A`, with solid outlines, 45% opacity fills, and white text. Funding retains its muted cyan/red gradient fill.
+The CVD background uses blood red `#D02030` / cyan `#40C4DC` for positive / negative scores.
 
 The fixed monochrome candle style uses filled white `#FFFFFF` bodies for closes above the open,
 filled gray `#808080` bodies for closes below the open, and matching one-physical-pixel wicks.
@@ -77,8 +77,8 @@ fourteen days provides about 336 candles, so the indicator uses those without wa
 **Adaptations from the PDF:** its sources are Bybit perpetuals and Bitstamp spot, while this app
 keeps its four-venue spot/perp aggregates in matching quote-notional units. The PDF does not specify
 base versus quote volume units, a flat-range fallback, or background opacity. Here positive scores
-use muted red (`#cc5661`), negative scores use teal (`#4399a5`), and display opacity is
-`0.45 × abs(score)^1.5` with zero transparent. The 45% maximum and nonlinear intensity curve
+use blood red (`#d02030`), negative scores use cyan (`#40c4dc`), and display opacity is
+`0.5 × abs(score)^1.5` with zero transparent. The 50% maximum and nonlinear intensity curve
 are visual approximations chosen to resemble the supplied reference screenshot, not formulas
 specified by the PDF. Weak scores fade toward black; extreme scores remain subdued behind OI.
 The full-height background blends the mapped colors between candle centers, preserving each
@@ -121,9 +121,9 @@ minute, never previously completed minutes. Larger chart candles use their closi
 estimate, so historical candles are not reweighted using today's OI. Historical OI is not inferred
 for periods before collection began.
 
-Funding is drawn as a one-physical-pixel white line. A muted green/red gradient fills only
-between the line and zero, reaching 40% opacity
-at zero and fading quadratically to transparent at each side's visible extreme (10% opacity halfway
+Funding is drawn as a one-physical-pixel white line. A muted cyan/red gradient fills only
+between the line and zero, reaching 50% opacity
+at zero and fading quadratically to transparent at each side's visible extreme (12.5% opacity halfway
 from zero to the extreme). Each side scales independently as the visible range changes. Missing observations break both
 the fill and trace. The axis shows percent per eight hours and includes zero in the visible range
 so the fill always has a true baseline. Rates can move between settlements; an implied
@@ -202,7 +202,7 @@ HLC3 VWAP formula. For each candle on the selected chart timeframe:
 
 The frontend computes the weighted population variance with Welford's online update. Outer bands
 are VWAP ± 2.5σ; inner bands are halfway out, at ±1.25σ. The existing Binance candle-volume series
-is quote notional (USD/USDT traded), and that same convention is preserved here and in the red/teal
+is quote notional (USD/USDT traded), and that same convention is preserved here and in the red/cyan
 lines. This is volume weighting, but it is not a switch to base-BTC volume or to the PDF's Bitstamp
 price feed. No OI values or server OI-weighted band moments enter the displayed VWAP calculation.
 
@@ -234,39 +234,92 @@ can be calculated as soon as price candles with traded volume are available; his
 snapshots and raw OI moments are no longer required. Changing the weighting does not extend the
 fourteen-day price-history retention limit.
 
-The red and teal automatic anchored VWAP overlays use a separate candle-volume definition:
-red weights candle highs by volume, and teal weights candle lows by volume. Both initialize at
-the first valid closed candle (an unmarked seed). Restart candidates now follow band excursions,
+The red and cyan automatic anchored VWAP overlays use a separate candle-volume definition:
+red weights candle highs by volume, and cyan weights candle lows by volume. Both initialize at
+the first valid closed candle (an unmarked seed). The lines share the CVD/funding red-and-cyan
+palette at 50% opacity, with solid-color markers and text for readability. Dashed live previews
+retain their additional fade. Internal `teal` field names remain for compatibility. Restart candidates now follow band excursions,
 not loaded-history records or a fixed swing lookback:
 
-- Red qualifies when a closed candle's high touches/exceeds the outer upper band, or its close
+- Red qualifies when a candle's high touches/exceeds the outer upper band, or its latest price
   reaches/exceeds the inner upper band with a complete CVD observation scoring at least +0.5.
-- Teal qualifies when its low touches/falls below the outer lower band, or its close reaches/falls
+- Cyan qualifies when its low touches/falls below the outer lower band, or its latest price reaches/falls
   below the inner lower band with a complete CVD observation scoring at most -0.5.
 - CVD uses the same causal 1,440-bar normalized perp-minus-spot series as the OI background,
   before any display opacity/gradient. Outer-band touches do not require CVD availability.
-- During an excursion, track the highest high for red or lowest low for teal. Equal extremes
-  move the candidate to the latest matching candle. Confirm only when a later candle closes
-  back inside that side's inner band. This creates one anchor per confirmed excursion; another
-  excursion can qualify afterward even below an old high or above an old low.
+- During an excursion, track the highest high for red or lowest low for cyan. Equal extremes
+  move the candidate to the latest matching candle. Freeze the inner-band rejection threshold at
+  the original trigger, with a 0.1-standard-deviation buffer toward the center (standard deviation
+  is the outer-band width divided by five). Once the trigger candle closes, expanding bands alone
+  cannot confirm the candidate. If the trigger is on the forming candle itself, its threshold is
+  provisional along with that candle's band values.
+- A close beyond that frozen threshold confirms the rejection. A same-candle or new-extreme
+  rejection also requires a close in the lower half of the candle for red, or upper half for cyan.
+  This permits a rejection wick to confirm without waiting for another candle. Candidates expire
+  after 12 subsequent displayed candles. Following confirmation or expiry, a candle must return
+  entirely inside that side's inner band before a new excursion can qualify. This prevents repeated
+  rejection wicks in the same excursion from producing repeated signals.
+  The buffer and expiry are engineering defaults, not empirically optimized parameters.
 - Invalid prices/volume, unavailable or collapsed bands, and the selected band-period change cancel
   pending excursions. The first candle of a new band session cannot trigger an anchor. Previously
   confirmed VWAPs continue through the reset. The explicit period start (or configured weekly
   origin and `bandTime` on 5m) is shared with band rendering, including resets inside aggregated candles.
 
-The forming candle contributes to active VWAPs but cannot establish or confirm an anchor.
-Each confirmed excursion retains its completed line segment and a matching dot at its extreme.
-Segments stop before the next same-color anchor, with no connecting jump. Confirmation has a
-variable delay: only after the return inside the inner band is the segment drawn back to the
-extreme candle. That dot was not available at the extreme in real time. Detection exposes
-`confirmedIndex`, `triggerIndex`, `trigger`, and `triggerCvdScore` alongside the anchor index.
-Loading earlier history or correcting price, band, or CVD observations may revise anchors.
+The forming candle is evaluated on every received data update. Its separate dashed anchored VWAP
+and hollow triangle are provisional: `BUY/SELL WATCH · LIVE` identifies an excursion;
+`BUY/SELL SETUP · LIVE` identifies a rejection that currently meets the conditions. It may move,
+return to watch, or disappear before close. A watch is not an entry, and a setup is not a measured
+probability of success. Existing confirmed VWAPs continue while a preview is active.
+
+When the next candle arrives, the preceding candle becomes closed and its qualifying anchor is
+committed. A filled triangle is plotted on the confirmation candle; historical text is omitted to
+keep the live labels readable.
+The earlier anchor extreme has a small hollow circle to identify where the VWAP calculation starts;
+it is not the time an entry was available. Completed line segments are retained and stop before
+the next same-color anchor without a connecting jump. Their backdated section remains a reference,
+not a historical executable signal. Detection exposes `confirmedIndex`, `triggerIndex`, `trigger`,
+`triggerCvdScore`, and `reentryLevel`, plus separate `pendingAnchors` and `livePreviews`.
+Unchanged historical inputs produce prefix-causal confirmed decisions; loading earlier history
+or correcting price, band, or CVD observations can still revise them. The last displayed candle is
+treated as forming, so confirmation waits for the next candle update, including after a reconnect.
 
 This is an inferred visual approximation, not a recovered or performance-validated trading rule.
 The screenshot and PDF do not specify the author's restart condition. The PDF describes the
 band structure and normalized imbalance; the +0.5/-0.5 confluence thresholds and return-inside
 confirmation are explicit implementation choices. The chart now follows the PDF's HLC3 volume
 weighting, but feed, volume-unit and history differences can still prevent an exact visual match.
+
+### Improving signal quality: research priorities
+
+Live price/high/low changes necessarily allow provisional signals to change. This is the same
+realtime-versus-historical distinction described in [TradingView's repainting documentation](https://www.tradingview.com/pine-script-docs/concepts/repainting/).
+No intrabar hit rate can be reconstructed faithfully from final candle OHLC alone.
+
+The following are hypotheses to evaluate, not additional filters silently enabled in the chart:
+
+1. **Order-flow reversal after extension.** Compare the existing normalized perp-minus-spot regime
+   with fresh, complete-coverage spot/perp signed-flow changes. Test whether failing aggression or
+   divergence improves rejection quality; a positive normalized CVD level alone does not prove selling.
+2. **Trend context.** Compare reversal setups in flat versus strongly sloping calendar VWAP regimes,
+   using only prior observed values. Test a separate trend-following VWAP retest rule rather than
+   assuming every outer-band touch should reverse. Report the rejected opportunities as well as wins.
+3. **Participation and execution.** Evaluate complete-coverage BTC OI changes, tape activity, spread,
+   and available depth as separate additions. OI is not directional by itself. Missing venues must
+   remain missing, never interpreted as a sudden exit of positions.
+
+Record the actual intrabar first-seen, withdrawn, and confirmed events with observation timestamps,
+price, band/flow inputs and coverage before evaluating preview survival. Use longer synchronized
+price/volume, spot/perp delta and verified OI history spanning several market regimes. The local
+legacy minute archives do not establish the live preview's intrabar path or modern flow coverage.
+Partial monthly/quarterly/yearly band history must be labelled and evaluated separately.
+
+Compare the original close-only rule, this buffered live-preview rule, and each proposed addition
+one at a time on chronological held-out periods. Measure signal frequency, withdrawals, time to
+confirmation, favorable/adverse excursion and net expectancy after realistic fees/slippage;
+define exits and enter only after the signal was available. Never enter at the backdated extreme.
+Follow [the validation design](automated-trading/03-backtesting-and-validation.md) before claiming
+trading accuracy. Repeatedly selecting the best-looking historical variant risks
+[backtest overfitting](https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf).
 
 CVD, liquidation totals, and total open interest remain sums, not weighted averages.
 

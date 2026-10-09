@@ -112,13 +112,13 @@ test('white tape and funding traces retain the signed funding fill', async ({ pa
 		const countColors = (y, height) => {
 			const pixels = ctx.getImageData(0, y, canvas.width - 80 * dpr, height).data;
 			let white = 0;
-			let green = 0;
+			let cyan = 0;
 			for (let i = 0; i < pixels.length; i += 4) {
 				const [r, g, b] = pixels.slice(i, i + 3);
 				if (r > 100 && r === g && g === b) white++;
-				if (g > 10 && g > r * 1.8 && g > b * 1.3) green++;
+				if (g > 10 && g > r * 1.8 && b > r * 1.8) cyan++;
 			}
-			return { white, green };
+			return { white, cyan };
 		};
 		return {
 			middle: countColors(priceHeight + paneHeight, paneHeight),
@@ -126,8 +126,8 @@ test('white tape and funding traces retain the signed funding fill', async ({ pa
 		};
 	});
 	expect(pixels.middle.white).toBeGreaterThan(0);
-	expect(pixels.middle.green).toBe(0);
-	expect(pixels.bottom.green).toBeGreaterThan(0);
+	expect(pixels.middle.cyan).toBe(0);
+	expect(pixels.bottom.cyan).toBeGreaterThan(0);
 	expect(pixels.bottom.white).toBeGreaterThan(0);
 	expect(errors).toEqual([]);
 });
@@ -261,16 +261,12 @@ test('black axes, signed funding fill and deviation percentages render together'
 			(width - 80) * dpr,
 			canvas.height - fundingTop * dpr
 		).data;
-		let green = 0,
+		let cyan = 0,
 			red = 0,
 			grayAxis = 0;
 		for (let i = 0; i < pixels.length; i += 4) {
-			if (
-				pixels[i + 1] > 10 &&
-				pixels[i + 1] > pixels[i] * 1.8 &&
-				pixels[i + 1] > pixels[i + 2] * 1.3
-			)
-				green++;
+			if (pixels[i + 1] > 10 && pixels[i + 1] > pixels[i] * 1.8 && pixels[i + 2] > pixels[i] * 1.8)
+				cyan++;
 			if (pixels[i] > 10 && pixels[i] > pixels[i + 1] * 1.8 && pixels[i] > pixels[i + 2] * 1.8)
 				red++;
 		}
@@ -278,16 +274,16 @@ test('black axes, signed funding fill and deviation percentages render together'
 		for (let i = 0; i < axis.length; i += 4) {
 			if (axis[i] === 14 && axis[i + 1] === 16 && axis[i + 2] === 19) grayAxis++;
 		}
-		return { green, red, grayAxis };
+		return { cyan, red, grayAxis };
 	});
-	expect(stats.green).toBeGreaterThan(0);
+	expect(stats.cyan).toBeGreaterThan(0);
 	expect(stats.red).toBeGreaterThan(0);
 	expect(stats.grayAxis).toBe(0);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('bands-and-funding.png') });
 });
 
-test('CVD background uses subdued red and teal with near-black weak scores', async ({ page }) => {
+test('CVD background uses subdued red and cyan with near-black weak scores', async ({ page }) => {
 	const { connections, errors } = await setup(page);
 	const payload = historical();
 	let previous = 0;
@@ -308,22 +304,22 @@ test('CVD background uses subdued red and teal with near-black weak scores', asy
 			.getContext('2d')
 			.getImageData(0, (priceHeight + 2) * dpr, canvas.width - 180 * dpr, 1).data;
 		let red = 0,
-			teal = 0,
+			cyan = 0,
 			dark = 0,
 			peak = 0;
 		for (let i = 0; i < pixels.length; i += 4) {
 			const [r, g, b] = pixels.slice(i, i + 3);
 			peak = Math.max(peak, r, g, b);
 			if (r > 15 && r > g * 1.8) red++;
-			if (g > 15 && g > r * 1.8 && b > r * 1.8) teal++;
+			if (g > 15 && g > r * 1.8 && b > r * 1.8) cyan++;
 			if (Math.max(r, g, b) < 5) dark++;
 		}
-		return { red, teal, dark, peak };
+		return { red, cyan, dark, peak };
 	});
 	expect(backdrop.red).toBeGreaterThan(0);
-	expect(backdrop.teal).toBeGreaterThan(0);
+	expect(backdrop.cyan).toBeGreaterThan(0);
 	expect(backdrop.dark).toBeGreaterThan(0);
-	expect(backdrop.peak).toBeLessThanOrEqual(93);
+	expect(backdrop.peak).toBeLessThanOrEqual(113);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('cvd-reference-style.png') });
 });
@@ -361,4 +357,48 @@ test('monthly volume bands render from candles without OI or server band inputs'
 	await expect.poll(countBandPixels).toBeGreaterThan(before + 30);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('monthly-bands.png') });
+});
+
+test('anchored VWAP previews change from watch to rejection on a live candle update', async ({
+	page
+}) => {
+	await page.addInitScript(() => {
+		window.signalLabels = [];
+		const original = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+			if (typeof text === 'string' && text.includes('LIVE')) {
+				window.signalLabels.push(text);
+				window.signalLabels = window.signalLabels.slice(-100);
+			}
+			return original.call(this, text, ...args);
+		};
+	});
+	const { connections, errors } = await setup(page);
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	await page.getByRole('button', { name: /Deviation Bands/ }).click();
+	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
+	const payload = historical();
+	// A complete neutral candle rearms the excursion after earlier historical touches.
+	for (const row of payload.data.slice(-10, -5)) {
+		row.candle = { open: 104, high: 104, low: 104, close: 104, volume: 10 };
+	}
+	for (const row of payload.data.slice(-5)) {
+		row.candle = { open: 110, high: 140, low: 110, close: 140, volume: 10 };
+	}
+	await page.evaluate(() => {
+		window.signalLabels = [];
+	});
+	connections[0].send(JSON.stringify(payload));
+	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('SELL WATCH · LIVE');
+	for (const row of payload.data.slice(-5)) {
+		row.candle.low = 100;
+		row.candle.close = 100;
+	}
+	await page.evaluate(() => {
+		window.signalLabels = [];
+	});
+	connections[0].send(JSON.stringify(payload));
+	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('SELL SETUP · LIVE');
+	expect(errors).toEqual([]);
+	await page.screenshot({ path: test.info().outputPath('live-vwap-rejection.png') });
 });
