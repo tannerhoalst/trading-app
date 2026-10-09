@@ -524,7 +524,7 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	connections[0].send(JSON.stringify(payload));
 	await expect
 		.poll(() => page.evaluate(() => window.vwapLabels))
-		.toContain('Anchored VWAP · deviation extremes');
+		.toContain('Anchored VWAP · percentage extremes');
 	for (const [color, prices, withdrawClose] of [
 		['#d02030', { open: 100, high: 112, low: 90, close: 111, volume: 10 }, 99],
 		['#2596be', { open: 100, high: 110, low: 88, close: 89, volume: 10 }, 101]

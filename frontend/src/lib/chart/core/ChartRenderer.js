@@ -617,7 +617,7 @@ export class ChartRenderer {
 			ctx.fillText(label, 8, panel.y + 8);
 			const sampleCount = Math.min(current?.sampleCount ?? 0, ROLLING_BAND_WINDOW);
 			const cycleLabel = isRollingBandReady(current)
-				? 'Anchored VWAP · deviation extremes'
+				? 'Anchored VWAP · percentage extremes'
 				: sampleCount < ROLLING_BAND_WINDOW
 					? `Anchored VWAP · warming up ${sampleCount.toLocaleString('en-US')}/1,440 candles`
 					: 'Anchored VWAP · waiting for complete history';

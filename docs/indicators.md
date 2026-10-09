@@ -267,23 +267,24 @@ partial inputs. The separate anchor legend displays the warmup count or incomple
 
 Rolling Deviation Bands calculates **one active red VWAP and one active cyan VWAP**, processing
 all retained candles from oldest to newest on the selected timeframe. Anchor restarts use
-**volatility-adjusted deviation records alone**; neither a new price high/low nor a crossing of
+**signed percentage-distance records alone**; neither a new price high/low nor a crossing of
 the colored anchored VWAP is required. The gray bands retain their rolling 1,440-candle calculation.
 
-For each candle, take the rolling center and volume-weighted standard deviation from its own
-`rollingBands` snapshot, the same HLC3 moments used to draw the gray bands:
+For each candle, take the rolling center from its own fully warmed `rollingBands` snapshot,
+the same volume-weighted HLC3 mean used to draw the gray bands:
 
-- `openScore = (open - rolling VWAP) / rolling bandStd`
-- `closeScore = (close - rolling VWAP) / rolling bandStd`
+- `openScore = 100 × (open - rolling VWAP) / rolling VWAP`
+- `closeScore = 100 × (close - rolling VWAP) / rolling VWAP`
 - The red score is the larger of these two; the cyan score is **closeScore only**.
 
-These scores are dimensionless. Dividing percentage distance from VWAP by the standard deviation
-expressed as a percentage of that same VWAP gives exactly the same result. A +3 score means
-three band standard deviations above the rolling center, regardless of the asset's dollar price.
-This measures relative price dispersion, not a calibrated tail probability or a reversal forecast.
+Scores are expressed in percent: +3 means 3% above the rolling mean and −3 means 3% below it.
+A 3% distance counts the same in quiet and volatile markets. The score does not divide by
+standard deviation or measure distance from the colored anchored VWAPs. The gray bands still
+use their existing standard-deviation widths. Distance from a mean is not a realized trading
+return or a reversal forecast.
 
 Both colors seed at the first valid positive-volume candle with a **fully warmed rolling window**
-and usable dispersion. None of the startup candles can seed anchors or set global deviation records.
+and a finite positive rolling mean. None of the startup candles can seed anchors or set global deviation records.
 Thereafter, red restarts only when the open or close score is **positive and strictly greater**
 than the retained red anchor's score. Cyan restarts only when the close score is **negative and strictly
 less** than the retained cyan anchor's score. Each anchor's score uses the band snapshot at that
@@ -298,9 +299,10 @@ and `sampleCount` of at least 1,440, plus `partial === false`. `sampleCount` cou
 positive-volume inputs, so zero-volume slots cannot fake a complete statistical window. Live
 replacements replace that sample count rather than incrementing it. Readiness is evaluated
 independently for every historical candle, never inferred from the latest candle's count.
-Missing, partial, or insufficient windows and zero or numerically degenerate dispersion cannot
-seed or restart an anchor, or contribute to the global-score exception. Existing lines still
-accumulate valid candle prices and volume while scores are unavailable.
+Missing, partial, or insufficient windows and nonpositive or nonfinite rolling means cannot
+seed or restart an anchor, or contribute to the global-score exception. Standard deviation
+is not required for scoring; zero-width bands in a mature window do not block percentage
+records. Existing lines still accumulate valid candle prices and volume while scores are unavailable.
 
 For 5m, an additional five days of downloaded price history supplies warmup **before** the
 fourteen-day displayed range. Anchors begin with the first displayed candle's mature band
@@ -331,11 +333,11 @@ Red circles sit above candle highs and cyan circles below lows, with their cente
 outside the wick. Filled circles identify closed anchor candles; hollow circles identify live
 ones. Either an open- or close-based score can withdraw while the current rolling bands change.
 A subsequent consecutive record can replace even a closed candle's anchor. Lines retain 50%
-opacity; circles use solid colors. The legend reads **Anchored VWAP · deviation extremes**.
+opacity; circles use solid colors. The legend reads **Anchored VWAP · percentage extremes**.
 
 Unavailable/placeholder, invalid OHLC, or zero-volume candles end the current paths. The next
-valid candle with usable rolling dispersion seeds fresh anchors. `calculateSequentialVwaps`
-exposes volume-weighted values, segments with `deviationScore`, `candleCount`, `visible`, and
+valid candle with a fully warmed, finite positive rolling mean seeds fresh anchors. `calculateSequentialVwaps`
+exposes volume-weighted values, segments with `deviationScore` (percentage units), `candleCount`, `visible`, and
 `visibilityReason`, and markers with the prior `anchorScore`, new `deviationScore`, triggering
 body endpoint(s), previous anchor, visibility and live/confirmed status.
 

@@ -10,20 +10,13 @@ const validBar = (bar) =>
 	bar.high >= Math.max(bar.open, bar.close) &&
 	bar.low <= Math.min(bar.open, bar.close);
 
-// Use the same per-candle rolling snapshot that draws the gray bands, never calendar bands.
+// Signed percentage distance from the warmed rolling mean, independent of band width.
 function deviationScores(bar) {
 	if (!isRollingBandReady(bar.rollingBands)) return null;
-	const center = bar.rollingBands?.vwap,
-		std = bar.rollingBands?.bandStd;
-	if (
-		!Number.isFinite(center) ||
-		center <= 0 ||
-		!Number.isFinite(std) ||
-		std <= Number.EPSILON * Math.abs(center) * 16
-	)
-		return null;
-	const open = (bar.open - center) / std,
-		close = (bar.close - center) / std;
+	const center = bar.rollingBands?.vwap;
+	if (!Number.isFinite(center) || center <= 0) return null;
+	const open = ((bar.open - center) / center) * 100,
+		close = ((bar.close - center) / center) * 100;
 	if (!Number.isFinite(open) || !Number.isFinite(close)) return null;
 	return { open, close, red: Math.max(open, close), teal: close };
 }
