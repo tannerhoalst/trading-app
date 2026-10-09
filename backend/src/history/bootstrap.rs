@@ -5,7 +5,7 @@ use crate::{
     domain::time::{current_unix_time, wire_time},
     domain::{DataProvenance, DeviationBand, HistoricalMinute, MetricSource, TotalData},
     error::Result,
-    storage::minutes,
+    storage::{minute_buffer::PRICE_HISTORY_MINUTES, minutes},
 };
 use std::sync::Arc;
 const MINUTE: u64 = 60_000;
@@ -13,7 +13,7 @@ const WEEK: u64 = 7 * 24 * 60 * MINUTE;
 
 pub(crate) async fn restore_local(ctx: &MarketContext) -> Result<usize> {
     let now = current_unix_time();
-    let start = (now / MINUTE * MINUTE).saturating_sub(2 * WEEK);
+    let start = price_history_start(now);
     let first_session = ctx.builder.lock().await.session_start_for(start);
     let data_dir = ctx.storage.lock().await.data_dir();
     let rows = tokio::task::spawn_blocking(move || {
@@ -47,7 +47,7 @@ pub(crate) async fn restore_local(ctx: &MarketContext) -> Result<usize> {
 pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>) {
     let now = current_unix_time();
     let end = now / MINUTE * MINUTE;
-    let start = end.saturating_sub(2 * WEEK);
+    let start = price_history_start(end);
     match crate::exchanges::binance::rest::fetch_futures_price_klines(
         &ctx,
         start,
@@ -72,6 +72,10 @@ pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>) {
     }
 }
 
+fn price_history_start(now: u64) -> u64 {
+    (now / MINUTE * MINUTE).saturating_sub(PRICE_HISTORY_MINUTES as u64 * MINUTE)
+}
+
 fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalData> {
     futures
         .iter()
@@ -94,4 +98,23 @@ fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalDa
             },
         })
         .collect::<Vec<_>>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn price_fetch_start_covers_full_5m_warmup_before_fourteen_displayed_days() {
+        const FIVE_MINUTES: u64 = 5 * MINUTE;
+        for minute_offset in 0..5 {
+            let end = 1_800_000_000_000 + minute_offset * MINUTE;
+            let displayed_start = (end - (14 * 24 * 60 - 1) * MINUTE) / FIVE_MINUTES * FIVE_MINUTES;
+            let needed_start = displayed_start - 1_439 * FIVE_MINUTES;
+            let fetched_start = price_history_start(end);
+            assert!(fetched_start <= needed_start);
+            assert_eq!(fetched_start % MINUTE, 0);
+            assert_eq!(end - fetched_start, PRICE_HISTORY_MINUTES as u64 * MINUTE);
+        }
+    }
 }

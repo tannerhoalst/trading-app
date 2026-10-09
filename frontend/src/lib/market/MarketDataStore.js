@@ -3,7 +3,7 @@ import { aggregateCandles, DEFAULT_TIMEFRAME, getIntervalStart, TIMEFRAMES } fro
 import { historicalRowToBar, liveMessageToPatch } from './protocol.js';
 import { mergeHistoricalAndLiveBars } from './history.js';
 import { toEpochMilliseconds } from '../shared/timestamp.js';
-import { CHART_HISTORY_MINUTES } from './retention.js';
+import { CHART_HISTORY_MINUTES, PRICE_HISTORY_MINUTES } from './retention.js';
 import { CalendarBands } from '../indicators/calendarBands.js';
 import { RollingBands } from '../indicators/rollingBands.js';
 
@@ -14,7 +14,7 @@ import { RollingBands } from '../indicators/rollingBands.js';
  */
 export class MarketDataStore {
 	constructor({
-		maxMinutes = CHART_HISTORY_MINUTES,
+		maxMinutes = PRICE_HISTORY_MINUTES,
 		pendingTtlMs = 300_000,
 		maxPending = 2048,
 		now = Date.now
@@ -49,6 +49,10 @@ export class MarketDataStore {
 		return [...this.aggregates.values()].sort((a, b) => a.time - b.time);
 	}
 
+	get displayStart() {
+		return getIntervalStart(this.latestTime - (CHART_HISTORY_MINUTES - 1) * 60_000, this.timeframe);
+	}
+
 	setTimeframe(timeframe) {
 		if (!TIMEFRAMES[timeframe]) throw new Error(`Unsupported timeframe: ${timeframe}`);
 		this.timeframe = timeframe;
@@ -68,12 +72,13 @@ export class MarketDataStore {
 			sessionAnchor: this.bandSessionAnchor
 		});
 		this.rollingBands = new RollingBands();
-		this.aggregates = new Map(
-			aggregateCandles(minutes, this.timeframe).map((bar) => [
-				bar.time,
-				{ ...bar, ...this.calendarBands.update(bar), rollingBands: this.rollingBands.update(bar) }
-			])
-		);
+		this.aggregates = new Map();
+		for (const bar of aggregateCandles(minutes, this.timeframe)) {
+			// Warm the rolling moments with older prices before exposing any chart candles.
+			const rollingBands = this.rollingBands.update(bar);
+			if (bar.time < this.displayStart) continue;
+			this.aggregates.set(bar.time, { ...bar, ...this.calendarBands.update(bar), rollingBands });
+		}
 		return { kind: 'replace', bars: this.bars };
 	}
 
@@ -93,6 +98,8 @@ export class MarketDataStore {
 		}
 		while (this.pending.size > this.maxPending)
 			this.pending.delete(this.pending.keys().next().value);
+		// Advance the displayed window even if the older price buffer is not full yet.
+		if ([...this.aggregates.keys()].some((time) => time < this.displayStart)) removed = true;
 		return removed;
 	}
 

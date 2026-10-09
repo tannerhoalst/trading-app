@@ -2,8 +2,9 @@ use crate::domain::{DerivativeMetrics, MetricSource, OpenInterestOhlc, TotalData
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-// Retain trailing CVD context for the most recent week of chart history.
-const HISTORY_MINUTES: usize = 14 * 24 * 60;
+// Fourteen displayed days plus 1,440 prior 5m candles and one bucket of alignment padding.
+// Keep in sync with frontend/src/lib/market/retention.js.
+pub(crate) const PRICE_HISTORY_MINUTES: usize = 19 * 24 * 60 + 5;
 
 /// Bounded one-minute state used for history snapshots and live chart updates.
 #[derive(Debug, Clone, Serialize)]
@@ -26,10 +27,10 @@ impl RollingWeeklyData {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            data: VecDeque::with_capacity(HISTORY_MINUTES),
+            data: VecDeque::with_capacity(PRICE_HISTORY_MINUTES),
             pending_derivatives: BTreeMap::new(),
             dirty_derivatives: BTreeSet::new(),
-            capacity: HISTORY_MINUTES,
+            capacity: PRICE_HISTORY_MINUTES,
         }
     }
 
@@ -308,6 +309,21 @@ mod tests {
             derivatives: Default::default(),
             provenance: DataProvenance::default(),
         }
+    }
+
+    #[test]
+    fn default_buffer_keeps_display_history_and_hidden_price_warmup() {
+        let mut buffer = RollingWeeklyData::new();
+        buffer.replace_all(
+            (0..=PRICE_HISTORY_MINUTES as u64)
+                .map(|i| row(i * 60))
+                .collect(),
+        );
+        let rows = buffer.get_deduplicated_candles();
+        assert_eq!(rows.len(), PRICE_HISTORY_MINUTES);
+        assert_eq!(rows[0].candle_open_time, 60);
+        let displayed_start = rows.last().unwrap().candle_open_time - (14 * 24 * 60 - 1) * 60;
+        assert!(displayed_start - rows[0].candle_open_time >= 1_440 * 5 * 60);
     }
 
     #[test]

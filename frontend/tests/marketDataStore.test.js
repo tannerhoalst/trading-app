@@ -141,3 +141,75 @@ test('tape counts survive history, absolute live corrections, refreshes and time
 	store.applyMessage(history(...rows));
 	assert.equal(store.bars[0].tradeCount, 10);
 });
+
+test('hidden price history fully warms every displayed 5m band across all bucket alignments', () => {
+	const displayMinutes = 14 * 24 * 60,
+		retainedMinutes = 19 * 24 * 60 + 5;
+	for (let alignment = 0; alignment < 5; alignment++) {
+		const store = new MarketDataStore();
+		const rows = Array.from({ length: retainedMinutes }, (_, i) =>
+			row(i + alignment, 100 + (Math.floor((i + alignment) / 5) % 7))
+		);
+		store.applyHistory(rows);
+		const bars = store.bars;
+		assert.equal(store.minutes.size, retainedMinutes);
+		assert.equal(
+			bars[0].time,
+			Math.floor((start + (retainedMinutes + alignment - displayMinutes) * 60000) / 300000) * 300000
+		);
+		assert.ok(bars.length >= 4032 && bars.length <= 4033);
+		assert.ok(
+			bars.every(
+				(b) =>
+					b.rollingBands.windowCount === 1440 &&
+					b.rollingBands.sampleCount === 1440 &&
+					!b.rollingBands.partial
+			)
+		);
+		// Independent calculation for the oldest plotted band, including its hidden 1,439 predecessors.
+		const first = bars[0].time;
+		const window = rows.filter(
+			(r) => r.candle_open_time >= first - 1439 * 300000 && r.candle_open_time < first + 300000
+		);
+		let total = 0,
+			weight = 0;
+		for (const r of window) {
+			total += r.candle.close * r.candle.volume;
+			weight += r.candle.volume;
+		}
+		const mean = total / weight;
+		const variance =
+			window.reduce((sum, r) => sum + r.candle.volume * (r.candle.close - mean) ** 2, 0) / weight;
+		assert.ok(Math.abs(bars[0].rollingBands.vwap - mean) < 1e-9);
+		assert.ok(Math.abs(bars[0].rollingBands.bandStd - Math.sqrt(variance)) < 1e-9);
+		const before = bars[0].rollingBands.vwap;
+		// A correction in the hidden prefix must refresh displayed band values.
+		const correctedMinute = (first - start) / 60000 - 5;
+		const change = store.applyMessage(candle(correctedMinute, 150));
+		assert.equal(change.kind, 'replace');
+		assert.notEqual(store.bars[0].rollingBands.vwap, before);
+		// Rolling retention/live updates never expose or discard the required hidden window.
+		for (let i = 0; i < 5; i++) store.applyMessage(candle(retainedMinutes + alignment + i, 110));
+		assert.ok(
+			store.bars.every((b) => b.rollingBands.sampleCount === 1440 && !b.rollingBands.partial)
+		);
+		assert.equal(store.minutes.size, retainedMinutes);
+		store.setTimeframe('1m');
+		assert.equal(store.bars.length, displayMinutes);
+		store.setTimeframe('5m');
+		assert.ok(
+			store.bars.every((b) => b.rollingBands.sampleCount === 1440 && !b.rollingBands.partial)
+		);
+	}
+});
+
+test('display advances after fourteen days even when the hidden price buffer is not full', () => {
+	const store = new MarketDataStore();
+	const count = 14 * 24 * 60;
+	store.applyHistory(Array.from({ length: count }, (_, i) => row(i, 100 + (i % 5))));
+	const first = store.bars[0].time;
+	for (let i = 0; i < 5; i++) store.applyMessage(candle(count + i, 105));
+	assert.equal(store.bars[0].time, first + 300000);
+	assert.equal(store.bars.length, 4032);
+	assert.equal(store.minutes.size, count + 5);
+});

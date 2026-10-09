@@ -70,7 +70,7 @@ immediately without a warm-up label; candle slots with missing observations coun
 1,440-candle limit but do not contribute extrema, and have no background. Live updates replace
 absolute minute deltas to avoid double-counting.
 Scores use only observations through the candle being colored; panning, zooming, and future
-extremes do not rescale earlier scores. Chart retention and indicator backfill remain fourteen days.
+extremes do not rescale earlier scores. Chart display retention and indicator backfill remain fourteen days.
 Older candles use whatever preceding data is available within that retained history. At 1h,
 fourteen days provides about 336 candles, so the indicator uses those without waiting for 1,440.
 
@@ -227,12 +227,12 @@ Derived bars carry an explicit `bandSessionStart` for band rendering. Monday bou
 do not break monthly/quarterly/yearly bands. Calendar boundaries remain stable when panning or
 changing zoom. The colored CVD-anchored VWAPs use their own rolling flow rule, independent of these resets.
 
-Only available retained observations are used; the app still retains fourteen days of history.
+Only displayed observations are used for calendar bands; the chart displays fourteen days of history.
 Monthly, quarterly and yearly bands can therefore represent a partial period, not full-period
 statistics. `bandObservedFrom` and `bandPartial` identify truncated/gapped candle input. Bands
 can be calculated as soon as price candles with traded volume are available; historical OI
 snapshots and raw OI moments are no longer required. Changing the weighting does not extend the
-fourteen-day price-history retention limit.
+fourteen-day chart display limit.
 
 ### Rolling Deviation Bands
 
@@ -250,9 +250,16 @@ the legacy calendar CVD anchors are suppressed in comparison mode.
 The rolling legend shows the available candle count out of 1,440. Until that count is reached,
 bands use the available history; a full count with incomplete candle inputs is marked `partial`.
 The window counts available aggregated candles. With continuous data, 1,440 candles span five
-days on 5m, fifteen days on 15m, and sixty days on 1h. The existing fourteen-day history retention
-therefore cannot provide a fully warmed 15m or higher-timeframe window. Changing timeframe
-recalculates the window from that timeframe's candles. Gray bands can display during warmup,
+days on 5m, fifteen days on 15m, and sixty days on 1h. The price download and minute buffers retain
+**nineteen days plus five minutes**: fourteen displayed days, five days of hidden 5m warmup,
+and a bucket of padding for minute/5m alignment. Rolling moments consume the hidden prefix
+before any candle is supplied to the chart. Thus every displayed 5m candle has a full window
+once the price download is complete and inputs are available. The hidden prefix never becomes
+an anchor or extends the displayed chart; calendar bands and indicator display still use the
+fourteen-day range. Price corrections in the hidden prefix rebuild the displayed rolling bands.
+The same hidden prices also help other timeframes, but do not guarantee a fully warmed window
+for every displayed 15m or higher-timeframe candle. Changing timeframe recalculates the window
+from that timeframe's candles. Gray bands can display during warmup,
 but colored anchor records require a full window of valid, positive-volume candles with no
 partial inputs. The separate anchor legend displays the warmup count or incomplete-history state.
 
@@ -295,11 +302,12 @@ Missing, partial, or insufficient windows and zero or numerically degenerate dis
 seed or restart an anchor, or contribute to the global-score exception. Existing lines still
 accumulate valid candle prices and volume while scores are unavailable.
 
-For 5m, this uses the first roughly five days of the retained fourteen-day history as warmup,
-leaving roughly nine days eligible for anchors. More downloads are not needed to address startup
-record poisoning on that timeframe. A smaller snapshot shows `Anchored VWAP · warming up
-N/1,440 candles`. 15m and higher need additional history before these anchors can become ready;
-the current fourteen-day limit is intentionally not treated as a full window.
+For 5m, an additional five days of downloaded price history supplies warmup **before** the
+fourteen-day displayed range. Anchors begin with the first displayed candle's mature band
+snapshot; hidden prehistory cannot set anchor or global deviation records. When history is
+still loading or unavailable, the chart honestly shows `Anchored VWAP · warming up N/1,440
+candles` instead of using startup-sized variance. Longer timeframes may still need more
+history; the extra five days specifically guarantees the displayed 1m/5m windows when complete.
 
 Consecutive trigger candles of the same color form one group, retaining only the **most extreme
 score** and its circle: highest open/close score for red, lowest close score for cyan.
@@ -389,8 +397,10 @@ false open-interest activity. The point of control and value area use absolute O
 
 ## Historical availability
 
-Startup automatically loads available history from the previous fourteen days without delaying live
-collection. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
+Startup automatically downloads about nineteen days of price candles without delaying live
+collection. Five days plus one 5m alignment bucket are hidden warmup context for the displayed
+fourteen-day chart. The backend snapshot and frontend canonical minute store retain that whole
+price range, while aggregate indicators are still backfilled over fourteen days. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
 configuration omits the setting. Set it to `false` to collect locally only.
 
 | Indicator | Historical input |

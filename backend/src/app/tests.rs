@@ -137,3 +137,37 @@ async fn saves_all_pending_minutes_in_their_own_week_and_late_corrections() {
     );
     let _ = checkpoints::load(&checkpoints::checkpoint_path(directory.path())).unwrap();
 }
+
+#[tokio::test]
+async fn local_price_restore_includes_hidden_warmup_before_display_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = app(directory.path());
+    let market = app.market_context(&TaskSupervisor::new());
+    let now = current_unix_time() / 60_000 * 60_000;
+    for days in [1, 18, 20] {
+        let saved = row(now - days * 24 * 60 * 60_000);
+        let session = market
+            .builder
+            .lock()
+            .await
+            .session_start_for(saved.candle_open_time * 1_000);
+        minutes::append(
+            &minutes::minute_rows_path(directory.path(), session),
+            session,
+            now,
+            &saved,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        crate::history::bootstrap::restore_local(&market)
+            .await
+            .unwrap(),
+        2
+    );
+    let rows = market.buffer.lock().await.get_all_data();
+    assert_eq!(
+        rows[0].candle_open_time,
+        (now - 18 * 24 * 60 * 60_000) / 1_000
+    );
+}
