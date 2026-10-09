@@ -256,67 +256,73 @@ recalculates the window from that timeframe's candles.
 
 ### Sequential anchored VWAPs
 
-Rolling Deviation Bands calculates **one active red VWAP and one active cyan VWAP**, evaluated
-in candle order across all retained history on the selected timeframe. Qualifying completed segments remain
-visible but never overlap a newer segment of the same color. The gray bands retain their rolling
-1,440-candle calculation. The previous recursive extrema/endpoints are no longer used.
+Rolling Deviation Bands calculates **one active red VWAP and one active cyan VWAP**, processing
+all retained candles from oldest to newest on the selected timeframe. Anchor restarts use
+**volatility-adjusted deviation records alone**; neither a new price high/low nor a crossing of
+the colored anchored VWAP is required. The gray bands retain their rolling 1,440-candle calculation.
 
-Both colors seed at the first valid candle with traded volume. `mid = (high + low) / 2`;
-red volume-weights `(high + mid) / 2`, and cyan volume-weights `(mid + low) / 2`, using the existing
-quote-volume convention. Every subsequent candle is evaluated once against the existing anchor:
+For each candle, take the rolling center and volume-weighted standard deviation from its own
+`rollingBands` snapshot, the same HLC3 moments used to draw the gray bands:
 
-- **Red restart:** the open is strictly above both the preceding red VWAP and the anchor
-  candle's high, **or** the close is strictly above both the updated red VWAP and that anchor high.
-- **Cyan restart:** the open is strictly below both the preceding cyan VWAP and the anchor
-  candle's low, **or** the close is strictly below both the updated cyan VWAP and that anchor low.
-- The same price (open or close) must satisfy both comparisons. The open uses the average carried
-  into the candle; the close uses the average updated with that candle's source and volume, before
-  any reset. Wicks alone and equality with either threshold do not trigger a restart.
-- Candles are processed from oldest to newest. Each restart makes its candle the new anchor
-  reference for subsequent candles; simply crossing the VWAP inside that anchor's range keeps
-  the existing line running.
-- If either condition holds, the old segment stops on the preceding candle and the new anchor
-  starts on the trigger candle. That candle's volume is counted once in the new segment. The
-  replacement is not retested on the same candle, even if its open/close also exceeds the new
-  average. Both colors may restart independently on a wide candle, at most once each.
+- `openScore = (open - rolling VWAP) / rolling bandStd`
+- `closeScore = (close - rolling VWAP) / rolling bandStd`
+- The red score is the larger of these two; the cyan score is **closeScore only**.
 
-Consecutive candles meeting a color's restart condition form one group. Only the candle with
-its highest high (red) or lowest low (cyan) retains an anchor and circle; equal extremes keep
-the earlier candle. With the anchor-range condition, every qualifying trigger necessarily makes
-a more extreme high (red) or low (cyan); a mere VWAP crossing cannot extend the trigger group.
-A candle without a trigger, or a data gap, ends the group. Initial seeds are not trigger groups.
-When a more extreme trigger arrives, the group's anchor moves to it, the discarded start is
-removed, and the preceding segment extends up to the new anchor. All line values are recomputed
-from their retained anchors with volume counted once per candle.
+These scores are dimensionless. Dividing percentage distance from VWAP by the standard deviation
+expressed as a percentage of that same VWAP gives exactly the same result. A +3 score means
+three band standard deviations above the rolling center, regardless of the asset's dollar price.
+This measures relative price dispersion, not a calibrated tail probability or a reversal forecast.
 
-Lines and their circles are shown only when the retained segment spans **at least 72 candles**
-(counting the anchor and the current forming candle). A shorter **active** segment
-appears immediately if its anchor high equals the highest high in all loaded history (red), or
-its anchor low equals the lowest low (cyan). Equal global extremes qualify. This exception ends
-when the segment closes; a completed segment still needs 72 candles. Placeholder, invalid, and
-zero-volume candles do not define global extremes. Hidden segments continue to calculate and
-trigger resets normally. Visibility is checked after grouping, using the final retained anchor;
-lines are never joined across hidden segments. Once eligible, the whole segment is drawn from
-its anchor. Duration counts candles on the selected timeframe, not minutes or visible screen bars.
+Both colors seed at the first valid positive-volume candle with usable rolling dispersion.
+Thereafter, red restarts only when the open or close score is **positive and strictly greater**
+than the retained red anchor's score. Cyan restarts only when the close score is **negative and strictly
+less** than the retained cyan anchor's score. Each anchor's score uses the band snapshot at that
+anchor candle, not today's bands. Equal scores retain the earlier anchor. Wicks do not directly
+supply trigger scores, although high/low changes affect the HLC3 band calculation. A cyan anchor's
+open never sets its record: a low open followed by a rebound cannot block a subsequent, more
+extreme closing score. The forming candle's latest close is provisional until that candle closes.
 
-One matching **circle above the candle high (red) or below its low (cyan)** denotes the old segment closing and
-its replacement opening. Initial seeds also have circles. Closed-candle starts use filled
-circles; forming-candle starts use hollow circles and can withdraw if the close condition ceases
-to hold. Circle centers sit 7 CSS pixels outside the wick, leaving a gap even around their outlines.
-The VWAP line stays at its calculated price. A filled circle confirms the candle, not the end of
-its group: a subsequent consecutive trigger with a more extreme high/low can replace it. Lines
-use red/cyan at 50% opacity; circles use solid colors for visibility. No buy/sell text is drawn.
-The legend reads **Anchored VWAP · open/close resets**.
+The comparison is against the current anchor, not a separate rolling window of score records.
+Records persist until superseded or a data gap reseeds the side. Existing partial-window band
+values are usable during the 1,440-candle warmup; early scores can be less stable with little history.
+Missing, zero, or numerically degenerate dispersion cannot seed or restart an anchor. Existing
+lines still accumulate valid candle prices and volume while band scores are unavailable.
 
-Unavailable/placeholder, invalid OHLC, or zero-volume candles end the current paths; the next
-valid positive-volume candle seeds fresh anchors. A gap is not treated as a price-crossing event.
-`calculateSequentialVwaps` exposes separate red/cyan values, non-overlapping segments, and
-markers with their reason, trigger (`open`, `close`, or `open-and-close`), previous anchor, the tested `anchorLimit`, and
-live/confirmed status. Segments expose `candleCount`, `visible`, and `visibilityReason`; markers
-share their segment's `visible` flag. `barCount` allows historical prefix replay. The calculation processes only supplied candles, but a continuing trigger group can revise its
-anchor and the preceding segment retrospectively. Replay/backtests must evaluate each prefix
-rather than treating final grouped markers as signals known at their historical timestamps.
-Corrections and newly loaded earlier history can also change reconstructed results. This drawing rule is not a validated trading strategy.
+Consecutive trigger candles of the same color form one group, retaining only the **most extreme
+score** and its circle: highest open/close score for red, lowest close score for cyan.
+A non-trigger candle or gap ends the group. If a new consecutive record
+arrives, the group's earlier anchor is removed and the preceding segment extends to the candle
+before its replacement. Initial seeds are not trigger groups. Completed segments never overlap
+newer segments of the same color, and their volume is recalculated from retained anchors.
+
+The colored lines remain volume-weighted prices: `mid = (high + low) / 2`, red uses
+`(high + mid) / 2`, and cyan uses `(mid + low) / 2`, with the existing quote-volume convention.
+The trigger candle belongs exclusively to the new segment. Both colors may restart on one candle,
+at most once each. The deviation score selects the anchor; it does not change the VWAP's price source.
+
+Lines and circles normally require **at least 72 candles**, counting the retained anchor and the
+forming candle. A shorter active line is visible if its anchor is the most positive red score or
+most negative cyan **close** score across all loaded usable history. This exception uses deviation,
+not raw price. Zero is not an extreme. Completed segments still need 72 candles. Hidden segments
+continue calculating and can restart; the renderer never connects lines across hidden segments.
+
+Red circles sit above candle highs and cyan circles below lows, with their centers 7 CSS pixels
+outside the wick. Filled circles identify closed anchor candles; hollow circles identify live
+ones. Either an open- or close-based score can withdraw while the current rolling bands change.
+A subsequent consecutive record can replace even a closed candle's anchor. Lines retain 50%
+opacity; circles use solid colors. The legend reads **Anchored VWAP · deviation extremes**.
+
+Unavailable/placeholder, invalid OHLC, or zero-volume candles end the current paths. The next
+valid candle with usable rolling dispersion seeds fresh anchors. `calculateSequentialVwaps`
+exposes volume-weighted values, segments with `deviationScore`, `candleCount`, `visible`, and
+`visibilityReason`, and markers with the prior `anchorScore`, new `deviationScore`, triggering
+body endpoint(s), previous anchor, visibility and live/confirmed status.
+
+`barCount` supports historical prefix replay. A continuing trigger group can retrospectively
+move its anchor and redraw the preceding segment, and the 72-candle visibility threshold can
+later reveal a whole segment. Replay/backtests must evaluate each prefix rather than assuming
+final plotted anchors were known at their historical timestamps. Corrections and newly loaded
+earlier history can also change results. This drawing rule is not a validated trading strategy.
 
 ### Calendar-only legacy CVD anchors
 

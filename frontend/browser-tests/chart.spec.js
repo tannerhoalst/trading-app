@@ -501,8 +501,14 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	});
 	const { connections, errors } = await setup(page);
 	const payload = historical();
-	for (const row of payload.data) {
-		row.candle = { open: 100, high: 110, low: 90, close: 100, volume: 10 };
+	for (const [i, row] of payload.data.entries()) {
+		row.candle = {
+			open: 100,
+			high: Math.floor(i / 5) % 2 ? 108 : 112,
+			low: 90,
+			close: 100,
+			volume: 10
+		};
 		delete row.trade_delta;
 	}
 	connections[0].send(JSON.stringify(payload));
@@ -513,17 +519,10 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	await settings.click();
 	await expect
 		.poll(() => page.evaluate(() => window.vwapLabels))
-		.toContain('Anchored VWAP · open/close resets');
-	// A short restart away from the global extreme stays hidden, including its circle.
-	payload.data[500].candle.high = 130;
-	for (const row of payload.data.slice(-5))
-		row.candle = { open: 104, high: 112, low: 100, close: 111, volume: 10 };
-	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => page.evaluate(() => window.vwapCircles.length)).toBe(0);
-	payload.data[500].candle.high = 110;
+		.toContain('Anchored VWAP · deviation extremes');
 	for (const [color, prices, withdrawClose] of [
-		['#d02030', { open: 104, high: 112, low: 100, close: 111, volume: 10 }, 103],
-		['#2596be', { open: 96, high: 100, low: 88, close: 89, volume: 10 }, 97]
+		['#d02030', { open: 100, high: 112, low: 90, close: 111, volume: 10 }, 99],
+		['#2596be', { open: 100, high: 110, low: 88, close: 89, volume: 10 }, 101]
 	]) {
 		for (const row of payload.data.slice(-5)) row.candle = { ...prices };
 		connections[0].send(JSON.stringify(payload));
@@ -546,10 +545,20 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 			)
 			.toBe(0);
 	}
-	for (const row of payload.data.slice(-5)) row.candle.close = 89;
+	// A deep open that rebounds by the close must not create a cyan anchor.
+	const beforeOpenOnly = await image(page);
+	for (const row of payload.data.slice(-5))
+		row.candle = { open: 80, high: 110, low: 70, close: 101, volume: 10 };
+	connections[0].send(JSON.stringify(payload));
+	await expect.poll(() => image(page)).not.toBe(beforeOpenOnly);
+	await expect
+		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be').length))
+		.toBe(0);
+	for (const row of payload.data.slice(-5))
+		row.candle = { open: 100, high: 110, low: 88, close: 89, volume: 10 };
 	payload.data.push({
 		candle_open_time: start + 1000 * 60000,
-		candle: { open: 96, high: 100, low: 94, close: 96, volume: 10 }
+		candle: { open: 100, high: 110, low: 90, close: 100, volume: 10 }
 	});
 	connections[0].send(JSON.stringify(payload));
 	await expect
@@ -557,11 +566,11 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 			page.evaluate(() => window.vwapCircles.some((c) => c.color === '#2596be' && c.filled))
 		)
 		.toBe(true);
-	// A lower trigger on the adjacent candle replaces the group's earlier cyan circle.
+	// A more negative deviation on the adjacent candle replaces the group's earlier cyan circle.
 	const previousCyanX = await page.evaluate(
 		() => window.vwapCircles.find((c) => c.color === '#2596be').x
 	);
-	payload.data.at(-1).candle = { open: 94, high: 100, low: 86, close: 87, volume: 10 };
+	payload.data.at(-1).candle = { open: 100, high: 110, low: 84, close: 85, volume: 10 };
 	connections[0].send(JSON.stringify(payload));
 	await expect
 		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be')))

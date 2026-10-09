@@ -615,7 +615,7 @@ export class ChartRenderer {
 			ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
 			ctx.fillStyle = '#aaa';
 			ctx.fillText(label, 8, panel.y + 8);
-			const cycleLabel = 'Anchored VWAP · open/close resets';
+			const cycleLabel = 'Anchored VWAP · deviation extremes';
 			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
 			ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
 			ctx.fillStyle = '#aaa';

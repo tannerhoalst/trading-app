@@ -9,6 +9,23 @@ const validBar = (bar) =>
 	bar.high >= Math.max(bar.open, bar.close) &&
 	bar.low <= Math.min(bar.open, bar.close);
 
+// Use the same per-candle rolling snapshot that draws the gray bands, never calendar bands.
+function deviationScores(bar) {
+	const center = bar.rollingBands?.vwap,
+		std = bar.rollingBands?.bandStd;
+	if (
+		!Number.isFinite(center) ||
+		center <= 0 ||
+		!Number.isFinite(std) ||
+		std <= Number.EPSILON * Math.abs(center) * 16
+	)
+		return null;
+	const open = (bar.open - center) / std,
+		close = (bar.close - center) / std;
+	if (!Number.isFinite(open) || !Number.isFinite(close)) return null;
+	return { open, close, red: Math.max(open, close), teal: close };
+}
+
 /** One active VWAP per color. Every candle is processed once against the pre-reset anchor. */
 export function calculateSequentialVwaps(
 	bars,
@@ -36,9 +53,10 @@ export function calculateSequentialVwaps(
 		globalLow = Infinity;
 	for (let index = 0; index < barCount; index++) {
 		const bar = bars[index];
-		if (validBar(bar)) {
-			globalHigh = Math.max(globalHigh, bar.high);
-			globalLow = Math.min(globalLow, bar.low);
+		const scores = validBar(bar) ? deviationScores(bar) : null;
+		if (scores) {
+			globalHigh = Math.max(globalHigh, scores.red);
+			globalLow = Math.min(globalLow, scores.teal);
 		}
 		for (const state of states) {
 			if (!validBar(bar)) {
@@ -53,6 +71,7 @@ export function calculateSequentialVwaps(
 				state.previousSegment = null;
 				continue;
 			}
+			if (!state.segment && !scores) continue;
 			const red = state.side === 'red';
 			const source = red ? redPriceSource(bar) : tealPriceSource(bar);
 			const priorVwap = state.mean;
@@ -60,27 +79,18 @@ export function calculateSequentialVwaps(
 			const currentVwap = state.segment
 				? state.mean + (source - state.mean) * (bar.volume / combinedWeight)
 				: source;
-			const anchorBar = state.segment ? bars[state.segment.anchorIndex] : null;
-			const anchorLimit = anchorBar ? (red ? anchorBar.high : anchorBar.low) : null;
-			const openBreak =
-				state.segment &&
-				(red
-					? bar.open > priorVwap && bar.open > anchorLimit
-					: bar.open < priorVwap && bar.open < anchorLimit);
-			const closeBreak =
-				state.segment &&
-				(red
-					? bar.close > currentVwap && bar.close > anchorLimit
-					: bar.close < currentVwap && bar.close < anchorLimit);
+			const anchorScore = state.segment?.deviationScore ?? null;
+			const exceeds = (value) =>
+				red ? value > Math.max(0, anchorScore) : value < Math.min(0, anchorScore);
+			const openBreak = red && state.segment && scores && exceeds(scores.open);
+			const closeBreak = state.segment && scores && exceeds(scores.close);
 			const triggered = Boolean(openBreak || closeBreak);
-			const continuingRun = triggered && state.lastTriggerIndex === index - 1;
-			const replaceRun =
-				continuingRun && (red ? bar.high > anchorBar.high : bar.low < anchorBar.low);
-			if (!state.segment || (triggered && (!continuingRun || replaceRun))) {
+			const replaceRun = triggered && state.lastTriggerIndex === index - 1;
+			if (!state.segment || triggered) {
 				const previousAnchorIndex = replaceRun
 					? state.marker.previousAnchorIndex
 					: (state.segment?.anchorIndex ?? null);
-				const reason = state.segment ? 'body-break' : state.seen ? 'gap-reseed' : 'seed';
+				const reason = state.segment ? 'deviation-record' : state.seen ? 'gap-reseed' : 'seed';
 				if (replaceRun) {
 					// Move the single anchor for this run; the preceding line continues to it.
 					state.segment.anchorIndex = index;
@@ -104,6 +114,7 @@ export function calculateSequentialVwaps(
 					};
 					segments.push(state.segment);
 				}
+				state.segment.deviationScore = scores[state.side];
 				state.weight = bar.volume;
 				state.mean = source;
 				state.seen = true;
@@ -122,7 +133,8 @@ export function calculateSequentialVwaps(
 							: null,
 					priorVwap,
 					currentVwap,
-					anchorLimit,
+					anchorScore,
+					deviationScore: scores[state.side],
 					status: index < closedBarCount ? 'confirmed' : 'live'
 				};
 				if (replaceRun) Object.assign(state.marker, marker);
@@ -143,9 +155,11 @@ export function calculateSequentialVwaps(
 	for (const segment of segments) {
 		const red = segment.side === 'red';
 		segment.candleCount = segment.endIndex - segment.anchorIndex + 1;
-		const anchor = bars[segment.anchorIndex];
 		const globalExtreme =
-			segment.endReason === null && (red ? anchor.high === globalHigh : anchor.low === globalLow);
+			segment.endReason === null &&
+			(red
+				? segment.deviationScore > 0 && segment.deviationScore === globalHigh
+				: segment.deviationScore < 0 && segment.deviationScore === globalLow);
 		segment.visibilityReason =
 			segment.candleCount >= MIN_VISIBLE_VWAP_CANDLES
 				? 'minimum-duration'
