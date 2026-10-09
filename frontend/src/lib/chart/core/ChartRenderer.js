@@ -23,6 +23,10 @@ import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
 import { ROLLING_BAND_WINDOW } from '../../indicators/rollingBands.js';
+import {
+	MICRO_CVD_WINDOW_BARS,
+	MACRO_CVD_WINDOW_BARS
+} from '../../indicators/independentAnchoredVwap.js';
 
 const BAND_GUIDE_OFFSET_BARS = 3;
 
@@ -92,6 +96,13 @@ export class ChartRenderer {
 			lineWidth: config.bandsLineWidth || 1
 		});
 		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer();
+		this.microVwapRenderer = new IndependentAnchoredVwapRenderer({
+			windowBars: MICRO_CVD_WINDOW_BARS,
+			scaleLabel: 'MICRO',
+			lineWidth: 1,
+			lineDash: [3, 3],
+			markerOffset: 34
+		});
 		this.bandsEnabled = config.bandsEnabled || false;
 		this.rollingBandsRenderer = new DeviationBands({
 			rolling: true,
@@ -341,6 +352,7 @@ export class ChartRenderer {
 
 	invalidateCalculations() {
 		this.independentVwapRenderer.cacheKey = null;
+		this.microVwapRenderer.cacheKey = null;
 		this.usSessionRangeRenderer.clear();
 	}
 
@@ -508,7 +520,7 @@ export class ChartRenderer {
 				this.renderDeviationBands(ctx, visible, panel);
 			}
 			if (this.rollingBandsEnabled) this.renderDeviationBands(ctx, visible, panel, true);
-			// Both band overlays share one set of CVD anchors; do not draw duplicates.
+			// Share the macro anchors when both overlays are enabled; rolling also adds micro cycles.
 			if (this.bandsEnabled || this.rollingBandsEnabled) {
 				this.independentVwapRenderer.render(
 					ctx,
@@ -517,7 +529,22 @@ export class ChartRenderer {
 					this.priceScale,
 					panel,
 					this.width - this.rightMargin,
-					{ sessionAnchor: this.bandsRenderer.sessionAnchor, revision: this.dataSeries.revision }
+					{
+						revision: this.dataSeries.revision,
+						scaleLabel: this.rollingBandsEnabled ? 'MACRO' : '',
+						showEntries: this.rollingBandsEnabled
+					}
+				);
+			}
+			if (this.rollingBandsEnabled) {
+				this.microVwapRenderer.render(
+					ctx,
+					this.dataSeries.bars,
+					this.timeScale,
+					this.priceScale,
+					panel,
+					this.width - this.rightMargin,
+					{ revision: this.dataSeries.revision, showEntries: true }
 				);
 			}
 
@@ -597,6 +624,11 @@ export class ChartRenderer {
 			ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
 			ctx.fillStyle = '#aaa';
 			ctx.fillText(label, 8, panel.y + 8);
+			const cycleLabel = `CVD VWAP · micro ${MICRO_CVD_WINDOW_BARS} dashed · macro ${MACRO_CVD_WINDOW_BARS.toLocaleString('en-US')} solid`;
+			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+			ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
+			ctx.fillStyle = '#aaa';
+			ctx.fillText(cycleLabel, 8, panel.y + 25);
 			ctx.restore();
 		}
 	}
@@ -739,6 +771,7 @@ export class ChartRenderer {
 		this.priceScale = null;
 		this.yAxis = null;
 		this.independentVwapRenderer = null;
+		this.microVwapRenderer = null;
 		this.openInterestProfileRenderer = null;
 		this.usSessionRangeRenderer = null;
 

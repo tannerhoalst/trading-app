@@ -244,7 +244,8 @@ Live replacements update the current candle without adding another observation.
 
 Rolling bands are dashed gray; calendar bands remain solid gray. Either overlay or both can be
 enabled. With both enabled, separate percentage guides use `A` for calendar-anchored bands and
-`R` for rolling bands. Both share one set of red/cyan CVD-anchored VWAPs with unchanged triggers.
+`R` for rolling bands. Both share one macro set of red/cyan CVD-anchored VWAPs; the rolling
+overlay additionally displays micro anchors and the price/flow entry setups described below.
 
 The rolling legend shows the available candle count out of 1,440. Until that count is reached,
 bands use the available history; a full count with incomplete candle inputs is marked `partial`.
@@ -255,8 +256,24 @@ recalculates the window from that timeframe's candles.
 
 ### CVD-anchored VWAP overlays
 
-The red and cyan automatic anchored VWAP overlays use candle-volume weighting:
-red weights candle highs by volume, and cyan weights candle lows by volume. Both initialize at
+Rolling Deviation Bands has two independent scales of the same CVD anchor rule:
+
+- **Micro:** a 144-candle extrema window, thin dashed red/cyan lines.
+- **Macro:** a 1,440-candle extrema window, solid red/cyan lines.
+
+Both use the selected timeframe's candles and 50% line opacity. On 5m the windows span twelve
+hours and five days respectively with continuous data. "Fractal" here means the same rule at
+two lookback scales, not confirmed price-pivot fractals or an estimate of a cycle's exact duration.
+A micro restart does not reset the macro line, nor vice versa. They can coincide, particularly
+while history is shorter than 144 candles. Available history is used during warmup at either
+scale. Calendar bands alone retain the original macro anchor display without entry labels.
+
+The red and cyan automatic anchored VWAP overlays use candle-volume weighting, with
+`mid = (high + low) / 2`: red's source is `(high + mid) / 2 = (3 × high + low) / 4`, and cyan's
+source is `(mid + low) / 2 = (high + 3 × low) / 4`. Thus red uses the upper half of each candle
+and cyan its lower half; the close is not part of either source. "Mid" means candle HL2 here,
+not the order book's bid/ask midpoint. These sources apply to both micro and macro scales,
+including the legacy calendar overlay. Both initialize at
 the first valid closed candle (an unmarked seed). The lines share the CVD/funding red-and-cyan
 palette at 50% opacity, with solid-color markers and text for readability. Internal `teal`
 field names remain for compatibility.
@@ -266,11 +283,11 @@ the same underlying difference that drives the CVD background. They do not depen
 opacity, price extremes, deviation-band touches, calendar resets, or a subsequent price rejection.
 
 - **Red:** the difference strictly exceeds all previous available observations within the current
-  1,440-candle window and rises from the preceding candle.
+  scale's window (144 micro / 1,440 macro) and rises from the preceding candle.
 - **Cyan:** the difference strictly falls below those previous observations and falls from the
   preceding candle. This measures relative flow, not an automatic buy/sell direction.
 - The window includes the current candle, matching the background, so comparisons exclude the
-  current observation and cover up to 1,439 preceding candles. Ties never trigger. An old extreme
+  current observation and cover up to 143 / 1,439 preceding candles. Ties never trigger. An old extreme
   leaving the window cannot trigger on its own without an actual new move in the difference.
 - Each side starts only at the first record in a run. Consecutive records or equal readings do not
   move the anchor. An observed decline rearms red; an observed rise rearms cyan. A subsequent
@@ -300,7 +317,36 @@ is treated as forming until the next candle update, including after reconnecting
 
 These are flow-based anchor references, not validated entry signals. The screenshot/PDF does
 not disclose the author's restart rule; this simpler CVD rule is an experimental interpretation.
-The gray bands retain their HLC3 volume weighting and timeframe-specific calendar periods.
+The gray bands retain their HLC3 volume weighting and respective calendar or rolling periods.
+
+### Experimental CVD + anchored VWAP entry setups
+
+With Rolling Deviation Bands enabled, each scale evaluates a separate second stage after a
+confirmed, non-seed CVD anchor. An anchor circle alone is not an entry marker. Setup triangles
+are labelled `MICRO` or `MACRO` and `BUY SETUP` or `SELL SETUP`:
+
+- **Buy:** after a cyan anchor, the perp-minus-spot CVD difference increases; price closes above
+  its previous close and above both the prior candle's cyan VWAP and its updated value. Price
+  must have crossed from a previous close at/below the prior VWAP, or touched that prior VWAP
+  with the current low. This combines a reclaim or support retest with relative-flow recovery.
+- **Sell:** after a red anchor, the difference decreases; price closes below its previous close
+  and below both prior and updated red VWAP. The previous close must be at/above the prior VWAP,
+  or the current high must touch it. This is the symmetric rejection/resistance retest.
+- Both candles need complete finite flow and valid positive price/volume inputs. A setup cannot
+  occur on the anchor candle itself, on an initial seed, or once that anchor is 144 / 1,440
+  candles old. Each side allows one confirmed setup per anchor, independently at each scale.
+- Forming-candle setups are hollow triangles labelled `LIVE`; they can disappear. A filled
+  triangle means the rule held at the candle close, not that its trading outcome was successful.
+  Confirmed events use only information available through that candle; data corrections or
+  newly available earlier history can still revise reconstructed results.
+
+These are explicit research rules, not backtested optimal entries, and they do not execute orders.
+The CVD input is a **relative perp-minus-spot difference**, not proof that total buying/selling
+pressure reversed. Micro and macro setups do not require agreement with each other. The general
+use of VWAP as a support/resistance reference is described in
+[TradingView's VWAP documentation](https://www.tradingview.com/support/solutions/43000502018-volume-weighted-average-price-vwap/);
+that does not validate this app's specific entry rules or their profitability. Evaluate fees,
+slippage, withdrawn live previews and out-of-sample outcomes before interpreting them as a strategy.
 
 ### Improving signal quality: research priorities
 

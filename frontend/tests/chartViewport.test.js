@@ -28,6 +28,7 @@ function fixture() {
 	});
 	chart.render = () => {};
 	chart.independentVwapRenderer = { cacheKey: null };
+	chart.microVwapRenderer = { cacheKey: null };
 	chart.usSessionRangeRenderer = { clear() {} };
 	chart.addData(Array.from({ length: 200 }, (_, i) => row(i)));
 	return chart;

@@ -1,18 +1,28 @@
-import { rollingCvd } from './rollingCvd.js';
+import { CVD_WINDOW_BARS, rollingCvd } from './rollingCvd.js';
+
+export const MICRO_CVD_WINDOW_BARS = 144;
+export const MACRO_CVD_WINDOW_BARS = CVD_WINDOW_BARS;
 function isFinitePositive(value) {
 	return Number.isFinite(value) && value > 0;
 }
 
-/** Red uses the candle high as its volume-weighted upper reference. */
-export function redPriceSource(bar) {
+/** Candle midpoint (HL2), not a bid/ask midpoint or the close. */
+function candleMidPrice(bar) {
 	const high = Number(bar?.high);
-	return isFinitePositive(high) ? high : null;
+	const low = Number(bar?.low);
+	return isFinitePositive(high) && isFinitePositive(low) && high >= low ? (high + low) / 2 : null;
 }
 
-/** Cyan uses the candle low as its volume-weighted lower reference. */
+/** Red weights the midpoint of the candle's upper half by volume. */
+export function redPriceSource(bar) {
+	const mid = candleMidPrice(bar);
+	return mid === null ? null : (Number(bar.high) + mid) / 2;
+}
+
+/** Cyan weights the midpoint of the candle's lower half by volume. */
 export function tealPriceSource(bar) {
-	const low = Number(bar?.low);
-	return isFinitePositive(low) ? low : null;
+	const mid = candleMidPrice(bar);
+	return mid === null ? null : (mid + Number(bar.low)) / 2;
 }
 
 /** Build both colored prefix sums once so retroactive anchors remain constant-time operations. */
@@ -81,9 +91,13 @@ function completeCvd(bar) {
  * A genuine pullback rearms that side; equal readings and window expiry cannot.
  * Bands, price swings and calendar resets do not participate in this decision.
  */
-export function detectIndependentAnchors(bars, barCount = bars.length) {
+export function detectIndependentAnchors(
+	bars,
+	barCount = bars.length,
+	windowBars = MACRO_CVD_WINDOW_BARS
+) {
 	const limit = Math.max(0, Math.min(barCount, bars.length));
-	const scores = rollingCvd(bars.slice(0, limit));
+	const scores = rollingCvd(bars.slice(0, limit), windowBars);
 	const redAnchors = [];
 	const tealAnchors = [];
 	const states = [
@@ -175,8 +189,81 @@ export function buildIndependentVwapSeries(
 	return { redVwap, tealVwap };
 }
 
-export function calculateIndependentVwapSignals(bars, closedBarCount = bars.length) {
-	const detection = detectIndependentAnchors(bars, closedBarCount);
+/** One price/flow recovery setup per confirmed CVD anchor, evaluated without future candles. */
+export function calculateVwapEntrySetups(bars, signals, closedBarCount, windowBars) {
+	const entries = [];
+	const liveEntries = [];
+	for (const side of ['red', 'teal']) {
+		const anchors = signals[`${side}Anchors`];
+		const values = signals[`${side}Vwap`];
+		let cursor = -1;
+		let used = false;
+		for (let index = 0; index < bars.length; index++) {
+			while (anchors[cursor + 1]?.index <= index) {
+				cursor++;
+				used = false;
+			}
+			const anchor = anchors[cursor];
+			if (
+				!anchor ||
+				anchor.initial ||
+				used ||
+				index <= anchor.index ||
+				index - anchor.index >= windowBars
+			)
+				continue;
+			const bar = bars[index];
+			const previous = bars[index - 1];
+			if (
+				!validAnchorBar(bar) ||
+				!validAnchorBar(previous) ||
+				!completeCvd(bar) ||
+				!completeCvd(previous)
+			)
+				continue;
+			const reference = values[index - 1];
+			const currentVwap = values[index];
+			if (![reference, currentVwap].every(Number.isFinite)) continue;
+			const change = bar.perpDelta - bar.spotDelta;
+			const buy = side === 'teal';
+			// Test a level known before this candle as well as the updated VWAP, so
+			// movement of the average alone cannot manufacture a reclaim/rejection.
+			const qualifies = buy
+				? change > 0 &&
+					bar.close > previous.close &&
+					bar.close > Math.max(reference, currentVwap) &&
+					(previous.close <= reference || bar.low <= reference)
+				: change < 0 &&
+					bar.close < previous.close &&
+					bar.close < Math.min(reference, currentVwap) &&
+					(previous.close >= reference || bar.high >= reference);
+			if (!qualifies) continue;
+			const entry = {
+				index,
+				anchorIndex: anchor.index,
+				side,
+				direction: buy ? 'buy' : 'sell',
+				vwap: currentVwap,
+				referenceVwap: reference,
+				cvdChange: change,
+				status: index < closedBarCount ? 'confirmed' : 'live'
+			};
+			if (index < closedBarCount) {
+				entries.push(entry);
+				used = true;
+			} else if (index === bars.length - 1) liveEntries.push(entry);
+		}
+	}
+	entries.sort((a, b) => a.index - b.index);
+	return { entries, liveEntries };
+}
+
+export function calculateIndependentVwapSignals(
+	bars,
+	closedBarCount = bars.length,
+	windowBars = MACRO_CVD_WINDOW_BARS
+) {
+	const detection = detectIndependentAnchors(bars, closedBarCount, windowBars);
 	const cumulative = buildCumulativeColoredPrices(bars);
 	const series = buildIndependentVwapSeries(bars, detection, bars.length, cumulative);
 	// Evaluate a separate hypothetical close for the forming candle. This never mutates
@@ -184,7 +271,7 @@ export function calculateIndependentVwapSignals(bars, closedBarCount = bars.leng
 	const livePreviews = [];
 	if (closedBarCount === bars.length - 1 && bars.length > 0) {
 		const liveIndex = bars.length - 1;
-		const live = detectIndependentAnchors(bars, bars.length);
+		const live = detectIndependentAnchors(bars, bars.length, windowBars);
 		for (const side of ['red', 'teal']) {
 			const candidate = live[`${side}Anchor`];
 			if (!candidate || candidate.initial || candidate.confirmedIndex !== liveIndex) continue;
@@ -203,6 +290,7 @@ export function calculateIndependentVwapSignals(bars, closedBarCount = bars.leng
 	return {
 		...detection,
 		...series,
+		...calculateVwapEntrySetups(bars, { ...detection, ...series }, closedBarCount, windowBars),
 		cumulative,
 		livePreviews
 	};

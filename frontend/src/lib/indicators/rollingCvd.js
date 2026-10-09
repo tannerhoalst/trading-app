@@ -47,7 +47,9 @@ export function imbalanceColor(score) {
  * Sorted, unique candles use absolute deltas, so live replacements are idempotent.
  * Missing observations stay unavailable; partial history is usable immediately.
  */
-export function rollingCvd(bars) {
+export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
+	if (!Number.isInteger(windowBars) || windowBars < 2)
+		throw new Error('CVD lookback must be an integer of at least two candles');
 	let spotCvd = 0;
 	let perpCvd = 0;
 	const raw = [];
@@ -65,7 +67,7 @@ export function rollingCvd(bars) {
 		}
 		const difference = available ? perpCvd - spotCvd : null;
 		raw.push(difference);
-		const cutoff = index - CVD_WINDOW_BARS;
+		const cutoff = index - windowBars;
 		// Expire extrema, not the cumulative sums. Their arbitrary starting offset
 		// cancels from (raw - min) / (max - min).
 		while (minHead < minimum.length && minimum[minHead] <= cutoff) minHead++;
