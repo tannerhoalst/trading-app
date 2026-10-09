@@ -43,6 +43,24 @@ class ExtremeIndexTree {
 	}
 }
 
+/** First strictly higher/lower midpoint to the right, never crossing unavailable data. */
+function nextMidpointBreaks(midpoints, runs, higher) {
+	const next = new Int32Array(midpoints.length).fill(-1);
+	for (const [from, to] of runs) {
+		const stack = [];
+		for (let i = to; i >= from; i--) {
+			while (
+				stack.length &&
+				(higher ? midpoints[stack.at(-1)] <= midpoints[i] : midpoints[stack.at(-1)] >= midpoints[i])
+			)
+				stack.pop();
+			next[i] = stack.at(-1) ?? to + 1;
+			stack.push(i);
+		}
+	}
+	return next;
+}
+
 /**
  * Historical hierarchy, not a stream of causal entry signals. A caller replaying history
  * must pass the barCount available at that time instead of reusing the final map.
@@ -73,20 +91,21 @@ export function calculateRecursiveVwaps(
 		}
 	}
 	if (start !== null) runs.push([start, limit - 1]);
-	const highTree = new ExtremeIndexTree(highs, true),
-		lowTree = new ExtremeIndexTree(lows, false);
 	const midLowTree = new ExtremeIndexTree(midpoints, false),
 		midHighTree = new ExtremeIndexTree(midpoints, true);
+	const higherBreaks = nextMidpointBreaks(midpoints, runs, true),
+		lowerBreaks = nextMidpointBreaks(midpoints, runs, false);
 	const eligibleHighs = Array(limit).fill(null),
 		eligibleLows = Array(limit).fill(null);
 	for (const [from, to] of runs) {
 		// Boundaries close unfinished edge sections; actual global extremes remain roots even
 		// when they do not have two candles on both sides yet.
-		for (const i of [from, to, highTree.query(from, to)]) eligibleHighs[i] = highs[i];
-		for (const i of [from, to, lowTree.query(from, to)]) eligibleLows[i] = lows[i];
+		for (const i of [from, to, midHighTree.query(from, to)]) eligibleHighs[i] = midpoints[i];
+		for (const i of [from, to, midLowTree.query(from, to)]) eligibleLows[i] = midpoints[i];
 		for (let i = from + swingRadius; i <= to - swingRadius; i++) {
-			if (highTree.query(i - swingRadius, i + swingRadius) === i) eligibleHighs[i] = highs[i];
-			if (lowTree.query(i - swingRadius, i + swingRadius) === i) eligibleLows[i] = lows[i];
+			if (midHighTree.query(i - swingRadius, i + swingRadius) === i)
+				eligibleHighs[i] = midpoints[i];
+			if (midLowTree.query(i - swingRadius, i + swingRadius) === i) eligibleLows[i] = midpoints[i];
 		}
 	}
 	const segments = [],
@@ -97,6 +116,7 @@ export function calculateRecursiveVwaps(
 			side === 'red'
 		);
 		const endpointTree = side === 'red' ? midLowTree : midHighTree;
+		const breaks = side === 'red' ? higherBreaks : lowerBreaks;
 		const byAnchor = new Map();
 		for (const [from, to] of runs) {
 			const stack = [{ from, to, parent: -1, depth: 0 }];
@@ -109,9 +129,16 @@ export function calculateRecursiveVwaps(
 				else {
 					const anchorIndex = Math.min(node, part.parent),
 						boundaryIndex = Math.max(node, part.parent);
-					// 'Between' excludes both bounding peaks/troughs. Adjacent boundaries have no leg.
-					const endIndex = endpointTree.query(anchorIndex + 1, boundaryIndex - 1);
-					if (endIndex > anchorIndex) {
+					// A smaller intervening swing no longer ends the search. Only a midpoint
+					// beyond the anchor invalidates it; otherwise search to the end of this run.
+					const searchEndIndex = Math.min(to, breaks[anchorIndex] - 1);
+					const endIndex = endpointTree.query(anchorIndex + 1, searchEndIndex);
+					if (
+						endIndex > anchorIndex &&
+						(side === 'red'
+							? midpoints[endIndex] < midpoints[anchorIndex]
+							: midpoints[endIndex] > midpoints[anchorIndex])
+					) {
 						const relationship = {
 							parentIndex: part.parent,
 							childIndex: node,
@@ -130,6 +157,8 @@ export function calculateRecursiveVwaps(
 								side,
 								anchorIndex,
 								endIndex,
+								searchEndIndex,
+								invalidatedAtIndex: breaks[anchorIndex] <= to ? breaks[anchorIndex] : null,
 								depth: relationship.depth,
 								relationships: [relationship],
 								knownAtIndex: limit - 1

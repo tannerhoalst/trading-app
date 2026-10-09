@@ -13,7 +13,7 @@ const candle = (i, mid, range = 1) => ({
 });
 const sample = () => [10, 12, 18, 13, 9, 11, 25, 14, 8, 13, 20, 12, 10].map((p, i) => candle(i, p));
 
-test('global high and strongest swings on both sides end at their intervening lowest midpoints', () => {
+test('recursive anchors use the lowest later midpoint before a strictly higher midpoint', () => {
 	const result = calculateRecursiveVwaps(sample());
 	assert.equal(result.roots.find((r) => r.side === 'red').index, 6);
 	const red = result.segments.filter((s) => s.side === 'red');
@@ -97,7 +97,7 @@ test('a five-candle swing excludes adjacent slope candles and equal extrema reso
 	);
 	assert.deepEqual(
 		[...eligible].sort((a, b) => a - b),
-		[0, 4, 11, 14]
+		[4, 11, 14]
 	);
 	const tied = [10, 12, 20, 20, 12, 10, 12, 20, 12, 10].map((p, i) => candle(i, p));
 	assert.equal(calculateRecursiveVwaps(tied).roots.find((r) => r.side === 'red').index, 2);
@@ -190,4 +190,80 @@ test('empty, flat, zero-volume and long monotone data remain finite and avoid st
 		for (const s of result.segments)
 			assert.ok(s.endIndex > s.anchorIndex && s.endIndex < bars.length);
 	}
+});
+
+const decline = () =>
+	[10, 12, 30, 25, 20, 24, 28, 23, 17, 22, 26, 18, 12, 16, 21, 10, 6, 9, 14].map((p, i) =>
+		candle(i, p)
+	);
+test('the dominant red VWAP crosses intermediate lower peaks and reaches the bottom of the full decline', () => {
+	const bars = decline(),
+		result = calculateRecursiveVwaps(bars);
+	const root = result.segments.find((s) => s.side === 'red' && s.anchorIndex === 2);
+	assert.equal(root.endIndex, 16);
+	assert.equal(root.searchEndIndex, bars.length - 1);
+	assert.equal(root.invalidatedAtIndex, null);
+	assert.equal(result.segments.find((s) => s.side === 'red' && s.anchorIndex === 6).endIndex, 16);
+	const prefix = calculateRecursiveVwaps(bars, { barCount: 11 });
+	assert.equal(prefix.segments.find((s) => s.side === 'red' && s.anchorIndex === 2).endIndex, 8);
+});
+test('cyan likewise crosses higher troughs until the highest later midpoint', () => {
+	const bars = decline().map((b) => ({
+		...b,
+		high: 50 - b.low,
+		low: 50 - b.high,
+		close: 50 - b.close
+	}));
+	const result = calculateRecursiveVwaps(bars);
+	const root = result.segments.find((s) => s.side === 'teal' && s.anchorIndex === 2);
+	assert.equal(root.endIndex, 16);
+	assert.equal(root.invalidatedAtIndex, null);
+});
+test('wick extremes do not terminate or outrank a midpoint anchor; equal midpoints do not terminate it', () => {
+	const bars = decline();
+	Object.assign(bars[6], { high: 45, low: 5, close: 25 }); // Highest wick, lower midpoint than index 2.
+	const result = calculateRecursiveVwaps(bars);
+	assert.equal(result.roots.find((r) => r.side === 'red').index, 2);
+	assert.equal(result.segments.find((s) => s.side === 'red' && s.anchorIndex === 2).endIndex, 16);
+	bars[6] = candle(6, 30);
+	const equal = calculateRecursiveVwaps(bars).segments.find(
+		(s) => s.side === 'red' && s.anchorIndex === 2
+	);
+	assert.equal(equal.invalidatedAtIndex, null);
+	assert.equal(equal.endIndex, 16);
+});
+test('a higher midpoint limits a red search even when that candle is not a swing peak', () => {
+	const bars = sample();
+	bars[5] = candle(5, 19);
+	const red = calculateRecursiveVwaps(bars).segments.find(
+		(s) => s.side === 'red' && s.anchorIndex === 2
+	);
+	assert.equal(red.invalidatedAtIndex, 5);
+	assert.equal(red.searchEndIndex, 4);
+	assert.equal(red.endIndex, 4);
+	const mirror = bars.map((b) => ({
+		...b,
+		high: 50 - b.low,
+		low: 50 - b.high,
+		close: 50 - b.close
+	}));
+	const cyan = calculateRecursiveVwaps(mirror).segments.find(
+		(s) => s.side === 'teal' && s.anchorIndex === 2
+	);
+	assert.equal(cyan.invalidatedAtIndex, 5);
+	assert.equal(cyan.endIndex, 4);
+});
+test('a continuing fall can end at the latest closed candle, but never bridges a missing candle', () => {
+	const bars = decline().slice(0, 17);
+	assert.equal(
+		calculateRecursiveVwaps(bars).segments.find((s) => s.side === 'red' && s.anchorIndex === 2)
+			.endIndex,
+		16
+	);
+	bars[12].isPlaceholder = true;
+	const bounded = calculateRecursiveVwaps(bars).segments.find(
+		(s) => s.side === 'red' && s.anchorIndex === 2
+	);
+	assert.equal(bounded.endIndex, 8);
+	assert.equal(bounded.searchEndIndex, 11);
 });

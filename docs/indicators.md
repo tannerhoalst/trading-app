@@ -262,20 +262,26 @@ forming candle is excluded from the colored map. Loading additional history, cor
 newly closed candle, or changing timeframe can change the historical hierarchy and endpoints.
 Panning and zooming do not change the dataset used to construct the map.
 
-For red, choose the global candle high, find the highest eligible peak on each side, and repeat
-inside each left/right section until there are no remaining eligible peaks. Each parent/child
-pair defines a time-ordered interval: start at its earlier peak and stop at the candle with the
-**lowest `(high + low) / 2` strictly between those peaks**. Thus the global peak's right branch
-starts at the global peak; its left branch starts at the earlier, lower peak. Cyan mirrors this:
-root at the global low, choose the lowest eligible troughs, and stop at the **highest midpoint**
-strictly between each pair of troughs. The endpoint candle is included in the VWAP calculation.
+Anchors are ranked by candle **midpoint `(high + low) / 2`**, rather than wick highs/lows.
+For red, choose the highest midpoint, find the highest eligible midpoint peaks on either side,
+and recurse. Cyan mirrors this with the lowest midpoint and eligible midpoint troughs.
 
-Eligible interior points are distinct five-candle swings: two candles on either side, choosing
-the earliest equal high/low in that neighborhood. Global extrema and valid-history endpoints
-are also included as boundaries, even without that surrounding swing context. Equal global
-extrema and midpoint endpoints resolve to the earliest candle. Adjacent boundary points have
-no intervening candle and create no segment. Gaps/placeholders or invalid price/volume split
-history into separate valid runs; no VWAP bridges missing data.
+Each red anchor searches **all subsequent candles in its contiguous valid history**, until the
+first candle whose midpoint is **strictly higher than the anchor's midpoint**. The segment ends
+at the **lowest midpoint within that search**, excluding the invalidating candle. Lower intervening
+peaks, recursive parent/child boundaries and equal midpoints do not stop the search. Thus the
+highest midpoint's red VWAP reaches the lowest midpoint anywhere to its right, even across many
+smaller peaks. Cyan searches until a strictly lower midpoint and ends at the highest intervening
+midpoint. If there is no invalidation, the search includes the last available closed candle.
+The endpoint candle remains included in the volume-weighted calculation.
+
+Eligible interior anchors remain distinct five-candle midpoint swings: two candles on either
+side, choosing the earliest equal midpoint in that neighborhood. Global midpoint extrema and
+valid-history endpoints are also included in the recursive hierarchy. A segment needs a later,
+strictly favorable midpoint (lower for red, higher for cyan); a flat range or immediate
+invalidation produces no segment. Gaps/placeholders or invalid price/volume split history into
+separate valid runs; no VWAP bridges missing data. As additional candles close, a later, more
+extreme endpoint can replace the previously selected endpoint.
 
 The sources retain `mid = (high + low) / 2`: red volume-weights `(high + mid) / 2`, and cyan
 volume-weights `(mid + low) / 2`, using the existing quote-volume convention. The close is not
@@ -291,6 +297,7 @@ maximum midpoint ends a cyan segment (a hindsight exit reference for a long). Th
 claims about achievable or fee-adjusted profit, executable fills, or optimal trade entries.
 
 `calculateRecursiveVwaps(bars, { barCount })` exposes each segment's `anchorIndex`, `endIndex`,
+`searchEndIndex`, `invalidatedAtIndex` (null when no strict midpoint break occurs),
 recursive relationships, and `knownAtIndex`, plus the map's `builtThroughCandleTime` (the last input candle's open timestamp, not an order
 execution or signal-availability timestamp). All relationships
 are known as of the dataset snapshot, not at the earlier anchor or endpoint. An algorithm or
