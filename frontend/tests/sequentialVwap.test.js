@@ -144,8 +144,8 @@ test('invalid or zero-volume candles break paths and reseed without bridging una
 });
 test('renderer draws only qualifying paths and circles outside candle wicks', () => {
 	const bars = [
-		...Array.from({ length: 36 }, (_, i) => candle(i)),
-		candle(36, { open: 108, high: 120, low: 100, close: 119 })
+		...Array.from({ length: 72 }, (_, i) => candle(i)),
+		candle(72, { open: 108, high: 120, low: 100, close: 119 })
 	];
 	const renderer = new SequentialVwapRenderer();
 	const result = renderer.calculate(bars, { revision: 1 });
@@ -192,15 +192,15 @@ test('renderer draws only qualifying paths and circles outside candle wicks', ()
 		[
 			[0, 183, true],
 			[0, 217, true],
-			[36, 173, false]
+			[72, 173, false]
 		]
 	);
 	const redSegments = result.segments.filter((s) => s.side === 'red');
 	assert.deepEqual(
 		redSegments.map((s) => [s.anchorIndex, s.endIndex]),
 		[
-			[0, 35],
-			[36, 36]
+			[0, 71],
+			[72, 72]
 		]
 	);
 	paths.length = 0;
@@ -324,8 +324,8 @@ test('a live more-extreme restart replaces the group circle and withdrawing it r
 	);
 });
 
-test('visibility requires 36 candles for active and completed non-global anchors on both sides', () => {
-	for (const count of [17, 35, 36]) {
+test('visibility requires 72 candles for active and completed non-global anchors on both sides', () => {
+	for (const count of [36, 71, 72]) {
 		const bars = [
 			candle(0, { high: 150 }),
 			candle(1, { open: 136, high: 140, low: 100, close: 139 }),
@@ -343,11 +343,11 @@ test('visibility requires 36 candles for active and completed non-global anchors
 				const result = calculateSequentialVwaps(data);
 				const segment = result.segments.find((s) => s.side === side && s.anchorIndex === 1);
 				assert.equal(segment.candleCount, count);
-				assert.equal(segment.visible, count === 36);
-				assert.equal(segment.visibilityReason, count === 36 ? 'minimum-duration' : null);
+				assert.equal(segment.visible, count === 72);
+				assert.equal(segment.visibilityReason, count === 72 ? 'minimum-duration' : null);
 				assert.equal(
 					result.markers.find((m) => m.side === side && m.index === 1).visible,
-					count === 36
+					count === 72
 				);
 				assert.ok((side === 'red' ? result.redVwap : result.tealVwap).every(Number.isFinite));
 			}

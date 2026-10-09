@@ -284,11 +284,11 @@ When a more extreme trigger arrives, the group's anchor moves to it, the discard
 removed, and the preceding segment extends up to the new anchor. All line values are recomputed
 from their retained anchors with volume counted once per candle.
 
-Lines and their circles are shown only when the retained segment spans **at least 36 candles**
+Lines and their circles are shown only when the retained segment spans **at least 72 candles**
 (counting the anchor and the current forming candle). A shorter **active** segment
 appears immediately if its anchor high equals the highest high in all loaded history (red), or
 its anchor low equals the lowest low (cyan). Equal global extremes qualify. This exception ends
-when the segment closes; a completed segment still needs 36 candles. Placeholder, invalid, and
+when the segment closes; a completed segment still needs 72 candles. Placeholder, invalid, and
 zero-volume candles do not define global extremes. Hidden segments continue to calculate and
 trigger resets normally. Visibility is checked after grouping, using the final retained anchor;
 lines are never joined across hidden segments. Once eligible, the whole segment is drawn from
