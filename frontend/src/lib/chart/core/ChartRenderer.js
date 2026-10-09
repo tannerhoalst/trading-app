@@ -17,7 +17,7 @@ import { YAxis } from '../renderers/YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from '../renderers/DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from '../renderers/IndependentAnchoredVwap.js';
-import { RecursiveVwapRenderer } from '../renderers/RecursiveVwap.js';
+import { SequentialVwapRenderer } from '../renderers/SequentialVwap.js';
 import { OpenInterestCvdRenderer } from '../renderers/OpenInterestCvdRenderer.js';
 import { FundingIndicator } from '../renderers/FundingIndicator.js';
 import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
@@ -93,7 +93,7 @@ export class ChartRenderer {
 			lineWidth: config.bandsLineWidth || 1
 		});
 		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer();
-		this.recursiveVwapRenderer = new RecursiveVwapRenderer();
+		this.sequentialVwapRenderer = new SequentialVwapRenderer();
 		this.bandsEnabled = config.bandsEnabled || false;
 		this.rollingBandsRenderer = new DeviationBands({
 			rolling: true,
@@ -343,7 +343,7 @@ export class ChartRenderer {
 
 	invalidateCalculations() {
 		this.independentVwapRenderer.cacheKey = null;
-		this.recursiveVwapRenderer.cacheKey = null;
+		this.sequentialVwapRenderer.cacheKey = null;
 		this.usSessionRangeRenderer.clear();
 	}
 
@@ -511,7 +511,7 @@ export class ChartRenderer {
 				this.renderDeviationBands(ctx, visible, panel);
 			}
 			if (this.rollingBandsEnabled) this.renderDeviationBands(ctx, visible, panel, true);
-			// Rolling mode owns the historical recursive map when both gray overlays are on.
+			// Rolling mode owns the sequential VWAPs when both gray overlays are on.
 			if (this.bandsEnabled && !this.rollingBandsEnabled) {
 				this.independentVwapRenderer.render(
 					ctx,
@@ -528,7 +528,7 @@ export class ChartRenderer {
 				);
 			}
 			if (this.rollingBandsEnabled) {
-				this.recursiveVwapRenderer.render(
+				this.sequentialVwapRenderer.render(
 					ctx,
 					this.dataSeries.bars,
 					this.timeScale,
@@ -615,7 +615,7 @@ export class ChartRenderer {
 			ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
 			ctx.fillStyle = '#aaa';
 			ctx.fillText(label, 8, panel.y + 8);
-			const cycleLabel = 'Historical VWAP map · all closed candles · uses later data';
+			const cycleLabel = 'Anchored VWAP · open/close resets';
 			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
 			ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
 			ctx.fillStyle = '#aaa';
@@ -762,7 +762,7 @@ export class ChartRenderer {
 		this.priceScale = null;
 		this.yAxis = null;
 		this.independentVwapRenderer = null;
-		this.recursiveVwapRenderer = null;
+		this.sequentialVwapRenderer = null;
 		this.openInterestProfileRenderer = null;
 		this.usSessionRangeRenderer = null;
 

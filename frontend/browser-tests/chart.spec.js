@@ -467,38 +467,43 @@ test('rolling bands toggle independently, show warmup counts and survive timefra
 	expect(errors).toEqual([]);
 });
 
-test('recursive historical VWAPs cover the chart without live setup markers and rebuild with history', async ({
+test('sequential VWAPs show one live restart circle per color and confirm it at candle close', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
-		window.mapLabels = [];
-		window.vwapPaths = [];
+		window.vwapLabels = [];
+		window.vwapCircles = [];
 		const fillText = CanvasRenderingContext2D.prototype.fillText;
 		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-			if (typeof text === 'string') window.mapLabels.push(text);
+			window.vwapLabels.push(text);
 			return fillText.call(this, text, ...args);
 		};
-		const stroke = CanvasRenderingContext2D.prototype.stroke;
-		CanvasRenderingContext2D.prototype.stroke = function (...args) {
-			if (this.strokeStyle.includes('0.5')) window.vwapPaths.push(this.strokeStyle);
-			return stroke.apply(this, args);
+		const arc = CanvasRenderingContext2D.prototype.arc;
+		CanvasRenderingContext2D.prototype.arc = function (x, y, r, ...args) {
+			if (r === 3 && ['#d02030', '#2596be'].includes(this.strokeStyle))
+				window.vwapCircles.push({ x, y, color: this.strokeStyle, filled: false });
+			return arc.call(this, x, y, r, ...args);
+		};
+		const fill = CanvasRenderingContext2D.prototype.fill;
+		CanvasRenderingContext2D.prototype.fill = function (...args) {
+			const last = window.vwapCircles.at(-1);
+			if (last && last.color === this.fillStyle) last.filled = true;
+			return fill.apply(this, args);
 		};
 		const fillRect = CanvasRenderingContext2D.prototype.fillRect;
 		CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
 			if (x === 0 && y === 0 && w > 500 && h > 400) {
-				window.mapLabels = [];
-				window.vwapPaths = [];
+				window.vwapLabels = [];
+				window.vwapCircles = [];
 			}
 			return fillRect.call(this, x, y, w, h);
 		};
 	});
 	const { connections, errors } = await setup(page);
 	const payload = historical();
-	for (const [i, row] of payload.data.entries()) {
-		const bucket = Math.floor(i / 5),
-			close = 100 + Math.sin(bucket / 8) * 20 + Math.sin(bucket / 2) * 4;
-		row.candle = { open: close, high: close + 1, low: close - 1, close, volume: 10 };
-		delete row.trade_delta; // The new algorithm uses price and volume, not CVD triggers.
+	for (const row of payload.data) {
+		row.candle = { open: 100, high: 110, low: 90, close: 100, volume: 10 };
+		delete row.trade_delta;
 	}
 	connections[0].send(JSON.stringify(payload));
 	const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
@@ -507,22 +512,47 @@ test('recursive historical VWAPs cover the chart without live setup markers and 
 	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
 	await settings.click();
 	await expect
-		.poll(() => page.evaluate(() => window.mapLabels))
-		.toContain('Historical VWAP map · all closed candles · uses later data');
-	await expect.poll(() => page.evaluate(() => window.vwapPaths.length)).toBeGreaterThan(6);
-	expect(
-		await page.evaluate(() => window.mapLabels.some((t) => /SETUP|CVD HIGH|CVD LOW/.test(t)))
-	).toBe(false);
-	await page.screenshot({ path: test.info().outputPath('recursive-vwap-map.png') });
-	const before = await image(page);
-	// A historical high correction changes the global hierarchy without needing new flow data.
-	payload.data[900].candle.high = 180;
+		.poll(() => page.evaluate(() => window.vwapLabels))
+		.toContain('Anchored VWAP · open/close resets');
+	for (const [color, prices, withdrawClose] of [
+		['#d02030', { open: 104, high: 109, low: 100, close: 108, volume: 10 }, 103],
+		['#2596be', { open: 96, high: 100, low: 91, close: 92, volume: 10 }, 97]
+	]) {
+		for (const row of payload.data.slice(-5)) row.candle = { ...prices };
+		connections[0].send(JSON.stringify(payload));
+		await expect
+			.poll(() =>
+				page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color), color)
+			)
+			.toHaveLength(1);
+		expect(
+			await page.evaluate(
+				(color) => window.vwapCircles.find((c) => c.color === color).filled,
+				color
+			)
+		).toBe(false);
+		for (const row of payload.data.slice(-5)) row.candle.close = withdrawClose;
+		connections[0].send(JSON.stringify(payload));
+		await expect
+			.poll(() =>
+				page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color).length, color)
+			)
+			.toBe(0);
+	}
+	for (const row of payload.data.slice(-5)) row.candle.close = 92;
+	payload.data.push({
+		candle_open_time: start + 1000 * 60000,
+		candle: { open: 96, high: 100, low: 94, close: 96, volume: 10 }
+	});
 	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => image(page)).not.toBe(before);
-	await page.getByRole('button', { name: '5m', exact: true }).click();
-	await page.getByRole('button', { name: '15m', exact: true }).click();
 	await expect
-		.poll(() => page.evaluate(() => window.mapLabels))
-		.toContain('Historical VWAP map · all closed candles · uses later data');
+		.poll(() =>
+			page.evaluate(() => window.vwapCircles.some((c) => c.color === '#2596be' && c.filled))
+		)
+		.toBe(true);
+	expect(
+		await page.evaluate(() => window.vwapLabels.some((t) => /SETUP|Historical VWAP/.test(t)))
+	).toBe(false);
 	expect(errors).toEqual([]);
+	await page.screenshot({ path: test.info().outputPath('sequential-vwap-circles.png') });
 });

@@ -244,7 +244,7 @@ Live replacements update the current candle without adding another observation.
 
 Rolling bands are dashed gray; calendar bands remain solid gray. Either overlay or both can be
 enabled. With both enabled, separate percentage guides use `A` for calendar-anchored bands and
-`R` for rolling bands. Rolling mode owns the recursive colored VWAP map when both gray band versions are enabled;
+`R` for rolling bands. Rolling mode owns the sequential colored VWAPs when both gray band versions are enabled;
 the legacy calendar CVD anchors are suppressed in comparison mode.
 
 The rolling legend shows the available candle count out of 1,440. Until that count is reached,
@@ -254,62 +254,42 @@ days on 5m, fifteen days on 15m, and sixty days on 1h. The existing fourteen-day
 therefore cannot provide a fully warmed 15m or higher-timeframe window. Changing timeframe
 recalculates the window from that timeframe's candles.
 
-### Recursive historical VWAP map
+### Sequential anchored VWAPs
 
-Rolling Deviation Bands displays a recursive red/cyan VWAP map over **all available closed
-candles on the selected timeframe**. Its gray deviation bands still use 1,440 candles. The
-forming candle is excluded from the colored map. Loading additional history, corrections, a
-newly closed candle, or changing timeframe can change the historical hierarchy and endpoints.
-Panning and zooming do not change the dataset used to construct the map.
+Rolling Deviation Bands now displays **one active red VWAP and one active cyan VWAP**, evaluated
+in candle order across all retained history on the selected timeframe. Completed segments remain
+visible but never overlap a newer segment of the same color. The gray bands retain their rolling
+1,440-candle calculation. The previous recursive extrema/endpoints are no longer used.
 
-Anchors are ranked by candle **midpoint `(high + low) / 2`**, rather than wick highs/lows.
-For red, choose the highest midpoint, find the highest eligible midpoint peaks on either side,
-and recurse. Cyan mirrors this with the lowest midpoint and eligible midpoint troughs.
+Both colors seed at the first valid candle with traded volume. `mid = (high + low) / 2`;
+red volume-weights `(high + mid) / 2`, and cyan volume-weights `(mid + low) / 2`, using the existing
+quote-volume convention. Every subsequent candle is evaluated once against the existing anchor:
 
-Each red anchor searches **all subsequent candles in its contiguous valid history**, until the
-first candle whose midpoint is **strictly higher than the anchor's midpoint**. The segment ends
-at the **lowest midpoint within that search**, excluding the invalidating candle. Lower intervening
-peaks, recursive parent/child boundaries and equal midpoints do not stop the search. Thus the
-highest midpoint's red VWAP reaches the lowest midpoint anywhere to its right, even across many
-smaller peaks. Cyan searches until a strictly lower midpoint and ends at the highest intervening
-midpoint. If there is no invalidation, the search includes the last available closed candle.
-The endpoint candle remains included in the volume-weighted calculation.
+- **Red restart:** open strictly above the preceding candle's red VWAP **or** close strictly
+  above the existing red VWAP updated with the current candle's price source and volume.
+- **Cyan restart:** open strictly below the preceding cyan VWAP **or** close strictly below the
+  updated existing cyan VWAP.
+- The open uses the average carried into the candle; the close uses the updated average before
+  any reset. Wicks alone and exact equality do not trigger a restart.
+- If either condition holds, the old segment stops on the preceding candle and the new anchor
+  starts on the trigger candle. That candle's volume is counted once in the new segment. The
+  replacement is not retested on the same candle, even if its open/close also exceeds the new
+  average. Both colors may restart independently on a wide candle, at most once each.
 
-Eligible interior anchors remain distinct five-candle midpoint swings: two candles on either
-side, choosing the earliest equal midpoint in that neighborhood. Global midpoint extrema and
-valid-history endpoints are also included in the recursive hierarchy. A segment needs a later,
-strictly favorable midpoint (lower for red, higher for cyan); a flat range or immediate
-invalidation produces no segment. Gaps/placeholders or invalid price/volume split history into
-separate valid runs; no VWAP bridges missing data. As additional candles close, a later, more
-extreme endpoint can replace the previously selected endpoint.
+One matching **circle at the new VWAP's starting value** denotes the old segment closing and
+its replacement opening. Initial seeds also have circles. Closed-candle starts use filled
+circles; forming-candle starts use hollow circles and can withdraw if the close condition ceases
+to hold. An open breach persists while that open and preceding history remain unchanged. Lines
+use red/cyan at 50% opacity; circles use solid colors for visibility. No buy/sell text is drawn.
+The legend reads **Anchored VWAP · open/close resets**.
 
-The sources retain `mid = (high + low) / 2`: red volume-weights `(high + mid) / 2`, and cyan
-volume-weights `(mid + low) / 2`, using the existing quote-volume convention. The close is not
-part of either source. Each segment stops at its own midpoint endpoint instead of continuing
-indefinitely. Branches with the same origin have identical VWAP values, so their overlapping
-curves are merged and drawn once through the furthest endpoint. There is no three-per-color
-cap and no micro/macro CVD threshold. All recursive levels are drawn at 50% red/cyan opacity,
-with the root branches slightly thicker. No BUY/SELL setup markers are emitted.
-
-The legend explicitly says **Historical VWAP map · all closed candles · uses later data**.
-The minimum midpoint ends a red segment (a hindsight cover reference for a short), while the
-maximum midpoint ends a cyan segment (a hindsight exit reference for a long). These are not
-claims about achievable or fee-adjusted profit, executable fills, or optimal trade entries.
-
-`calculateRecursiveVwaps(bars, { barCount })` exposes each segment's `anchorIndex`, `endIndex`,
-`searchEndIndex`, `invalidatedAtIndex` (null when no strict midpoint break occurs),
-recursive relationships, and `knownAtIndex`, plus the map's `builtThroughCandleTime` (the last input candle's open timestamp, not an order
-execution or signal-availability timestamp). All relationships
-are known as of the dataset snapshot, not at the earlier anchor or endpoint. An algorithm or
-replay **must recompute using only the prefix available at each decision time**; using the final
-map for historical entries would introduce lookahead. The module tests prefix isolation from
-later inputs but does not claim that reconstructed historical segments stay unchanged as new
-candles arrive. This distinction follows the issue described in
-[TradingView's documentation on plotting into the past](https://www.tradingview.com/pine-script-docs/concepts/repainting/).
-
-The implementation uses iterative range-extrema trees instead of a deep recursive call stack,
-and caches by data revision. It retains all history allowed by the application's existing
-fourteen-day retention limit; this change does not extend that limit.
+Unavailable/placeholder, invalid OHLC, or zero-volume candles end the current paths; the next
+valid positive-volume candle seeds fresh anchors. A gap is not treated as a price-crossing event.
+`calculateSequentialVwaps` exposes separate red/cyan values, non-overlapping segments, and
+markers with their reason, trigger (`open`, `close`, or `open-and-close`), previous anchor and
+live/confirmed status. `barCount` allows historical prefix replay. Closed-history values and
+reset decisions do not use later candles, although corrections and newly loaded earlier history
+can change reconstructed results. This drawing rule is not a validated trading strategy.
 
 ### Calendar-only legacy CVD anchors
 
