@@ -17,16 +17,13 @@ import { YAxis } from '../renderers/YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { DeviationBands } from '../renderers/DeviationBands.js';
 import { IndependentAnchoredVwapRenderer } from '../renderers/IndependentAnchoredVwap.js';
+import { RecursiveVwapRenderer } from '../renderers/RecursiveVwap.js';
 import { OpenInterestCvdRenderer } from '../renderers/OpenInterestCvdRenderer.js';
 import { FundingIndicator } from '../renderers/FundingIndicator.js';
 import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
 import { ROLLING_BAND_WINDOW } from '../../indicators/rollingBands.js';
-import {
-	MICRO_CVD_WINDOW_BARS,
-	MACRO_CVD_WINDOW_BARS
-} from '../../indicators/independentAnchoredVwap.js';
 
 const BAND_GUIDE_OFFSET_BARS = 3;
 
@@ -96,13 +93,7 @@ export class ChartRenderer {
 			lineWidth: config.bandsLineWidth || 1
 		});
 		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer();
-		this.microVwapRenderer = new IndependentAnchoredVwapRenderer({
-			windowBars: MICRO_CVD_WINDOW_BARS,
-			scaleLabel: 'MICRO',
-			lineWidth: 1,
-			lineDash: [3, 3],
-			markerOffset: 34
-		});
+		this.recursiveVwapRenderer = new RecursiveVwapRenderer();
 		this.bandsEnabled = config.bandsEnabled || false;
 		this.rollingBandsRenderer = new DeviationBands({
 			rolling: true,
@@ -352,7 +343,7 @@ export class ChartRenderer {
 
 	invalidateCalculations() {
 		this.independentVwapRenderer.cacheKey = null;
-		this.microVwapRenderer.cacheKey = null;
+		this.recursiveVwapRenderer.cacheKey = null;
 		this.usSessionRangeRenderer.clear();
 	}
 
@@ -520,8 +511,8 @@ export class ChartRenderer {
 				this.renderDeviationBands(ctx, visible, panel);
 			}
 			if (this.rollingBandsEnabled) this.renderDeviationBands(ctx, visible, panel, true);
-			// Share the macro anchors when both overlays are enabled; rolling also adds micro cycles.
-			if (this.bandsEnabled || this.rollingBandsEnabled) {
+			// Rolling mode owns the historical recursive map when both gray overlays are on.
+			if (this.bandsEnabled && !this.rollingBandsEnabled) {
 				this.independentVwapRenderer.render(
 					ctx,
 					this.dataSeries.bars,
@@ -531,20 +522,20 @@ export class ChartRenderer {
 					this.width - this.rightMargin,
 					{
 						revision: this.dataSeries.revision,
-						scaleLabel: this.rollingBandsEnabled ? 'MACRO' : '',
-						showEntries: this.rollingBandsEnabled
+						scaleLabel: '',
+						showEntries: false
 					}
 				);
 			}
 			if (this.rollingBandsEnabled) {
-				this.microVwapRenderer.render(
+				this.recursiveVwapRenderer.render(
 					ctx,
 					this.dataSeries.bars,
 					this.timeScale,
 					this.priceScale,
 					panel,
 					this.width - this.rightMargin,
-					{ revision: this.dataSeries.revision, showEntries: true }
+					{ revision: this.dataSeries.revision }
 				);
 			}
 
@@ -624,7 +615,7 @@ export class ChartRenderer {
 			ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
 			ctx.fillStyle = '#aaa';
 			ctx.fillText(label, 8, panel.y + 8);
-			const cycleLabel = `CVD VWAP · micro ${MICRO_CVD_WINDOW_BARS} dashed · macro ${MACRO_CVD_WINDOW_BARS.toLocaleString('en-US')} solid`;
+			const cycleLabel = 'Historical VWAP map · all closed candles · uses later data';
 			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
 			ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
 			ctx.fillStyle = '#aaa';
@@ -771,7 +762,7 @@ export class ChartRenderer {
 		this.priceScale = null;
 		this.yAxis = null;
 		this.independentVwapRenderer = null;
-		this.microVwapRenderer = null;
+		this.recursiveVwapRenderer = null;
 		this.openInterestProfileRenderer = null;
 		this.usSessionRangeRenderer = null;
 

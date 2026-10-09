@@ -311,7 +311,8 @@ export class IndependentAnchoredVwapRenderer {
 		priceScale,
 		panel,
 		plotWidth,
-		scaleLabel
+		scaleLabel,
+		showLabel = true
 	) {
 		if (entry.index < fromIndex || entry.index > toIndex) return;
 		const bar = bars[entry.index];
@@ -339,7 +340,7 @@ export class IndependentAnchoredVwapRenderer {
 		ctx.textBaseline = buy ? 'top' : 'bottom';
 		const halfWidth = ctx.measureText(label).width / 2;
 		const labelX = Math.max(halfWidth + 2, Math.min(plotWidth - halfWidth - 2, x));
-		ctx.fillText(label, labelX, y + direction * 7);
+		if (showLabel) ctx.fillText(label, labelX, y + direction * 7);
 		ctx.restore();
 	}
 }

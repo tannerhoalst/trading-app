@@ -467,111 +467,62 @@ test('rolling bands toggle independently, show warmup counts and survive timefra
 	expect(errors).toEqual([]);
 });
 
-test('rolling micro/macro VWAPs distinguish local records and require price plus flow for entry setups', async ({
+test('recursive historical VWAPs cover the chart without live setup markers and rebuild with history', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
-		window.cycleLabels = [];
-		window.cycleStrokes = [];
+		window.mapLabels = [];
+		window.vwapPaths = [];
 		const fillText = CanvasRenderingContext2D.prototype.fillText;
 		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-			if (typeof text === 'string' && /^(MICRO|MACRO|CVD VWAP)/.test(text)) {
-				window.cycleLabels.push(text);
-				window.cycleLabels = window.cycleLabels.slice(-200);
-			}
+			if (typeof text === 'string') window.mapLabels.push(text);
 			return fillText.call(this, text, ...args);
 		};
 		const stroke = CanvasRenderingContext2D.prototype.stroke;
 		CanvasRenderingContext2D.prototype.stroke = function (...args) {
-			if (this.strokeStyle.includes('0.5')) {
-				window.cycleStrokes.push({
-					color: this.strokeStyle,
-					dash: this.getLineDash(),
-					width: this.lineWidth
-				});
-				window.cycleStrokes = window.cycleStrokes.slice(-100);
-			}
+			if (this.strokeStyle.includes('0.5')) window.vwapPaths.push(this.strokeStyle);
 			return stroke.apply(this, args);
+		};
+		const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+		CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+			if (x === 0 && y === 0 && w > 500 && h > 400) {
+				window.mapLabels = [];
+				window.vwapPaths = [];
+			}
+			return fillRect.call(this, x, y, w, h);
 		};
 	});
 	const { connections, errors } = await setup(page);
+	const payload = historical();
+	for (const [i, row] of payload.data.entries()) {
+		const bucket = Math.floor(i / 5),
+			close = 100 + Math.sin(bucket / 8) * 20 + Math.sin(bucket / 2) * 4;
+		row.candle = { open: close, high: close + 1, low: close - 1, close, volume: 10 };
+		delete row.trade_delta; // The new algorithm uses price and volume, not CVD triggers.
+	}
+	connections[0].send(JSON.stringify(payload));
 	const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
 	await settings.click();
 	await page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true }).click();
+	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
 	await settings.click();
-	const payload = historical();
-	let previous = 0;
-	for (const [i, row] of payload.data.entries()) {
-		const bucket = Math.floor(i / 5);
-		const value = bucket === 0 ? 100 : bucket === 1 ? 0 : bucket === 199 ? 6 : 5;
-		row.trade_delta.perp = value - previous;
-		row.trade_delta.spot = 0;
-		previous = value;
-	}
-	await page.evaluate(() => {
-		window.cycleLabels = [];
-		window.cycleStrokes = [];
-	});
-	connections[0].send(JSON.stringify(payload));
 	await expect
-		.poll(() => page.evaluate(() => window.cycleLabels))
-		.toContain('MICRO CVD HIGH · LIVE');
-	expect(await page.evaluate(() => window.cycleLabels.includes('MACRO CVD HIGH · LIVE'))).toBe(
-		false
-	);
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				window.cycleStrokes.some((s) => s.width === 1 && s.dash.join(',') === '3,3')
-			)
-		)
-		.toBe(true);
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				window.cycleStrokes.some((s) => Math.abs(s.width - 1.6) < 1e-6 && s.dash.length === 0)
-			)
-		)
-		.toBe(true);
-	// Confirmed cyan anchor at bucket 198; the forming bucket recovers through its low VWAP.
-	previous = 0;
-	for (const [i, row] of payload.data.entries()) {
-		const bucket = Math.floor(i / 5);
-		const value = bucket < 198 ? 0 : bucket === 198 ? -10 : -8;
-		row.trade_delta.perp = value - previous;
-		row.trade_delta.spot = 0;
-		previous = value;
-		row.candle = {
-			open: 101,
-			high: 110,
-			low: bucket === 199 ? 99 : 100,
-			close: bucket === 198 ? 100 : bucket === 199 ? 103 : 101,
-			volume: 10
-		};
-	}
-	await page.evaluate(() => {
-		window.cycleLabels = [];
-	});
-	connections[0].send(JSON.stringify(payload));
-	for (const scale of ['MICRO', 'MACRO'])
-		await expect
-			.poll(() => page.evaluate(() => window.cycleLabels))
-			.toContain(`${scale} BUY SETUP · LIVE`);
-	await page.screenshot({ path: test.info().outputPath('micro-macro-live-setups.png') });
-	// Price remains in position but flow recovery disappears: no entry preview survives.
-	for (const row of payload.data.slice(-5)) row.trade_delta.perp = 0;
+		.poll(() => page.evaluate(() => window.mapLabels))
+		.toContain('Historical VWAP map · all closed candles · uses later data');
+	await expect.poll(() => page.evaluate(() => window.vwapPaths.length)).toBeGreaterThan(6);
+	expect(
+		await page.evaluate(() => window.mapLabels.some((t) => /SETUP|CVD HIGH|CVD LOW/.test(t)))
+	).toBe(false);
+	await page.screenshot({ path: test.info().outputPath('recursive-vwap-map.png') });
 	const before = await image(page);
+	// A historical high correction changes the global hierarchy without needing new flow data.
+	payload.data[900].candle.high = 180;
 	connections[0].send(JSON.stringify(payload));
 	await expect.poll(() => image(page)).not.toBe(before);
-	await page.evaluate(() => {
-		window.cycleLabels = [];
-	});
-	await page.setViewportSize({ width: 1270, height: 800 });
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '15m', exact: true }).click();
 	await expect
-		.poll(() => page.evaluate(() => window.cycleLabels.some((t) => t.startsWith('CVD VWAP'))))
-		.toBe(true);
-	expect(await page.evaluate(() => window.cycleLabels.some((t) => t.includes('BUY SETUP')))).toBe(
-		false
-	);
+		.poll(() => page.evaluate(() => window.mapLabels))
+		.toContain('Historical VWAP map · all closed candles · uses later data');
 	expect(errors).toEqual([]);
 });

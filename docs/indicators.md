@@ -244,8 +244,8 @@ Live replacements update the current candle without adding another observation.
 
 Rolling bands are dashed gray; calendar bands remain solid gray. Either overlay or both can be
 enabled. With both enabled, separate percentage guides use `A` for calendar-anchored bands and
-`R` for rolling bands. Both share one macro set of red/cyan CVD-anchored VWAPs; the rolling
-overlay additionally displays micro anchors and the price/flow entry setups described below.
+`R` for rolling bands. Rolling mode owns the recursive colored VWAP map when both gray band versions are enabled;
+the legacy calendar CVD anchors are suppressed in comparison mode.
 
 The rolling legend shows the available candle count out of 1,440. Until that count is reached,
 bands use the available history; a full count with incomplete candle inputs is marked `partial`.
@@ -254,99 +254,65 @@ days on 5m, fifteen days on 15m, and sixty days on 1h. The existing fourteen-day
 therefore cannot provide a fully warmed 15m or higher-timeframe window. Changing timeframe
 recalculates the window from that timeframe's candles.
 
-### CVD-anchored VWAP overlays
+### Recursive historical VWAP map
 
-Rolling Deviation Bands has two independent scales of the same CVD anchor rule:
+Rolling Deviation Bands displays a recursive red/cyan VWAP map over **all available closed
+candles on the selected timeframe**. Its gray deviation bands still use 1,440 candles. The
+forming candle is excluded from the colored map. Loading additional history, corrections, a
+newly closed candle, or changing timeframe can change the historical hierarchy and endpoints.
+Panning and zooming do not change the dataset used to construct the map.
 
-- **Micro:** a 144-candle extrema window, thin dashed red/cyan lines.
-- **Macro:** a 1,440-candle extrema window, solid red/cyan lines.
+For red, choose the global candle high, find the highest eligible peak on each side, and repeat
+inside each left/right section until there are no remaining eligible peaks. Each parent/child
+pair defines a time-ordered interval: start at its earlier peak and stop at the candle with the
+**lowest `(high + low) / 2` strictly between those peaks**. Thus the global peak's right branch
+starts at the global peak; its left branch starts at the earlier, lower peak. Cyan mirrors this:
+root at the global low, choose the lowest eligible troughs, and stop at the **highest midpoint**
+strictly between each pair of troughs. The endpoint candle is included in the VWAP calculation.
 
-Both use the selected timeframe's candles and 50% line opacity. On 5m the windows span twelve
-hours and five days respectively with continuous data. "Fractal" here means the same rule at
-two lookback scales, not confirmed price-pivot fractals or an estimate of a cycle's exact duration.
-A micro restart does not reset the macro line, nor vice versa. They can coincide, particularly
-while history is shorter than 144 candles. Available history is used during warmup at either
-scale. Calendar bands alone retain the original macro anchor display without entry labels.
+Eligible interior points are distinct five-candle swings: two candles on either side, choosing
+the earliest equal high/low in that neighborhood. Global extrema and valid-history endpoints
+are also included as boundaries, even without that surrounding swing context. Equal global
+extrema and midpoint endpoints resolve to the earliest candle. Adjacent boundary points have
+no intervening candle and create no segment. Gaps/placeholders or invalid price/volume split
+history into separate valid runs; no VWAP bridges missing data.
 
-The red and cyan automatic anchored VWAP overlays use candle-volume weighting, with
-`mid = (high + low) / 2`: red's source is `(high + mid) / 2 = (3 × high + low) / 4`, and cyan's
-source is `(mid + low) / 2 = (high + 3 × low) / 4`. Thus red uses the upper half of each candle
-and cyan its lower half; the close is not part of either source. "Mid" means candle HL2 here,
-not the order book's bid/ask midpoint. These sources apply to both micro and macro scales,
-including the legacy calendar overlay. Both initialize at
-the first valid closed candle (an unmarked seed). The lines share the CVD/funding red-and-cyan
-palette at 50% opacity, with solid-color markers and text for readability. Internal `teal`
-field names remain for compatibility.
+The sources retain `mid = (high + low) / 2`: red volume-weights `(high + mid) / 2`, and cyan
+volume-weights `(mid + low) / 2`, using the existing quote-volume convention. The close is not
+part of either source. Each segment stops at its own midpoint endpoint instead of continuing
+indefinitely. Branches with the same origin have identical VWAP values, so their overlapping
+curves are merged and drawn once through the furthest endpoint. There is no three-per-color
+cap and no micro/macro CVD threshold. All recursive levels are drawn at 50% red/cyan opacity,
+with the root branches slightly thicker. No BUY/SELL setup markers are emitted.
 
-Restarts follow **new rolling extremes of cumulative perpetual CVD minus cumulative spot CVD**,
-the same underlying difference that drives the CVD background. They do not depend on the color
-opacity, price extremes, deviation-band touches, calendar resets, or a subsequent price rejection.
+The legend explicitly says **Historical VWAP map · all closed candles · uses later data**.
+The minimum midpoint ends a red segment (a hindsight cover reference for a short), while the
+maximum midpoint ends a cyan segment (a hindsight exit reference for a long). These are not
+claims about achievable or fee-adjusted profit, executable fills, or optimal trade entries.
 
-- **Red:** the difference strictly exceeds all previous available observations within the current
-  scale's window (144 micro / 1,440 macro) and rises from the preceding candle.
-- **Cyan:** the difference strictly falls below those previous observations and falls from the
-  preceding candle. This measures relative flow, not an automatic buy/sell direction.
-- The window includes the current candle, matching the background, so comparisons exclude the
-  current observation and cover up to 143 / 1,439 preceding candles. Ties never trigger. An old extreme
-  leaving the window cannot trigger on its own without an actual new move in the difference.
-- Each side starts only at the first record in a run. Consecutive records or equal readings do not
-  move the anchor. An observed decline rearms red; an observed rise rearms cyan. A subsequent
-  strict rolling record can then start another segment. No arbitrary cooldown or price filter applies.
-- Both the current and preceding flow observations must have complete coverage and finite deltas.
-  Missing/incomplete flow cannot trigger or rearm. Recovery establishes a new observed baseline
-  before decisions resume. The background's existing accumulation of available deltas is preserved;
-  these checks do not reconstruct missing history. Price/volume must be valid to place an anchor.
-- Short history is usable after two valid observations. Until all 1,440 candles are available,
-  extremes refer to the available portion of the window, not a fully warmed-up window. On 5m this
-  covers up to five days; on 15m up to fifteen days, exceeding the current fourteen-day retention.
-  Earlier data or data corrections can therefore revise anchors.
+`calculateRecursiveVwaps(bars, { barCount })` exposes each segment's `anchorIndex`, `endIndex`,
+recursive relationships, and `knownAtIndex`, plus the map's `builtThroughCandleTime` (the last input candle's open timestamp, not an order
+execution or signal-availability timestamp). All relationships
+are known as of the dataset snapshot, not at the earlier anchor or endpoint. An algorithm or
+replay **must recompute using only the prefix available at each decision time**; using the final
+map for historical entries would introduce lookahead. The module tests prefix isolation from
+later inputs but does not claim that reconstructed historical segments stay unchanged as new
+candles arrive. This distinction follows the issue described in
+[TradingView's documentation on plotting into the past](https://www.tradingview.com/pine-script-docs/concepts/repainting/).
 
-The forming candle is evaluated on every received update. A hollow circle labelled
-`CVD HIGH · LIVE` or `CVD LOW · LIVE` previews a fresh qualifying breakout at that candle's
-high/low; it can move or disappear before close. Existing confirmed VWAPs remain intact while
-this provisional anchor is shown. The preview series uses the existing dashed styling (a single
-forming-candle anchor has only one point). When the next candle arrives, a qualifying preceding
-candle is committed with a filled circle. No additional candle or reversal is required, and no
-marker is backdated to an earlier price extreme. Completed segments are retained without a
-connecting jump at restarts.
+The implementation uses iterative range-extrema trees instead of a deep recursive call stack,
+and caches by data revision. It retains all history allowed by the application's existing
+fourteen-day retention limit; this change does not extend that limit.
 
-Detection exposes `confirmedIndex`, `triggerIndex`, `trigger` (`cvd-new-high`/`cvd-new-low`),
-`triggerCvdScore`, `triggerCvdDifference`, and `previousCvdExtreme`, plus separate `livePreviews`.
-Unchanged historical inputs produce prefix-causal confirmed decisions. The final display candle
-is treated as forming until the next candle update, including after reconnecting.
+### Calendar-only legacy CVD anchors
 
-These are flow-based anchor references, not validated entry signals. The screenshot/PDF does
-not disclose the author's restart rule; this simpler CVD rule is an experimental interpretation.
-The gray bands retain their HLC3 volume weighting and respective calendar or rolling periods.
-
-### Experimental CVD + anchored VWAP entry setups
-
-With Rolling Deviation Bands enabled, each scale evaluates a separate second stage after a
-confirmed, non-seed CVD anchor. An anchor circle alone is not an entry marker. Setup triangles
-are labelled `MICRO` or `MACRO` and `BUY SETUP` or `SELL SETUP`:
-
-- **Buy:** after a cyan anchor, the perp-minus-spot CVD difference increases; price closes above
-  its previous close and above both the prior candle's cyan VWAP and its updated value. Price
-  must have crossed from a previous close at/below the prior VWAP, or touched that prior VWAP
-  with the current low. This combines a reclaim or support retest with relative-flow recovery.
-- **Sell:** after a red anchor, the difference decreases; price closes below its previous close
-  and below both prior and updated red VWAP. The previous close must be at/above the prior VWAP,
-  or the current high must touch it. This is the symmetric rejection/resistance retest.
-- Both candles need complete finite flow and valid positive price/volume inputs. A setup cannot
-  occur on the anchor candle itself, on an initial seed, or once that anchor is 144 / 1,440
-  candles old. Each side allows one confirmed setup per anchor, independently at each scale.
-- Forming-candle setups are hollow triangles labelled `LIVE`; they can disappear. A filled
-  triangle means the rule held at the candle close, not that its trading outcome was successful.
-  Confirmed events use only information available through that candle; data corrections or
-  newly available earlier history can still revise reconstructed results.
-
-These are explicit research rules, not backtested optimal entries, and they do not execute orders.
-The CVD input is a **relative perp-minus-spot difference**, not proof that total buying/selling
-pressure reversed. Micro and macro setups do not require agreement with each other. The general
-use of VWAP as a support/resistance reference is described in
-[TradingView's VWAP documentation](https://www.tradingview.com/support/solutions/43000502018-volume-weighted-average-price-vwap/);
-that does not validate this app's specific entry rules or their profitability. Evaluate fees,
-slippage, withdrawn live previews and out-of-sample outcomes before interpreting them as a strategy.
+With only calendar Deviation Bands enabled, the existing 1,440-candle CVD-record anchors remain.
+Red restarts at the first strict perp-minus-spot CVD high in a run; cyan at the first strict low.
+A pullback rearms that side. Ties and window expiry alone do not trigger. Complete flow is required
+on consecutive observations. Both lines seed at the first valid closed candle without a marker.
+They use the same high/mid and mid/low volume-weighted sources above, and retain completed
+segments without connecting jumps. Live CVD-record previews remain hollow circles.
+This legacy overlay is suppressed whenever Rolling Deviation Bands is enabled.
 
 ### Improving signal quality: research priorities
 
