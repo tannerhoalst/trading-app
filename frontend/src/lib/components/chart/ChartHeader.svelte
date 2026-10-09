@@ -12,6 +12,8 @@
 	export let onCrosshairToggle = () => {};
 	export let deviationBandsEnabled = false;
 	export let onDeviationBandsToggle = () => {};
+	export let rollingDeviationBandsEnabled = false;
+	export let onRollingDeviationBandsToggle = () => {};
 	export let openInterestProfileEnabled = false;
 	export let onOpenInterestProfileToggle = () => {};
 	export let usSessionRangeEnabled = false;
@@ -124,6 +126,11 @@
 		onOpenInterestProfileToggle(openInterestProfileEnabled);
 	}
 
+	function handleRollingDeviationBandsToggle() {
+		rollingDeviationBandsEnabled = !rollingDeviationBandsEnabled;
+		onRollingDeviationBandsToggle(rollingDeviationBandsEnabled);
+	}
+
 	function handleUsSessionRangeToggle() {
 		usSessionRangeEnabled = !usSessionRangeEnabled;
 		onUsSessionRangeToggle(usSessionRangeEnabled);
@@ -183,9 +190,23 @@
 				<span class="checkbox">{crosshairEnabled ? '[x]' : '[ ]'}</span>
 				<span>Crosshair</span>
 			</button>
-			<button class="menu-item" on:click={handleDeviationBandsToggle}>
+			<button
+				class="menu-item"
+				aria-label="Deviation Bands"
+				aria-pressed={deviationBandsEnabled}
+				on:click={handleDeviationBandsToggle}
+			>
 				<span class="checkbox">{deviationBandsEnabled ? '[x]' : '[ ]'}</span>
 				<span>Deviation Bands</span>
+			</button>
+			<button
+				class="menu-item"
+				aria-label="Rolling Deviation Bands"
+				aria-pressed={rollingDeviationBandsEnabled}
+				on:click={handleRollingDeviationBandsToggle}
+			>
+				<span class="checkbox">{rollingDeviationBandsEnabled ? '[x]' : '[ ]'}</span>
+				<span>Rolling Deviation Bands</span>
 			</button>
 			<button class="menu-item" on:click={handleOpenInterestProfileToggle}>
 				<span class="checkbox">{openInterestProfileEnabled ? '[x]' : '[ ]'}</span>

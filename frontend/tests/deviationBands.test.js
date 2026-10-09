@@ -153,3 +153,18 @@ test('latest guide sits three candles ahead with four signed percentages relativ
 	chart.renderDeviationBands(history, chart.timeScale.getVisibleData(), { y: 0, height: 200 });
 	assert.equal(history.labels.length, 0);
 });
+
+test('rolling paths cross calendar resets but still break at unavailable observations', () => {
+	const ctx = context();
+	new DeviationBands({ rolling: true }).render(
+		ctx,
+		[band(monday - 60000), band(monday), { time: monday + 60000 }, band(monday + 120000)],
+		(t) => t,
+		(v) => v
+	);
+	for (const path of ctx.paths)
+		assert.deepEqual(
+			path.map(([command]) => command),
+			['move', 'line', 'move']
+		);
+});

@@ -5,6 +5,7 @@ import { mergeHistoricalAndLiveBars } from './history.js';
 import { toEpochMilliseconds } from '../shared/timestamp.js';
 import { CHART_HISTORY_MINUTES } from './retention.js';
 import { CalendarBands } from '../indicators/calendarBands.js';
+import { RollingBands } from '../indicators/rollingBands.js';
 
 /**
  * Canonical minute data. History is replaceable; live patches contain only fields
@@ -33,6 +34,7 @@ export class MarketDataStore {
 		this.aggregates = new Map();
 		this.latestTime = -Infinity;
 		this.calendarBands = null;
+		this.rollingBands = null;
 		this.bandSessionAnchor = undefined;
 	}
 
@@ -65,10 +67,11 @@ export class MarketDataStore {
 		this.calendarBands = new CalendarBands(this.timeframe, {
 			sessionAnchor: this.bandSessionAnchor
 		});
+		this.rollingBands = new RollingBands();
 		this.aggregates = new Map(
 			aggregateCandles(minutes, this.timeframe).map((bar) => [
 				bar.time,
-				{ ...bar, ...this.calendarBands.update(bar) }
+				{ ...bar, ...this.calendarBands.update(bar), rollingBands: this.rollingBands.update(bar) }
 			])
 		);
 		return { kind: 'replace', bars: this.bars };
@@ -182,6 +185,10 @@ export class MarketDataStore {
 				? this.calendarBands.update(bar)
 				: this.calendarBands.values.get(start)
 		);
+		bar.rollingBands =
+			start >= this.rollingBands.lastTime
+				? this.rollingBands.update(bar)
+				: this.rollingBands.values.get(start);
 		this.aggregates.set(start, bar);
 		return { kind: 'update', bars: [bar] };
 	}

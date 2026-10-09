@@ -234,6 +234,27 @@ can be calculated as soon as price candles with traded volume are available; his
 snapshots and raw OI moments are no longer required. Changing the weighting does not extend the
 fourteen-day price-history retention limit.
 
+### Rolling Deviation Bands
+
+Chart settings includes a separate **Rolling Deviation Bands** toggle. It uses the same HLC3,
+quote-volume weighting and ±1.25σ / ±2.5σ bands over the latest **1,440 candles on the selected
+timeframe**, including the forming candle. Each new candle replaces the oldest; calendar
+boundaries do not reset it. Older volatility can leave the window, allowing the bands to contract.
+Live replacements update the current candle without adding another observation.
+
+Rolling bands are dashed gray; calendar bands remain solid gray. Either overlay or both can be
+enabled. With both enabled, separate percentage guides use `A` for calendar-anchored bands and
+`R` for rolling bands. Both share one set of red/cyan CVD-anchored VWAPs with unchanged triggers.
+
+The rolling legend shows the available candle count out of 1,440. Until that count is reached,
+bands use the available history; a full count with incomplete candle inputs is marked `partial`.
+The window counts available aggregated candles. With continuous data, 1,440 candles span five
+days on 5m, fifteen days on 15m, and sixty days on 1h. The existing fourteen-day history retention
+therefore cannot provide a fully warmed 15m or higher-timeframe window. Changing timeframe
+recalculates the window from that timeframe's candles.
+
+### CVD-anchored VWAP overlays
+
 The red and cyan automatic anchored VWAP overlays use candle-volume weighting:
 red weights candle highs by volume, and cyan weights candle lows by volume. Both initialize at
 the first valid closed candle (an unmarked seed). The lines share the CVD/funding red-and-cyan

@@ -22,6 +22,7 @@ import { FundingIndicator } from '../renderers/FundingIndicator.js';
 import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
+import { ROLLING_BAND_WINDOW } from '../../indicators/rollingBands.js';
 
 const BAND_GUIDE_OFFSET_BARS = 3;
 
@@ -92,6 +93,12 @@ export class ChartRenderer {
 		});
 		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer();
 		this.bandsEnabled = config.bandsEnabled || false;
+		this.rollingBandsRenderer = new DeviationBands({
+			rolling: true,
+			lineColor: '#555',
+			lineDash: [4, 4]
+		});
+		this.rollingBandsEnabled = config.rollingBandsEnabled ?? false;
 		this.openInterestProfileRenderer = new OpenInterestProfileRenderer();
 		this.openInterestProfileEnabled = config.openInterestProfileEnabled ?? false;
 		this.usSessionRangeRenderer = new UsSessionRangeRenderer();
@@ -271,6 +278,12 @@ export class ChartRenderer {
 		this.render();
 	}
 
+	setRollingBandsEnabled(enabled) {
+		this.rollingBandsEnabled = enabled;
+		this.updatePriceScale();
+		this.render();
+	}
+
 	setOpenInterestProfile(profile) {
 		this.openInterestProfileRenderer.setProfile(profile);
 		if (profile?.sessionStart > 0) this.bandsRenderer.sessionAnchor = profile.sessionStart;
@@ -367,8 +380,13 @@ export class ChartRenderer {
 			if (bar.low < minPrice) minPrice = bar.low;
 			if (bar.high > maxPrice) maxPrice = bar.high;
 			// Fit the outer bands alongside candles, using the same availability rules as drawing.
-			if (this.bandsEnabled && Number.isFinite(bar.vwap) && bar.vwap > 0) {
-				for (const value of [bar.upperBand, bar.lowerBand]) {
+			const overlays = [
+				this.bandsEnabled ? bar : null,
+				this.rollingBandsEnabled ? bar.rollingBands : null
+			];
+			for (const bands of overlays) {
+				if (!bands || !Number.isFinite(bands.vwap) || bands.vwap <= 0) continue;
+				for (const value of [bands.upperBand, bands.lowerBand]) {
 					if (!Number.isFinite(value) || value <= 0) continue;
 					minPrice = Math.min(minPrice, value);
 					maxPrice = Math.max(maxPrice, value);
@@ -381,10 +399,15 @@ export class ChartRenderer {
 	}
 
 	reserveBandLabelSpace() {
-		if (!this.bandsEnabled || !this.timeScale.followingLive || !this.dataSeries.length) return;
+		if (
+			(!this.bandsEnabled && !this.rollingBandsEnabled) ||
+			!this.timeScale.followingLive ||
+			!this.dataSeries.length
+		)
+			return;
 		const guideX = this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS);
 		const available = this.timeScale.getChartWidth() - guideX;
-		const labelWidth = 76;
+		const labelWidth = this.bandsEnabled && this.rollingBandsEnabled ? 192 : 76;
 		if (available >= labelWidth) return;
 		const shift = (labelWidth - available) / this.timeScale.getBarTotalWidth();
 		const { from, to } = this.timeScale.logicalRange;
@@ -483,6 +506,10 @@ export class ChartRenderer {
 			// Render deviation bands if enabled
 			if (this.bandsEnabled) {
 				this.renderDeviationBands(ctx, visible, panel);
+			}
+			if (this.rollingBandsEnabled) this.renderDeviationBands(ctx, visible, panel, true);
+			// Both band overlays share one set of CVD anchors; do not draw duplicates.
+			if (this.bandsEnabled || this.rollingBandsEnabled) {
 				this.independentVwapRenderer.render(
 					ctx,
 					this.dataSeries.bars,
@@ -521,35 +548,57 @@ export class ChartRenderer {
 	/**
 	 * Render deviation bands
 	 */
-	renderDeviationBands(ctx, visible, panel) {
+	renderDeviationBands(ctx, visible, panel, rolling = false) {
+		const renderer = rolling ? this.rollingBandsRenderer : this.bandsRenderer;
 		// Keep missing observations so paths cannot bridge unavailable band data.
-		const toBand = (bar) => ({
-			time: bar.time,
-			bandTime: bar.bandTime ?? bar.time,
-			bandSessionStart: bar.bandSessionStart,
-			vwap: bar.vwap,
-			inner_upper: bar.innerUpperBand,
-			inner_lower: bar.innerLowerBand,
-			outer_upper: bar.upperBand,
-			outer_lower: bar.lowerBand
-		});
+		const toBand = (bar) => {
+			const values = rolling ? (bar.rollingBands ?? {}) : bar;
+			return {
+				time: bar.time,
+				bandTime: bar.bandTime ?? bar.time,
+				bandSessionStart: bar.bandSessionStart,
+				vwap: values.vwap,
+				inner_upper: values.innerUpperBand,
+				inner_lower: values.innerLowerBand,
+				outer_upper: values.upperBand,
+				outer_lower: values.lowerBand
+			};
+		};
 		const bands = visible.data.map(toBand);
 		const xPositions = new Map(
 			visible.data.map((bar, i) => [bar.time, this.timeScale.indexToX(visible.fromIndex + i)])
 		);
 		const yMapper = (value) => panel.y + this.priceScale.priceToY(value);
-		this.bandsRenderer.render(ctx, bands, (time) => xPositions.get(time), yMapper);
+		renderer.render(ctx, bands, (time) => xPositions.get(time), yMapper);
 
 		const latest = this.dataSeries.bars.at(-1);
 		if (!latest) return;
-		this.bandsRenderer.renderLabels(
+		const both = this.bandsEnabled && this.rollingBandsEnabled;
+		renderer.renderLabels(
 			ctx,
 			toBand(latest),
-			this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS),
+			this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS) +
+				(rolling && both ? 96 : 0),
 			yMapper,
 			panel,
-			this.width - this.rightMargin
+			this.width - this.rightMargin,
+			both ? (rolling ? 'R ' : 'A ') : ''
 		);
+		if (rolling) {
+			const current = visible.data.at(-1)?.rollingBands;
+			const count = current?.windowCount ?? 0;
+			const partial = current?.partial && count === ROLLING_BAND_WINDOW ? ' · partial' : '';
+			const label = `Rolling Deviation Bands · ${count.toLocaleString('en-US')}/${ROLLING_BAND_WINDOW.toLocaleString('en-US')} candles${partial}`;
+			ctx.save();
+			ctx.font = `11px ${CHART_FONT_FAMILY}`;
+			ctx.textAlign = 'left';
+			ctx.textBaseline = 'top';
+			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+			ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
+			ctx.fillStyle = '#aaa';
+			ctx.fillText(label, 8, panel.y + 8);
+			ctx.restore();
+		}
 	}
 
 	/**

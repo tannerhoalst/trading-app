@@ -30,6 +30,7 @@
 	let currentTimeframe = DEFAULT_TIMEFRAME;
 	let crosshairEnabled = false;
 	let deviationBandsEnabled = false;
+	let rollingDeviationBandsEnabled = false;
 	let openInterestProfileEnabled = false;
 	let usSessionRangeEnabled = false;
 	let lastPriceEnabled = false;
@@ -64,6 +65,7 @@
 			height: Math.max(1, Math.floor(rect.height)),
 			rightMargin: 80,
 			bandsEnabled: deviationBandsEnabled,
+			rollingBandsEnabled: rollingDeviationBandsEnabled,
 			openInterestProfileEnabled,
 			usSessionRangeEnabled,
 			lastPriceEnabled
@@ -130,6 +132,10 @@
 				}
 			}}
 			bind:openInterestProfileEnabled
+			bind:rollingDeviationBandsEnabled
+			onRollingDeviationBandsToggle={(enabled) => {
+				chartInstance?.setRollingBandsEnabled(enabled);
+			}}
 			onOpenInterestProfileToggle={(enabled) => {
 				chartInstance?.setOpenInterestProfileEnabled(enabled);
 			}}

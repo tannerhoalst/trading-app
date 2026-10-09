@@ -246,7 +246,7 @@ test('black axes, signed funding fill and deviation percentages render together'
 	connections[0].send(JSON.stringify(payload));
 	await expect.poll(() => image(page)).not.toBe(before);
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	await page.getByRole('button', { name: /Deviation Bands/ }).click();
+	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
 	const stats = await page.locator('.chart-canvas').evaluate((canvas) => {
 		const dpr = window.devicePixelRatio;
@@ -352,7 +352,7 @@ test('monthly volume bands render from candles without OI or server band inputs'
 		});
 	const before = await countBandPixels();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	await page.getByRole('button', { name: /Deviation Bands/ }).click();
+	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
 	await expect.poll(countBandPixels).toBeGreaterThan(before + 30);
 	expect(errors).toEqual([]);
@@ -375,7 +375,7 @@ test('anchored VWAP previews follow live CVD records without buy or sell labels'
 	});
 	const { connections, errors } = await setup(page);
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	await page.getByRole('button', { name: /Deviation Bands/ }).click();
+	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
 	const payload = historical();
 	for (const row of payload.data) {
@@ -400,4 +400,69 @@ test('anchored VWAP previews follow live CVD records without buy or sell labels'
 	).toBe(false);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('live-cvd-vwap.png') });
+});
+
+test('rolling bands toggle independently, show warmup counts and survive timeframe changes', async ({
+	page
+}) => {
+	await page.addInitScript(() => {
+		window.bandLabels = [];
+		const original = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+			if (
+				typeof text === 'string' &&
+				(text.startsWith('Rolling Deviation Bands') || /^[AR] /.test(text))
+			) {
+				window.bandLabels.push(text);
+				window.bandLabels = window.bandLabels.slice(-100);
+			}
+			return original.call(this, text, ...args);
+		};
+	});
+	const { errors } = await setup(page);
+	const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
+	const rolling = page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true });
+	const calendar = page.getByRole('button', { name: 'Deviation Bands', exact: true });
+	await settings.click();
+	await expect(rolling).toHaveAttribute('aria-pressed', 'false');
+	await expect(calendar).toHaveAttribute('aria-pressed', 'false');
+	const before = await image(page);
+	await rolling.click();
+	await expect(rolling).toHaveAttribute('aria-pressed', 'true');
+	await expect(calendar).toHaveAttribute('aria-pressed', 'false');
+	await expect.poll(() => image(page)).not.toBe(before);
+	await expect
+		.poll(() => page.evaluate(() => window.bandLabels))
+		.toContain('Rolling Deviation Bands · 200/1,440 candles');
+	await calendar.click();
+	await expect(calendar).toHaveAttribute('aria-pressed', 'true');
+	await settings.click();
+	await expect
+		.poll(() =>
+			page.evaluate(
+				() =>
+					window.bandLabels.some((t) => t.startsWith('A ')) &&
+					window.bandLabels.some((t) => t.startsWith('R '))
+			)
+		)
+		.toBe(true);
+	await page.screenshot({ path: test.info().outputPath('rolling-comparison.png') });
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '15m', exact: true }).click();
+	await expect
+		.poll(() => page.evaluate(() => window.bandLabels))
+		.toContain('Rolling Deviation Bands · 67/1,440 candles');
+	await settings.click();
+	await expect(rolling).toHaveAttribute('aria-pressed', 'true');
+	await rolling.click();
+	await page.evaluate(() => {
+		window.bandLabels = [];
+	});
+	await settings.click();
+	expect(
+		await page.evaluate(() =>
+			window.bandLabels.some((t) => t.startsWith('Rolling Deviation Bands'))
+		)
+	).toBe(false);
+	expect(errors).toEqual([]);
 });

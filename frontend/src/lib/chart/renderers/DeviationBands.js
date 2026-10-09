@@ -8,10 +8,12 @@ export class DeviationBands {
 		this.lineColor = options.lineColor || '#333';
 		this.lineWidth = options.lineWidth || 1;
 		this.sessionAnchor = options.sessionAnchor ?? DEFAULT_BAND_SESSION_ANCHOR;
+		this.rolling = options.rolling ?? false;
+		this.lineDash = options.lineDash ?? [];
 	}
 
 	sessionFor(band) {
-		return bandSession(band, this.sessionAnchor);
+		return this.rolling ? 0 : bandSession(band, this.sessionAnchor);
 	}
 
 	/** Draw separate paths for each weekly session and break at missing observations. */
@@ -22,6 +24,7 @@ export class DeviationBands {
 		ctx.lineWidth = this.lineWidth;
 		ctx.lineJoin = 'round';
 		ctx.lineCap = 'round';
+		ctx.setLineDash?.(this.lineDash);
 		for (const field of ['vwap', ...BAND_FIELDS]) {
 			let previousSession = null;
 			ctx.beginPath();
@@ -43,7 +46,7 @@ export class DeviationBands {
 	}
 
 	/** The guide follows the latest candle, including while the viewport pans or zooms. */
-	renderLabels(ctx, latest, guideX, yMapper, panel, chartWidth) {
+	renderLabels(ctx, latest, guideX, yMapper, panel, chartWidth, prefix = '') {
 		if (!validPrice(latest?.vwap) || !Number.isFinite(guideX) || guideX < 0 || guideX >= chartWidth)
 			return;
 		ctx.save();
@@ -53,6 +56,7 @@ export class DeviationBands {
 		if (validPrice(latest.outer_upper) && validPrice(latest.outer_lower)) {
 			ctx.strokeStyle = this.lineColor;
 			ctx.lineWidth = this.lineWidth;
+			ctx.setLineDash?.(this.lineDash);
 			ctx.beginPath();
 			ctx.moveTo(guideX, yMapper(latest.outer_upper));
 			ctx.lineTo(guideX, yMapper(latest.outer_lower));
@@ -65,7 +69,7 @@ export class DeviationBands {
 		for (const field of BAND_FIELDS) {
 			if (!validPrice(latest[field])) continue;
 			const percent = ((latest[field] - latest.vwap) / latest.vwap) * 100;
-			ctx.fillText(`${percent.toFixed(2)}%`, guideX + 6, yMapper(latest[field]));
+			ctx.fillText(`${prefix}${percent.toFixed(2)}%`, guideX + 6, yMapper(latest[field]));
 		}
 		ctx.restore();
 	}

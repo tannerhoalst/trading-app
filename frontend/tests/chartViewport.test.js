@@ -156,3 +156,27 @@ test('unavailable and invalid deviation bands cannot distort the price scale', (
 	assert.equal(chart.priceScale.minPrice, 98);
 	assert.equal(chart.priceScale.maxPrice, 102);
 });
+
+test('rolling and calendar toggles independently include their outer bands in the price scale', () => {
+	const chart = fixture();
+	chart.addData(
+		Array.from({ length: 200 }, (_, i) => ({
+			...row(i),
+			vwap: 1000,
+			upperBand: 1200,
+			lowerBand: 800,
+			rollingBands: { vwap: 1000, upperBand: 1500, lowerBand: 600 }
+		}))
+	);
+	chart.timeScale.setLogicalRange(120, 150);
+	chart.setRollingBandsEnabled(true);
+	assert.equal(chart.priceScale.minPrice, 600);
+	assert.equal(chart.priceScale.maxPrice, 1500);
+	chart.setBandsEnabled(true);
+	chart.setRollingBandsEnabled(false);
+	assert.equal(chart.priceScale.minPrice, 800);
+	assert.equal(chart.priceScale.maxPrice, 1200);
+	chart.setBandsEnabled(false);
+	assert.equal(chart.priceScale.minPrice, 998);
+	assert.equal(chart.priceScale.maxPrice, 1002);
+});
