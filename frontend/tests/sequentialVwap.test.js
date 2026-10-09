@@ -109,20 +109,14 @@ test('live close breaches can withdraw, open breaches persist, and confirmations
 	assert.equal(confirmed.index, 1);
 	assert.equal(confirmed.status, 'confirmed');
 });
-test('history is prefix-causal and data revisions replace earlier calculations', () => {
+test('prefix replay uses only supplied candles and data revisions replace earlier calculations', () => {
 	const bars = Array.from({ length: 100 }, (_, i) => {
 		const p = 100 + Math.sin(i / 5) * 15;
 		return candle(i, { open: p, high: p + 2, low: p - 2, close: p, volume: 1 + (i % 5) });
 	});
-	const full = calculateSequentialVwaps(bars);
 	for (const length of [1, 2, 10, 50, 99]) {
 		const prefix = calculateSequentialVwaps(bars, { barCount: length });
-		assert.deepEqual(
-			prefix.markers,
-			full.markers.filter((m) => m.index < length)
-		);
-		assert.deepEqual(prefix.redVwap, full.redVwap.slice(0, length));
-		assert.deepEqual(prefix.tealVwap, full.tealVwap.slice(0, length));
+		assert.deepEqual(prefix, calculateSequentialVwaps(bars.slice(0, length)));
 	}
 	const renderer = new SequentialVwapRenderer();
 	const before = renderer.calculate(bars, { revision: 1 });
@@ -184,7 +178,7 @@ test('renderer draws disconnected old/new paths and one filled or hollow circle 
 		ctx,
 		bars,
 		{ getVisibleData: () => ({ fromIndex: 0, toIndex: 1 }), indexToX: (i) => i },
-		{ priceToY: (v) => v },
+		{ priceToY: (v) => 300 - v },
 		{ y: 0, height: 300 },
 		400,
 		{ revision: 1 }
@@ -193,9 +187,9 @@ test('renderer draws disconnected old/new paths and one filled or hollow circle 
 	assert.deepEqual(
 		circles.map((c) => [c.x, c.y, c.filled]),
 		[
-			[0, 105, true],
-			[0, 95, true],
-			[1, 107.5, false]
+			[0, 183, true],
+			[0, 217, true],
+			[1, 183, false]
 		]
 	);
 	const redSegments = result.segments.filter((s) => s.side === 'red');
@@ -205,5 +199,107 @@ test('renderer draws disconnected old/new paths and one filled or hollow circle 
 			[0, 0],
 			[1, 1]
 		]
+	);
+});
+
+const mirrorBars = (bars) =>
+	bars.map((b) => ({
+		...b,
+		open: 300 - b.open,
+		high: 300 - b.low,
+		low: 300 - b.high,
+		close: 300 - b.close
+	}));
+
+test('consecutive triggers retain only the extreme anchor and extend the preceding VWAP without gaps', () => {
+	const bars = [
+		candle(0),
+		candle(1),
+		candle(2, { open: 108, high: 120, low: 100, close: 119, volume: 2 }),
+		candle(3, { open: 118, high: 119, low: 110, close: 118, volume: 3 }),
+		candle(4, { open: 119, high: 125, low: 105, close: 124, volume: 4 }),
+		candle(5, { open: 110, high: 120, low: 100, close: 110 }),
+		candle(6, { open: 120, high: 130, low: 110, close: 129 })
+	];
+	for (const [input, side, key] of [
+		[bars, 'red', 'redVwap'],
+		[mirrorBars(bars), 'teal', 'tealVwap']
+	]) {
+		const result = calculateSequentialVwaps(input);
+		assert.deepEqual(
+			result.markers.filter((m) => m.side === side).map((m) => m.index),
+			[0, 4, 6]
+		);
+		assert.deepEqual(
+			result.segments.filter((s) => s.side === side).map((s) => [s.anchorIndex, s.endIndex]),
+			[
+				[0, 3],
+				[4, 5],
+				[6, 6]
+			]
+		);
+		assert.deepEqual(
+			resets(result, side).map((m) => m.previousAnchorIndex),
+			[0, 4]
+		);
+		let weight = 0,
+			total = 0;
+		for (let i = 0; i < 4; i++) {
+			const b = input[i],
+				mid = (b.high + b.low) / 2;
+			weight += b.volume;
+			total += (b.volume * ((side === 'red' ? b.high : b.low) + mid)) / 2;
+			assert.ok(Math.abs(result[key][i] - total / weight) < 1e-10);
+		}
+		const prefix = calculateSequentialVwaps(input, { barCount: 4 });
+		assert.deepEqual(
+			resets(prefix, side).map((m) => m.index),
+			[2]
+		);
+	}
+});
+
+test('equal extremes keep the earlier anchor and gaps break consecutive trigger groups', () => {
+	const bars = [
+		candle(0),
+		candle(1, { open: 108, high: 120, low: 100, close: 119 }),
+		candle(2, { open: 119, high: 120, low: 110, close: 119 }),
+		candle(3, { volume: 0 }),
+		candle(4),
+		candle(5, { open: 108, high: 120, low: 100, close: 119 })
+	];
+	for (const [input, side] of [
+		[bars, 'red'],
+		[mirrorBars(bars), 'teal']
+	]) {
+		const result = calculateSequentialVwaps(input);
+		assert.deepEqual(
+			resets(result, side).map((m) => m.index),
+			[1, 5]
+		);
+		assert.equal(
+			result.segments.find((s) => s.side === side && s.anchorIndex === 1).endReason,
+			'gap'
+		);
+	}
+});
+
+test('a live more-extreme restart replaces the group circle and withdrawing it restores the earlier anchor', () => {
+	const bars = [
+		candle(0),
+		candle(1, { open: 108, high: 120, low: 100, close: 119 }),
+		candle(2, { open: 110, high: 125, low: 100, close: 124 })
+	];
+	const renderer = new SequentialVwapRenderer();
+	let result = renderer.calculate(bars, { revision: 1 });
+	assert.deepEqual(
+		resets(result, 'red').map((m) => [m.index, m.status]),
+		[[2, 'live']]
+	);
+	bars[2].close = 110;
+	result = renderer.calculate(bars, { revision: 2 });
+	assert.deepEqual(
+		resets(result, 'red').map((m) => [m.index, m.status]),
+		[[1, 'confirmed']]
 	);
 });

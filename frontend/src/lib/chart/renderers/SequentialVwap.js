@@ -56,8 +56,10 @@ export class SequentialVwapRenderer {
 		// A single circle represents closing the old anchor and opening its replacement.
 		for (const marker of result.markers) {
 			if (marker.index < from || marker.index > to) continue;
+			const red = marker.side === 'red';
+			const bar = bars[marker.index];
 			const x = timeScale.indexToX(marker.index),
-				y = panel.y + priceScale.priceToY(marker.price);
+				y = panel.y + priceScale.priceToY(red ? bar.high : bar.low) + (red ? -7 : 7);
 			if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
 			const color = marker.side === 'red' ? SIGNAL_PALETTE.red : SIGNAL_PALETTE.cyan;
 			ctx.fillStyle = color;

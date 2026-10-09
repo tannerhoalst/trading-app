@@ -550,6 +550,21 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 			page.evaluate(() => window.vwapCircles.some((c) => c.color === '#2596be' && c.filled))
 		)
 		.toBe(true);
+	// A lower trigger on the adjacent candle replaces the group's earlier cyan circle.
+	const previousCyanX = await page.evaluate(
+		() => window.vwapCircles.find((c) => c.color === '#2596be').x
+	);
+	payload.data.at(-1).candle = { open: 94, high: 100, low: 88, close: 89, volume: 10 };
+	connections[0].send(JSON.stringify(payload));
+	await expect
+		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be')))
+		.toHaveLength(1);
+	await expect
+		.poll(() => page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be')?.x))
+		.toBeGreaterThan(previousCyanX);
+	expect(
+		await page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be').filled)
+	).toBe(false);
 	expect(
 		await page.evaluate(() => window.vwapLabels.some((t) => /SETUP|Historical VWAP/.test(t)))
 	).toBe(false);

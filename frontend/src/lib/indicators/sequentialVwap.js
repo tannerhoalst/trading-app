@@ -25,7 +25,10 @@ export function calculateSequentialVwaps(
 		segment: null,
 		weight: 0,
 		mean: null,
-		seen: false
+		seen: false,
+		lastTriggerIndex: null,
+		marker: null,
+		previousSegment: null
 	}));
 	for (let index = 0; index < barCount; index++) {
 		const bar = bars[index];
@@ -38,6 +41,8 @@ export function calculateSequentialVwaps(
 					state.weight = 0;
 					state.mean = null;
 				}
+				state.lastTriggerIndex = null;
+				state.previousSegment = null;
 				continue;
 			}
 			const red = state.side === 'red';
@@ -49,26 +54,43 @@ export function calculateSequentialVwaps(
 				: source;
 			const openBreak = state.segment && (red ? bar.open > priorVwap : bar.open < priorVwap);
 			const closeBreak = state.segment && (red ? bar.close > currentVwap : bar.close < currentVwap);
-			if (!state.segment || openBreak || closeBreak) {
-				const previousAnchorIndex = state.segment?.anchorIndex ?? null;
+			const triggered = Boolean(openBreak || closeBreak);
+			const continuingRun = triggered && state.lastTriggerIndex === index - 1;
+			const anchorBar = state.segment ? bars[state.segment.anchorIndex] : null;
+			const replaceRun =
+				continuingRun && (red ? bar.high > anchorBar.high : bar.low < anchorBar.low);
+			if (!state.segment || (triggered && (!continuingRun || replaceRun))) {
+				const previousAnchorIndex = replaceRun
+					? state.marker.previousAnchorIndex
+					: (state.segment?.anchorIndex ?? null);
 				const reason = state.segment ? 'body-break' : state.seen ? 'gap-reseed' : 'seed';
-				if (state.segment) {
-					// The trigger candle belongs exclusively to the replacement segment.
-					state.segment.endReason = 'restarted';
-					state.segment.closedAtIndex = index;
+				if (replaceRun) {
+					// Move the single anchor for this run; the preceding line continues to it.
+					state.segment.anchorIndex = index;
+					if (state.previousSegment) {
+						state.previousSegment.endIndex = index - 1;
+						state.previousSegment.closedAtIndex = index;
+					}
+				} else {
+					state.previousSegment = state.segment;
+					if (state.segment) {
+						// The trigger candle belongs exclusively to the replacement segment.
+						state.segment.endReason = 'restarted';
+						state.segment.closedAtIndex = index;
+					}
+					state.segment = {
+						side: state.side,
+						anchorIndex: index,
+						endIndex: index,
+						endReason: null,
+						closedAtIndex: null
+					};
+					segments.push(state.segment);
 				}
-				state.segment = {
-					side: state.side,
-					anchorIndex: index,
-					endIndex: index,
-					endReason: null,
-					closedAtIndex: null
-				};
-				segments.push(state.segment);
 				state.weight = bar.volume;
 				state.mean = source;
 				state.seen = true;
-				markers.push({
+				const marker = {
 					side: state.side,
 					index,
 					price: source,
@@ -84,15 +106,35 @@ export function calculateSequentialVwaps(
 					priorVwap,
 					currentVwap,
 					status: index < closedBarCount ? 'confirmed' : 'live'
-				});
+				};
+				if (replaceRun) Object.assign(state.marker, marker);
+				else {
+					state.marker = marker;
+					markers.push(marker);
+				}
 			} else {
 				state.weight = combinedWeight;
 				state.mean = currentVwap;
 			}
 			state.segment.endIndex = index;
-			(red ? redVwap : tealVwap)[index] = state.mean;
+			state.lastTriggerIndex = triggered ? index : null;
 		}
 	}
+	// Rebuild from the retained anchors, including the old line extended through discarded starts.
+	for (const segment of segments) {
+		const red = segment.side === 'red';
+		const values = red ? redVwap : tealVwap;
+		let weight = 0,
+			mean = 0;
+		for (let index = segment.anchorIndex; index <= segment.endIndex; index++) {
+			const bar = bars[index];
+			const source = red ? redPriceSource(bar) : tealPriceSource(bar);
+			weight += bar.volume;
+			mean += (source - mean) * (bar.volume / weight);
+			values[index] = mean;
+		}
+	}
+	markers.sort((a, b) => a.index - b.index || a.side.localeCompare(b.side));
 	return {
 		segments,
 		markers,

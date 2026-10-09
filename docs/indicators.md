@@ -276,10 +276,20 @@ quote-volume convention. Every subsequent candle is evaluated once against the e
   replacement is not retested on the same candle, even if its open/close also exceeds the new
   average. Both colors may restart independently on a wide candle, at most once each.
 
-One matching **circle at the new VWAP's starting value** denotes the old segment closing and
+Consecutive candles meeting a color's restart condition form one group. Only the candle with
+its highest high (red) or lowest low (cyan) retains an anchor and circle; equal extremes keep
+the earlier candle. A less extreme trigger extends the selected VWAP and keeps the group open.
+A candle without a trigger, or a data gap, ends the group. Initial seeds are not trigger groups.
+When a more extreme trigger arrives, the group's anchor moves to it, the discarded start is
+removed, and the preceding segment extends up to the new anchor. All line values are recomputed
+from their retained anchors with volume counted once per candle.
+
+One matching **circle above the candle high (red) or below its low (cyan)** denotes the old segment closing and
 its replacement opening. Initial seeds also have circles. Closed-candle starts use filled
 circles; forming-candle starts use hollow circles and can withdraw if the close condition ceases
-to hold. An open breach persists while that open and preceding history remain unchanged. Lines
+to hold. Circle centers sit 7 CSS pixels outside the wick, leaving a gap even around their outlines.
+The VWAP line stays at its calculated price. A filled circle confirms the candle, not the end of
+its group: a subsequent consecutive trigger with a more extreme high/low can replace it. Lines
 use red/cyan at 50% opacity; circles use solid colors for visibility. No buy/sell text is drawn.
 The legend reads **Anchored VWAP · open/close resets**.
 
@@ -287,9 +297,10 @@ Unavailable/placeholder, invalid OHLC, or zero-volume candles end the current pa
 valid positive-volume candle seeds fresh anchors. A gap is not treated as a price-crossing event.
 `calculateSequentialVwaps` exposes separate red/cyan values, non-overlapping segments, and
 markers with their reason, trigger (`open`, `close`, or `open-and-close`), previous anchor and
-live/confirmed status. `barCount` allows historical prefix replay. Closed-history values and
-reset decisions do not use later candles, although corrections and newly loaded earlier history
-can change reconstructed results. This drawing rule is not a validated trading strategy.
+live/confirmed status. `barCount` allows historical prefix replay. The calculation processes only supplied candles, but a continuing trigger group can revise its
+anchor and the preceding segment retrospectively. Replay/backtests must evaluate each prefix
+rather than treating final grouped markers as signals known at their historical timestamps.
+Corrections and newly loaded earlier history can also change reconstructed results. This drawing rule is not a validated trading strategy.
 
 ### Calendar-only legacy CVD anchors
 
