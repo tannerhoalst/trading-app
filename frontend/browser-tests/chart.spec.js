@@ -515,13 +515,15 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 		.poll(() => page.evaluate(() => window.vwapLabels))
 		.toContain('Anchored VWAP · open/close resets');
 	// A short restart away from the global extreme stays hidden, including its circle.
+	payload.data[500].candle.high = 130;
 	for (const row of payload.data.slice(-5))
-		row.candle = { open: 104, high: 109, low: 100, close: 108, volume: 10 };
+		row.candle = { open: 104, high: 112, low: 100, close: 111, volume: 10 };
 	connections[0].send(JSON.stringify(payload));
 	await expect.poll(() => page.evaluate(() => window.vwapCircles.length)).toBe(0);
+	payload.data[500].candle.high = 110;
 	for (const [color, prices, withdrawClose] of [
-		['#d02030', { open: 104, high: 111, low: 100, close: 108, volume: 10 }, 103],
-		['#2596be', { open: 96, high: 100, low: 89, close: 92, volume: 10 }, 97]
+		['#d02030', { open: 104, high: 112, low: 100, close: 111, volume: 10 }, 103],
+		['#2596be', { open: 96, high: 100, low: 88, close: 89, volume: 10 }, 97]
 	]) {
 		for (const row of payload.data.slice(-5)) row.candle = { ...prices };
 		connections[0].send(JSON.stringify(payload));
@@ -544,7 +546,7 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 			)
 			.toBe(0);
 	}
-	for (const row of payload.data.slice(-5)) row.candle.close = 92;
+	for (const row of payload.data.slice(-5)) row.candle.close = 89;
 	payload.data.push({
 		candle_open_time: start + 1000 * 60000,
 		candle: { open: 96, high: 100, low: 94, close: 96, volume: 10 }
@@ -559,7 +561,7 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	const previousCyanX = await page.evaluate(
 		() => window.vwapCircles.find((c) => c.color === '#2596be').x
 	);
-	payload.data.at(-1).candle = { open: 94, high: 100, low: 88, close: 89, volume: 10 };
+	payload.data.at(-1).candle = { open: 94, high: 100, low: 86, close: 87, volume: 10 };
 	connections[0].send(JSON.stringify(payload));
 	await expect
 		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be')))

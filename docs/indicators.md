@@ -265,12 +265,16 @@ Both colors seed at the first valid candle with traded volume. `mid = (high + lo
 red volume-weights `(high + mid) / 2`, and cyan volume-weights `(mid + low) / 2`, using the existing
 quote-volume convention. Every subsequent candle is evaluated once against the existing anchor:
 
-- **Red restart:** open strictly above the preceding candle's red VWAP **or** close strictly
-  above the existing red VWAP updated with the current candle's price source and volume.
-- **Cyan restart:** open strictly below the preceding cyan VWAP **or** close strictly below the
-  updated existing cyan VWAP.
-- The open uses the average carried into the candle; the close uses the updated average before
-  any reset. Wicks alone and exact equality do not trigger a restart.
+- **Red restart:** the open is strictly above both the preceding red VWAP and the anchor
+  candle's high, **or** the close is strictly above both the updated red VWAP and that anchor high.
+- **Cyan restart:** the open is strictly below both the preceding cyan VWAP and the anchor
+  candle's low, **or** the close is strictly below both the updated cyan VWAP and that anchor low.
+- The same price (open or close) must satisfy both comparisons. The open uses the average carried
+  into the candle; the close uses the average updated with that candle's source and volume, before
+  any reset. Wicks alone and equality with either threshold do not trigger a restart.
+- Candles are processed from oldest to newest. Each restart makes its candle the new anchor
+  reference for subsequent candles; simply crossing the VWAP inside that anchor's range keeps
+  the existing line running.
 - If either condition holds, the old segment stops on the preceding candle and the new anchor
   starts on the trigger candle. That candle's volume is counted once in the new segment. The
   replacement is not retested on the same candle, even if its open/close also exceeds the new
@@ -278,7 +282,8 @@ quote-volume convention. Every subsequent candle is evaluated once against the e
 
 Consecutive candles meeting a color's restart condition form one group. Only the candle with
 its highest high (red) or lowest low (cyan) retains an anchor and circle; equal extremes keep
-the earlier candle. A less extreme trigger extends the selected VWAP and keeps the group open.
+the earlier candle. With the anchor-range condition, every qualifying trigger necessarily makes
+a more extreme high (red) or low (cyan); a mere VWAP crossing cannot extend the trigger group.
 A candle without a trigger, or a data gap, ends the group. Initial seeds are not trigger groups.
 When a more extreme trigger arrives, the group's anchor moves to it, the discarded start is
 removed, and the preceding segment extends up to the new anchor. All line values are recomputed
@@ -306,7 +311,7 @@ The legend reads **Anchored VWAP · open/close resets**.
 Unavailable/placeholder, invalid OHLC, or zero-volume candles end the current paths; the next
 valid positive-volume candle seeds fresh anchors. A gap is not treated as a price-crossing event.
 `calculateSequentialVwaps` exposes separate red/cyan values, non-overlapping segments, and
-markers with their reason, trigger (`open`, `close`, or `open-and-close`), previous anchor and
+markers with their reason, trigger (`open`, `close`, or `open-and-close`), previous anchor, the tested `anchorLimit`, and
 live/confirmed status. Segments expose `candleCount`, `visible`, and `visibilityReason`; markers
 share their segment's `visible` flag. `barCount` allows historical prefix replay. The calculation processes only supplied candles, but a continuing trigger group can revise its
 anchor and the preceding segment retrospectively. Replay/backtests must evaluate each prefix

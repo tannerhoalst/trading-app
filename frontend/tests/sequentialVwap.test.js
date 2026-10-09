@@ -26,8 +26,8 @@ test('sources volume-weight high/mid and mid/low and maintain one active anchor 
 });
 test('open-only and close-only red breaches restart at that candle and end the old segment before it', () => {
 	for (const [patch, trigger] of [
-		[{ open: 108, high: 109, low: 100, close: 103, volume: 3 }, 'open'],
-		[{ open: 104, high: 109, low: 100, close: 108, volume: 3 }, 'close']
+		[{ open: 112, high: 114, low: 100, close: 103, volume: 3 }, 'open'],
+		[{ open: 104, high: 114, low: 100, close: 113, volume: 3 }, 'close']
 	]) {
 		const result = calculateSequentialVwaps([candle(0), candle(1, patch)]);
 		assert.equal(resets(result, 'red').length, 1);
@@ -42,12 +42,12 @@ test('open-only and close-only red breaches restart at that candle and end the o
 		);
 		assert.equal(red[0].closedAtIndex, 1);
 		assert.equal(red[0].endReason, 'restarted');
-		assert.equal(result.redVwap[1], 106.75);
+		assert.equal(result.redVwap[1], 110.5);
 		assert.equal(resets(result, 'teal').length, 0);
 	}
 });
 test('cyan open/close restart rules mirror red exactly', () => {
-	const bars = [candle(0), candle(1, { open: 104, high: 109, low: 100, close: 108, volume: 3 })];
+	const bars = [candle(0), candle(1, { open: 104, high: 114, low: 100, close: 113, volume: 3 })];
 	const mirror = bars.map((b) => ({
 		...b,
 		open: 200 - b.open,
@@ -58,7 +58,7 @@ test('cyan open/close restart rules mirror red exactly', () => {
 	const result = calculateSequentialVwaps(mirror);
 	assert.equal(resets(result, 'teal').length, 1);
 	assert.equal(resets(result, 'teal')[0].trigger, 'close');
-	assert.equal(result.tealVwap[1], 93.25);
+	assert.equal(result.tealVwap[1], 89.5);
 	assert.equal(resets(result, 'red').length, 0);
 });
 test('wicks and equality cannot restart a line', () => {
@@ -75,16 +75,16 @@ test('wicks and equality cannot restart a line', () => {
 test('both open and close breaching create just one reset, without retesting the new VWAP', () => {
 	const result = calculateSequentialVwaps([
 		candle(0),
-		candle(1, { open: 106, high: 110, low: 100, close: 109 })
+		candle(1, { open: 112, high: 114, low: 100, close: 113 })
 	]);
 	const markers = resets(result, 'red');
 	assert.equal(markers.length, 1);
 	assert.equal(markers[0].trigger, 'open-and-close');
-	assert.equal(result.redVwap[1], 107.5);
-	assert.ok(109 > result.redVwap[1]); // Still above the replacement, but never recurse on this candle.
+	assert.equal(result.redVwap[1], 110.5);
+	assert.ok(113 > result.redVwap[1]); // Still above the replacement, but never recurse on this candle.
 });
 test('a wide body may reset both independent colors, once each, with no overlapping segments', () => {
-	const bars = [candle(0), candle(1, { open: 108, high: 109, low: 91, close: 92 }), candle(2)];
+	const bars = [candle(0), candle(1, { open: 112, high: 114, low: 86, close: 88 }), candle(2)];
 	const result = calculateSequentialVwaps(bars);
 	for (const side of ['red', 'teal']) {
 		assert.equal(resets(result, side).filter((m) => m.index === 1).length, 1);
@@ -98,11 +98,11 @@ test('a wide body may reset both independent colors, once each, with no overlapp
 });
 test('live close breaches can withdraw, open breaches persist, and confirmations stay on their own candle', () => {
 	const renderer = new SequentialVwapRenderer();
-	const bars = [candle(0), candle(1, { open: 104, high: 109, low: 100, close: 108 })];
+	const bars = [candle(0), candle(1, { open: 104, high: 114, low: 100, close: 113 })];
 	assert.equal(resets(renderer.calculate(bars, { revision: 1 }), 'red')[0].status, 'live');
 	bars[1].close = 103;
 	assert.equal(resets(renderer.calculate(bars, { revision: 2 }), 'red').length, 0);
-	bars[1].open = 108;
+	bars[1].open = 112;
 	assert.equal(resets(renderer.calculate(bars, { revision: 3 }), 'red')[0].trigger, 'open');
 	bars.push(candle(2, { open: 104, high: 108, low: 100, close: 104 }));
 	const confirmed = resets(renderer.calculate(bars, { revision: 4 }), 'red')[0];
@@ -207,14 +207,18 @@ test('renderer draws only qualifying paths and circles outside candle wicks', ()
 	circles.length = 0;
 	renderer.render(
 		ctx,
-		[candle(0), candle(1, { open: 108, high: 109, low: 100, close: 108 })],
-		{ getVisibleData: () => ({ fromIndex: 0, toIndex: 1 }), indexToX: (i) => i },
+		[
+			candle(0),
+			candle(1, { high: 150 }),
+			candle(2, { open: 112, high: 114, low: 100, close: 113 })
+		],
+		{ getVisibleData: () => ({ fromIndex: 0, toIndex: 2 }), indexToX: (i) => i },
 		{ priceToY: (v) => 300 - v },
 		{ y: 0, height: 300 },
 		400,
 		{ revision: 2 }
 	);
-	// Both red segments are short, and only the old, now-closed red anchor was global.
+	// Both red segments are short; the global high is an unanchored wick at index 1.
 	assert.equal(paths.length, 1);
 	assert.deepEqual(
 		circles.map((c) => [c.x, c.y]),
@@ -236,7 +240,7 @@ test('consecutive triggers retain only the extreme anchor and extend the precedi
 		candle(0),
 		candle(1),
 		candle(2, { open: 108, high: 120, low: 100, close: 119, volume: 2 }),
-		candle(3, { open: 118, high: 119, low: 110, close: 118, volume: 3 }),
+		candle(3, { open: 121, high: 123, low: 110, close: 122, volume: 3 }),
 		candle(4, { open: 119, high: 125, low: 105, close: 124, volume: 4 }),
 		candle(5, { open: 110, high: 120, low: 100, close: 110 }),
 		candle(6, { open: 120, high: 130, low: 110, close: 129 })
@@ -274,7 +278,7 @@ test('consecutive triggers retain only the extreme anchor and extend the precedi
 		const prefix = calculateSequentialVwaps(input, { barCount: 4 });
 		assert.deepEqual(
 			resets(prefix, side).map((m) => m.index),
-			[2]
+			[3]
 		);
 	}
 });
@@ -327,10 +331,11 @@ test('a live more-extreme restart replaces the group circle and withdrawing it r
 test('visibility requires 72 candles for active and completed non-global anchors on both sides', () => {
 	for (const count of [36, 71, 72]) {
 		const bars = [
-			candle(0, { high: 150 }),
-			candle(1, { open: 136, high: 140, low: 100, close: 139 }),
+			candle(0),
+			candle(1, { high: 150 }),
+			candle(2, { open: 136, high: 140, low: 100, close: 139 }),
 			...Array.from({ length: count - 1 }, (_, i) =>
-				candle(i + 2, { open: 120, high: 130, low: 110, close: 120 })
+				candle(i + 3, { open: 120, high: 130, low: 110, close: 120 })
 			)
 		];
 		for (const [input, side] of [
@@ -338,15 +343,15 @@ test('visibility requires 72 candles for active and completed non-global anchors
 			[mirrorBars(bars), 'teal']
 		]) {
 			for (const completed of [false, true]) {
-				const next = candle(bars.length, { open: 140, high: 145, low: 120, close: 144 });
+				const next = candle(bars.length, { open: 141, high: 145, low: 120, close: 144 });
 				const data = completed ? [...input, side === 'red' ? next : mirrorBars([next])[0]] : input;
 				const result = calculateSequentialVwaps(data);
-				const segment = result.segments.find((s) => s.side === side && s.anchorIndex === 1);
+				const segment = result.segments.find((s) => s.side === side && s.anchorIndex === 2);
 				assert.equal(segment.candleCount, count);
 				assert.equal(segment.visible, count === 72);
 				assert.equal(segment.visibilityReason, count === 72 ? 'minimum-duration' : null);
 				assert.equal(
-					result.markers.find((m) => m.side === side && m.index === 1).visible,
+					result.markers.find((m) => m.side === side && m.index === 2).visible,
 					count === 72
 				);
 				assert.ok((side === 'red' ? result.redVwap : result.tealVwap).every(Number.isFinite));
@@ -359,7 +364,7 @@ test('only active global-extreme anchors bypass duration, including live and tie
 	const bars = [
 		candle(0),
 		candle(1, { open: 108, high: 120, low: 100, close: 119 }),
-		candle(2, { open: 110, high: 115, low: 105, close: 110 })
+		candle(2, { open: 110, high: 130, low: 105, close: 110 })
 	];
 	for (const [input, side] of [
 		[bars, 'red'],
@@ -369,7 +374,7 @@ test('only active global-extreme anchors bypass duration, including live and tie
 		assert.equal(result.active[side].visibilityReason, 'active-global-extreme');
 		assert.equal(resets(result, side)[0].visible, true);
 		assert.equal(resets(result, side)[0].status, 'live');
-		const next = candle(3, { open: 116, high: 119, low: 110, close: 118 });
+		const next = candle(3, { open: 116, high: 125, low: 110, close: 124 });
 		const extended = [...input, side === 'red' ? next : mirrorBars([next])[0]];
 		const closed = calculateSequentialVwaps(extended);
 		assert.equal(
@@ -377,8 +382,8 @@ test('only active global-extreme anchors bypass duration, including live and tie
 			false
 		);
 		assert.equal(closed.active[side].visible, false);
-		if (side === 'red') extended[3].high = 120;
-		else extended[3].low = 180;
+		if (side === 'red') extended[3].high = 130;
+		else extended[3].low = 170;
 		assert.equal(
 			calculateSequentialVwaps(extended).active[side].visibilityReason,
 			'active-global-extreme'
@@ -391,13 +396,54 @@ test('duration uses the grouped anchor and global extremes ignore unavailable ba
 		candle(0, { high: 1000, volume: 0 }),
 		candle(1),
 		...Array.from({ length: 20 }, (_, i) =>
-			candle(i + 2, { open: 119, high: 120, low: 100, close: 119 })
+			candle(i + 2, { open: 119 + 2 * i, high: 120 + 2 * i, low: 100, close: 119 + 2 * i })
 		),
-		candle(22, { open: 120, high: 125, low: 100, close: 124 })
+		candle(22, { open: 160, high: 165, low: 100, close: 164 })
 	];
 	const result = calculateSequentialVwaps(bars);
 	assert.equal(result.active.red.anchorIndex, 22);
 	assert.equal(result.active.red.candleCount, 1);
 	assert.equal(result.active.red.visibilityReason, 'active-global-extreme');
 	assert.equal(resets(result, 'red').length, 1);
+});
+
+test('a restart requires the same open or close to clear both the VWAP and anchor extreme', () => {
+	for (const patch of [
+		{ open: 108, high: 115, low: 100, close: 109 }, // Above VWAP, below anchor high.
+		{ open: 110, high: 115, low: 100, close: 110 }, // Equality with anchor high.
+		{ open: 100, high: 200, low: 100, close: 111 }, // Above anchor high, below updated VWAP.
+		{ open: 100, high: 150, low: 80, close: 100 } // Only wicks breach anchor extremes.
+	]) {
+		const bars = [candle(0), candle(1, patch)];
+		for (const input of [bars, mirrorBars(bars)]) {
+			assert.equal(calculateSequentialVwaps(input).markers.length, 2);
+		}
+	}
+});
+
+test('nonconsecutive restarts compare with the latest retained anchor, in oldest-to-newest order', () => {
+	const bars = [
+		candle(0),
+		candle(1, { open: 108, high: 120, low: 100, close: 119 }),
+		candle(2, { open: 116, high: 118, low: 105, close: 117 }),
+		candle(3, { open: 119, high: 125, low: 105, close: 124 })
+	];
+	for (const [input, side, limits] of [
+		[bars, 'red', [110, 120]],
+		[mirrorBars(bars), 'teal', [190, 180]]
+	]) {
+		const markers = resets(calculateSequentialVwaps(input), side);
+		assert.deepEqual(
+			markers.map((m) => m.index),
+			[1, 3]
+		);
+		assert.deepEqual(
+			markers.map((m) => m.anchorLimit),
+			limits
+		);
+		assert.deepEqual(
+			markers.map((m) => m.previousAnchorIndex),
+			[0, 1]
+		);
+	}
 });

@@ -60,11 +60,20 @@ export function calculateSequentialVwaps(
 			const currentVwap = state.segment
 				? state.mean + (source - state.mean) * (bar.volume / combinedWeight)
 				: source;
-			const openBreak = state.segment && (red ? bar.open > priorVwap : bar.open < priorVwap);
-			const closeBreak = state.segment && (red ? bar.close > currentVwap : bar.close < currentVwap);
+			const anchorBar = state.segment ? bars[state.segment.anchorIndex] : null;
+			const anchorLimit = anchorBar ? (red ? anchorBar.high : anchorBar.low) : null;
+			const openBreak =
+				state.segment &&
+				(red
+					? bar.open > priorVwap && bar.open > anchorLimit
+					: bar.open < priorVwap && bar.open < anchorLimit);
+			const closeBreak =
+				state.segment &&
+				(red
+					? bar.close > currentVwap && bar.close > anchorLimit
+					: bar.close < currentVwap && bar.close < anchorLimit);
 			const triggered = Boolean(openBreak || closeBreak);
 			const continuingRun = triggered && state.lastTriggerIndex === index - 1;
-			const anchorBar = state.segment ? bars[state.segment.anchorIndex] : null;
 			const replaceRun =
 				continuingRun && (red ? bar.high > anchorBar.high : bar.low < anchorBar.low);
 			if (!state.segment || (triggered && (!continuingRun || replaceRun))) {
@@ -113,6 +122,7 @@ export function calculateSequentialVwaps(
 							: null,
 					priorVwap,
 					currentVwap,
+					anchorLimit,
 					status: index < closedBarCount ? 'confirmed' : 'live'
 				};
 				if (replaceRun) Object.assign(state.marker, marker);
