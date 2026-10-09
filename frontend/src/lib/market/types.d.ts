@@ -25,6 +25,7 @@ export interface MarketBar extends Candle {
 		innerUpperBand: number | null;
 		innerLowerBand: number | null;
 		windowCount: number;
+		sampleCount: number;
 		partial: boolean;
 	} | null;
 	bandMoment?: {

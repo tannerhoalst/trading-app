@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RollingBands, ROLLING_BAND_WINDOW } from '../src/lib/indicators/rollingBands.js';
+import {
+	RollingBands,
+	ROLLING_BAND_WINDOW,
+	isRollingBandReady
+} from '../src/lib/indicators/rollingBands.js';
 import { CalendarBands } from '../src/lib/indicators/calendarBands.js';
 import { MarketDataStore } from '../src/lib/market/MarketDataStore.js';
 import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
@@ -134,4 +138,24 @@ test('late corrections, live volume changes and chart storage preserve independe
 	series.addBar({ ...bar(3, 200), rollingBands: store.bars[1].rollingBands });
 	series.fillGaps();
 	assert.equal(series.bars[2].rollingBands, null);
+});
+
+test('readiness counts traded samples, rejects partial inputs and does not advance on live replacements', () => {
+	const calc = new RollingBands();
+	let result;
+	for (let i = 0; i < 1440; i++) result = calc.update(bar(i, 100 + (i % 2), i === 0 ? 0 : 1));
+	assert.equal(result.windowCount, 1440);
+	assert.equal(result.sampleCount, 1439);
+	assert.equal(isRollingBandReady(result), false);
+	result = calc.update(bar(1439, 105, 2));
+	assert.equal(result.sampleCount, 1439);
+	assert.equal(isRollingBandReady(result), false);
+	result = calc.update(bar(1440, 100));
+	assert.equal(result.sampleCount, 1440);
+	assert.equal(isRollingBandReady(result), true);
+	result = calc.update(bar(1440, 100, 1, { bandInputPartial: true }));
+	assert.equal(result.sampleCount, 1440);
+	assert.equal(isRollingBandReady(result), false);
+	result = calc.update(bar(1440, 100, 1, { bandInputPartial: false }));
+	assert.equal(isRollingBandReady(result), true);
 });

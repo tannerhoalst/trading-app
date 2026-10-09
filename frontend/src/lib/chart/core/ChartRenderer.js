@@ -23,7 +23,7 @@ import { FundingIndicator } from '../renderers/FundingIndicator.js';
 import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
-import { ROLLING_BAND_WINDOW } from '../../indicators/rollingBands.js';
+import { ROLLING_BAND_WINDOW, isRollingBandReady } from '../../indicators/rollingBands.js';
 
 const BAND_GUIDE_OFFSET_BARS = 3;
 
@@ -615,7 +615,12 @@ export class ChartRenderer {
 			ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
 			ctx.fillStyle = '#aaa';
 			ctx.fillText(label, 8, panel.y + 8);
-			const cycleLabel = 'Anchored VWAP · deviation extremes';
+			const sampleCount = Math.min(current?.sampleCount ?? 0, ROLLING_BAND_WINDOW);
+			const cycleLabel = isRollingBandReady(current)
+				? 'Anchored VWAP · deviation extremes'
+				: sampleCount < ROLLING_BAND_WINDOW
+					? `Anchored VWAP · warming up ${sampleCount.toLocaleString('en-US')}/1,440 candles`
+					: 'Anchored VWAP · waiting for complete history';
 			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
 			ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
 			ctx.fillStyle = '#aaa';

@@ -252,7 +252,9 @@ bands use the available history; a full count with incomplete candle inputs is m
 The window counts available aggregated candles. With continuous data, 1,440 candles span five
 days on 5m, fifteen days on 15m, and sixty days on 1h. The existing fourteen-day history retention
 therefore cannot provide a fully warmed 15m or higher-timeframe window. Changing timeframe
-recalculates the window from that timeframe's candles.
+recalculates the window from that timeframe's candles. Gray bands can display during warmup,
+but colored anchor records require a full window of valid, positive-volume candles with no
+partial inputs. The separate anchor legend displays the warmup count or incomplete-history state.
 
 ### Sequential anchored VWAPs
 
@@ -273,7 +275,8 @@ expressed as a percentage of that same VWAP gives exactly the same result. A +3 
 three band standard deviations above the rolling center, regardless of the asset's dollar price.
 This measures relative price dispersion, not a calibrated tail probability or a reversal forecast.
 
-Both colors seed at the first valid positive-volume candle with usable rolling dispersion.
+Both colors seed at the first valid positive-volume candle with a **fully warmed rolling window**
+and usable dispersion. None of the startup candles can seed anchors or set global deviation records.
 Thereafter, red restarts only when the open or close score is **positive and strictly greater**
 than the retained red anchor's score. Cyan restarts only when the close score is **negative and strictly
 less** than the retained cyan anchor's score. Each anchor's score uses the band snapshot at that
@@ -283,10 +286,20 @@ open never sets its record: a low open followed by a rebound cannot block a subs
 extreme closing score. The forming candle's latest close is provisional until that candle closes.
 
 The comparison is against the current anchor, not a separate rolling window of score records.
-Records persist until superseded or a data gap reseeds the side. Existing partial-window band
-values are usable during the 1,440-candle warmup; early scores can be less stable with little history.
-Missing, zero, or numerically degenerate dispersion cannot seed or restart an anchor. Existing
-lines still accumulate valid candle prices and volume while band scores are unavailable.
+Records persist until superseded or a data gap reseeds the side. Scores require `windowCount`
+and `sampleCount` of at least 1,440, plus `partial === false`. `sampleCount` counts only valid
+positive-volume inputs, so zero-volume slots cannot fake a complete statistical window. Live
+replacements replace that sample count rather than incrementing it. Readiness is evaluated
+independently for every historical candle, never inferred from the latest candle's count.
+Missing, partial, or insufficient windows and zero or numerically degenerate dispersion cannot
+seed or restart an anchor, or contribute to the global-score exception. Existing lines still
+accumulate valid candle prices and volume while scores are unavailable.
+
+For 5m, this uses the first roughly five days of the retained fourteen-day history as warmup,
+leaving roughly nine days eligible for anchors. More downloads are not needed to address startup
+record poisoning on that timeframe. A smaller snapshot shows `Anchored VWAP · warming up
+N/1,440 candles`. 15m and higher need additional history before these anchors can become ready;
+the current fourteen-day limit is intentionally not treated as a full window.
 
 Consecutive trigger candles of the same color form one group, retaining only the **most extreme
 score** and its circle: highest open/close score for red, lowest close score for cyan.

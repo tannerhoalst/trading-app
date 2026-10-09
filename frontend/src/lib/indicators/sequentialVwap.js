@@ -1,4 +1,5 @@
 import { redPriceSource, tealPriceSource } from './independentAnchoredVwap.js';
+import { isRollingBandReady } from './rollingBands.js';
 
 export const MIN_VISIBLE_VWAP_CANDLES = 72;
 
@@ -11,6 +12,7 @@ const validBar = (bar) =>
 
 // Use the same per-candle rolling snapshot that draws the gray bands, never calendar bands.
 function deviationScores(bar) {
+	if (!isRollingBandReady(bar.rollingBands)) return null;
 	const center = bar.rollingBands?.vwap,
 		std = bar.rollingBands?.bandStd;
 	if (

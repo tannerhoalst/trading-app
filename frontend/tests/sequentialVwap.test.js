@@ -2,8 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateSequentialVwaps } from '../src/lib/indicators/sequentialVwap.js';
 import { SequentialVwapRenderer } from '../src/lib/chart/renderers/SequentialVwap.js';
+import { MarketDataStore } from '../src/lib/market/MarketDataStore.js';
 import { RollingBands } from '../src/lib/indicators/rollingBands.js';
 
+const readyBands = (extra = {}) => ({
+	windowCount: 1440,
+	sampleCount: 1440,
+	partial: false,
+	vwap: 100,
+	bandStd: 10,
+	...extra
+});
 const candle = (i, extra = {}) => ({
 	time: i * 60000,
 	open: 100,
@@ -11,8 +20,8 @@ const candle = (i, extra = {}) => ({
 	low: 90,
 	close: 100,
 	volume: 1,
-	rollingBands: { vwap: 100, bandStd: 10 },
-	...extra
+	...extra,
+	rollingBands: extra.rollingBands === null ? null : readyBands(extra.rollingBands)
 });
 const resets = (result, side) =>
 	result.markers.filter((m) => m.side === side && m.reason === 'deviation-record');
@@ -170,9 +179,9 @@ test('live scores can withdraw as bands change even when the candle open stays f
 	];
 	const renderer = new SequentialVwapRenderer();
 	assert.equal(resets(renderer.calculate(bars, { revision: 1 }), 'red')[0].status, 'live');
-	bars[1].rollingBands = { vwap: 110, bandStd: 10 };
+	bars[1].rollingBands = readyBands({ vwap: 110, bandStd: 10 });
 	assert.equal(resets(renderer.calculate(bars, { revision: 2 }), 'red').length, 0);
-	bars[1].rollingBands = { vwap: 100, bandStd: 10 };
+	bars[1].rollingBands = readyBands();
 	bars.push(candle(2));
 	assert.equal(resets(renderer.calculate(bars, { revision: 3 }), 'red')[0].status, 'confirmed');
 });
@@ -261,24 +270,52 @@ test('prefix replay excludes future scores and revised band snapshots invalidate
 		);
 	const renderer = new SequentialVwapRenderer(),
 		before = renderer.calculate(bars, { revision: 1 });
-	bars[0].rollingBands = { vwap: 95, bandStd: 1 };
+	bars[0].rollingBands = readyBands({ vwap: 95, bandStd: 1 });
 	assert.notDeepEqual(renderer.calculate(bars, { revision: 2 }).markers, before.markers);
 });
 
-test('scores use actual rolling HLC3 volume moments, including partial warmup, not calendar moments', () => {
+test('warmup extremes never set anchor records, then mature rolling moments drive later extremes', () => {
 	const rolling = new RollingBands();
-	const bars = [
-		candle(0, { open: 100, high: 100, low: 100, close: 100 }),
-		candle(1, { open: 110, high: 110, low: 110, close: 110 }),
-		candle(2, { open: 100, high: 100, low: 100, close: 100 }),
-		candle(3, { open: 125, high: 125, low: 125, close: 125 })
-	].map((b) => ({ ...b, vwap: 10000, bandStd: 10000, rollingBands: rolling.update(b) }));
+	const bars = Array.from({ length: 1442 }, (_, i) => {
+		const b =
+			i < 2
+				? candle(i, { open: 200, high: 200, low: 1, close: 99 + i * 0.0001 })
+				: i === 1441
+					? candle(i, { open: 100, high: 145, low: 95, close: 140 })
+					: candle(i, { open: 100, close: 100, high: i % 2 ? 109 : 111 });
+		return { ...b, vwap: 10000, bandStd: 10000, rollingBands: rolling.update(b) };
+	});
+	assert.ok((bars[1].open - bars[1].rollingBands.vwap) / bars[1].rollingBands.bandStd > 1000000);
+	const warming = calculateSequentialVwaps(bars, { barCount: 1439 });
+	assert.equal(warming.markers.length, 0);
+	assert.ok(warming.redVwap.every((v) => v === null));
 	const result = calculateSequentialVwaps(bars);
-	assert.equal(result.redVwap[0], null); // A single weighted price has zero dispersion.
-	const marker = resets(result, 'red')[0];
-	near(marker.deviationScore, (125 - bars[3].rollingBands.vwap) / bars[3].rollingBands.bandStd);
-	assert.equal(marker.index, 3);
-	assert.equal(marker.anchorScore, 1);
+	assert.equal(result.markers[0].index, 1439);
+	const marker = resets(result, 'red').at(-1);
+	assert.equal(marker.index, 1441);
+	assert.equal(marker.visible, true);
+	near(
+		marker.deviationScore,
+		(140 - bars[1441].rollingBands.vwap) / bars[1441].rollingBands.bandStd
+	);
+	assert.ok(marker.anchorScore < 100); // The enormous startup score was never a record.
+});
+
+test('incomplete and zero-volume windows cannot seed or replace an anchor', () => {
+	for (const patch of [{ windowCount: 1439 }, { sampleCount: 1439 }, { partial: true }]) {
+		const bars = [
+			candle(0, { rollingBands: readyBands(patch) }),
+			candle(1),
+			candle(2, { open: 140, high: 150, close: 140, rollingBands: readyBands(patch) })
+		];
+		const result = calculateSequentialVwaps(bars);
+		assert.deepEqual(
+			result.markers.map((m) => m.index),
+			[1, 1]
+		);
+		assert.equal(result.redVwap[0], null);
+		assert.ok(Number.isFinite(result.redVwap[2]));
+	}
 });
 
 test('renderer keeps qualifying circles outside wicks and hides short non-global segments', () => {
@@ -361,7 +398,7 @@ test('deviation records are invariant to price units and equal percentage-distan
 		high: b.high * 8,
 		low: b.low * 8,
 		close: b.close * 8,
-		rollingBands: { vwap: b.rollingBands.vwap * 8, bandStd: b.rollingBands.bandStd * 8 }
+		rollingBands: readyBands({ vwap: b.rollingBands.vwap * 8, bandStd: b.rollingBands.bandStd * 8 })
 	}));
 	const summarize = (result) =>
 		result.markers.map((m) => [m.side, m.index, m.deviationScore, m.visible]);
@@ -434,4 +471,21 @@ test('consecutive cyan triggers retain the most extreme normalized close, not th
 			[3, 3]
 		]
 	);
+});
+
+test('fourteen days warm the selected 5m bands but cannot warm a 15m window', () => {
+	const store = new MarketDataStore();
+	const rows = Array.from({ length: 14 * 24 * 60 }, (_, i) => ({
+		candle_open_time: Date.UTC(2026, 9, 1) + i * 60000,
+		candle: { open: 100, high: 110 + (Math.floor(i / 5) % 2), low: 90, close: 100, volume: 10 }
+	}));
+	store.applyHistory(rows);
+	const five = store.bars;
+	assert.equal(five.length, 4032);
+	const result = calculateSequentialVwaps(five);
+	assert.equal(result.markers[0].index, 1439);
+	assert.ok(result.markers.every((m) => m.index >= 1439));
+	store.setTimeframe('15m');
+	assert.equal(store.bars.length, 1344);
+	assert.equal(calculateSequentialVwaps(store.bars).markers.length, 0);
 });

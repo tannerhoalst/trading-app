@@ -1,20 +1,31 @@
 import { VWAP_BAND_MULTIPLIER } from './calendarBands.js';
 
 export const ROLLING_BAND_WINDOW = 1440;
-const empty = () => ({ weight: 0, mean: 0, m2: 0, partialCount: 0 });
+const empty = () => ({ weight: 0, mean: 0, m2: 0, partialCount: 0, sampleCount: 0 });
+
+// Anchor records must never compete with scores calculated from a startup-sized window.
+export function isRollingBandReady(bands) {
+	return (
+		bands?.windowCount >= ROLLING_BAND_WINDOW &&
+		bands?.sampleCount >= ROLLING_BAND_WINDOW &&
+		bands?.partial === false
+	);
+}
 
 // Merge weighted Welford summaries without subtracting nearly equal price-squared sums.
 function merge(left, right) {
 	const weight = left.weight + right.weight;
 	const partialCount = left.partialCount + right.partialCount;
-	if (!left.weight) return { ...right, partialCount };
-	if (!right.weight) return { ...left, partialCount };
+	const sampleCount = left.sampleCount + right.sampleCount;
+	if (!left.weight) return { ...right, partialCount, sampleCount };
+	if (!right.weight) return { ...left, partialCount, sampleCount };
 	const delta = right.mean - left.mean;
 	return {
 		weight,
 		mean: left.mean + delta * (right.weight / weight),
 		m2: left.m2 + right.m2 + delta * delta * left.weight * (right.weight / weight),
-		partialCount
+		partialCount,
+		sampleCount
 	};
 }
 
@@ -50,7 +61,8 @@ export class RollingBands {
 			weight: valid ? bar.volume : 0,
 			mean: valid && bar.volume > 0 ? (bar.high + bar.low + bar.close) / 3 : 0,
 			m2: 0,
-			partialCount: !valid || bar.bandInputPartial === true ? 1 : 0
+			partialCount: !valid || bar.bandInputPartial === true ? 1 : 0,
+			sampleCount: valid && bar.volume > 0 ? 1 : 0
 		};
 		while (node > 1) {
 			node = Math.floor(node / 2);
@@ -68,6 +80,7 @@ export class RollingBands {
 			innerUpperBand: vwap === null ? null : vwap + span / 2,
 			innerLowerBand: vwap === null ? null : vwap - span / 2,
 			windowCount: this.count,
+			sampleCount: state.sampleCount,
 			partial: this.count < this.windowSize || state.partialCount > 0
 		};
 		this.lastTime = bar.time;

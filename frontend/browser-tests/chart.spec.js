@@ -1,11 +1,11 @@
 import { test, expect } from '@playwright/test';
 
 const start = Date.UTC(2026, 9, 1);
-function historical(price = 100) {
+function historical(price = 100, minutes = 1000) {
 	return {
 		schema_version: 14,
 		type: 'historical',
-		data: Array.from({ length: 1000 }, (_, i) => ({
+		data: Array.from({ length: minutes }, (_, i) => ({
 			candle_open_time: start + i * 60_000,
 			candle: {
 				open: price + (i % 10),
@@ -500,7 +500,7 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 		};
 	});
 	const { connections, errors } = await setup(page);
-	const payload = historical();
+	const payload = historical(100, 8000);
 	for (const [i, row] of payload.data.entries()) {
 		row.candle = {
 			open: 100,
@@ -511,12 +511,17 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 		};
 		delete row.trade_delta;
 	}
-	connections[0].send(JSON.stringify(payload));
+	connections[0].send(JSON.stringify({ ...payload, data: payload.data.slice(0, 1000) }));
 	const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
 	await settings.click();
 	await page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true }).click();
 	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
 	await settings.click();
+	await expect
+		.poll(() => page.evaluate(() => window.vwapLabels))
+		.toContain('Anchored VWAP · warming up 200/1,440 candles');
+	expect(await page.evaluate(() => window.vwapCircles)).toHaveLength(0);
+	connections[0].send(JSON.stringify(payload));
 	await expect
 		.poll(() => page.evaluate(() => window.vwapLabels))
 		.toContain('Anchored VWAP · deviation extremes');
@@ -557,7 +562,7 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	for (const row of payload.data.slice(-5))
 		row.candle = { open: 100, high: 110, low: 88, close: 89, volume: 10 };
 	payload.data.push({
-		candle_open_time: start + 1000 * 60000,
+		candle_open_time: start + 8000 * 60000,
 		candle: { open: 100, high: 110, low: 90, close: 100, volume: 10 }
 	});
 	connections[0].send(JSON.stringify(payload));
