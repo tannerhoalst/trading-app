@@ -91,13 +91,13 @@ test('flat paths, one-sided paths, and subdued background opacity', () => {
 	for (const magnitude of [0.25, 0.5, 0.6, 0.7, 0.8, 0.9]) {
 		for (const sign of [-1, 1]) {
 			const color = imbalanceColor(sign * magnitude);
-			assert.ok(color.startsWith(sign > 0 ? 'rgba(208, 32, 48, ' : 'rgba(64, 196, 220, '));
+			assert.ok(color.startsWith(sign > 0 ? 'rgba(208, 32, 48, ' : 'rgba(37, 150, 190, '));
 			const opacity = Number(color.slice(color.lastIndexOf(',') + 1, -1));
 			assert.ok(opacity > 0 && opacity < 0.5 * magnitude);
 		}
 	}
 	assert.equal(imbalanceColor(0.25), 'rgba(208, 32, 48, 0.0625)');
-	assert.equal(imbalanceColor(-1), 'rgba(64, 196, 220, 0.5)');
+	assert.equal(imbalanceColor(-1), 'rgba(37, 150, 190, 0.5)');
 	assert.equal(imbalanceColor(2), imbalanceColor(1));
 	assert.equal(imbalanceColor(-2), imbalanceColor(-1));
 });

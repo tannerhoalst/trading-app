@@ -217,7 +217,7 @@ test('configured weekly opening is shared with derived bands and survives timefr
 	assert.equal(store.bars[1].vwap, 150);
 });
 
-test('explicit band sessions govern anchored VWAP candidates on higher timeframes', () => {
+test('calendar band resets do not reset CVD-anchored VWAPs', () => {
 	const monday = Date.UTC(2026, 9, 5, 13, 30);
 	const bars = [100, 112, 104].map((price, i) => ({
 		time: monday + (i - 2) * 60 * minute,
@@ -227,6 +227,9 @@ test('explicit band sessions govern anchored VWAP candidates on higher timeframe
 		low: price,
 		close: price,
 		volume: 1,
+		perpDelta: [0, 10, 0][i],
+		spotDelta: 0,
+		deltaComplete: true,
 		vwap: 100,
 		innerUpperBand: 105,
 		upperBand: 110,
@@ -236,5 +239,5 @@ test('explicit band sessions govern anchored VWAP candidates on higher timeframe
 	assert.equal(detectIndependentAnchors(bars).redAnchor.index, 1);
 	assert.equal(bandSession(bars[0]), bandSession(bars[2]));
 	bars[2].bandSessionStart = Date.UTC(2026, 10, 1);
-	assert.equal(detectIndependentAnchors(bars).redAnchor.index, 0);
+	assert.equal(detectIndependentAnchors(bars).redAnchor.index, 1);
 });

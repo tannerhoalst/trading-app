@@ -54,8 +54,8 @@ test('unequal red/cyan scores cross black at the interpolated zero rather than t
 		{ x: 0, color: [13, 2, 3] },
 		{ x: 10, color: [13, 2, 3] },
 		{ x: 14, color: [0, 0, 0] },
-		{ x: 30, color: [32, 98, 110] },
-		{ x: 40, color: [32, 98, 110] }
+		{ x: 30, color: [18.5, 75, 95] },
+		{ x: 40, color: [18.5, 75, 95] }
 	]);
 	assert.deepEqual(render([-0.25, 1])[0].stops[2], { x: 14, color: [0, 0, 0] });
 });

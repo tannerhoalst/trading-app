@@ -78,9 +78,9 @@ test('funding fill follows the curve to zero, with opposite colors clipped to ea
 			{
 				coordinates: [0, 60, 0, 15],
 				stops: [
-					[0, 'rgba(64, 196, 220, 0.5)'],
-					[0.5, 'rgba(64, 196, 220, 0.125)'],
-					[1, 'rgba(64, 196, 220, 0)']
+					[0, 'rgba(37, 150, 190, 0.5)'],
+					[0.5, 'rgba(37, 150, 190, 0.125)'],
+					[1, 'rgba(37, 150, 190, 0)']
 				]
 			},
 			{

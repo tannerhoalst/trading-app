@@ -2,8 +2,8 @@ import { calculateIndependentVwapSignals } from '../../indicators/independentAnc
 import { CHART_FONT_FAMILY } from './axisStyle.js';
 import { SIGNAL_PALETTE, indicatorColorWithOpacity } from '../../shared/indicatorPalette.js';
 
-const SELL_COLOR = SIGNAL_PALETTE.red;
-const BUY_COLOR = SIGNAL_PALETTE.cyan;
+const HIGH_COLOR = SIGNAL_PALETTE.red;
+const LOW_COLOR = SIGNAL_PALETTE.cyan;
 
 export class IndependentAnchoredVwapRenderer {
 	constructor() {
@@ -19,7 +19,6 @@ export class IndependentAnchoredVwapRenderer {
 		const lastDisplay = bars[bars.length - 1];
 		const cacheKey = [
 			options.revision ?? '',
-			options.sessionAnchor ?? '',
 			closedCount,
 			first?.time ?? 0,
 			lastClosed?.time ?? 0,
@@ -32,22 +31,14 @@ export class IndependentAnchoredVwapRenderer {
 			lastDisplay?.low ?? 0,
 			lastDisplay?.close ?? 0,
 			lastDisplay?.volume ?? 0,
-			...[
-				'vwap',
-				'upperBand',
-				'lowerBand',
-				'innerUpperBand',
-				'innerLowerBand',
-				'bandTime',
-				'bandSessionStart',
-				'perpDelta',
-				'spotDelta',
-				'deltaComplete'
-			].flatMap((field) => [lastClosed?.[field] ?? '', lastDisplay?.[field] ?? ''])
+			...['perpDelta', 'spotDelta', 'deltaComplete'].flatMap((field) => [
+				lastClosed?.[field] ?? '',
+				lastDisplay?.[field] ?? ''
+			])
 		].join(':');
 		if (cacheKey !== this.cacheKey) {
 			this.cacheKey = cacheKey;
-			this.signals = calculateIndependentVwapSignals(bars, closedCount, options);
+			this.signals = calculateIndependentVwapSignals(bars, closedCount);
 		}
 		return this.signals;
 	}
@@ -74,7 +65,7 @@ export class IndependentAnchoredVwapRenderer {
 			timeScale,
 			priceScale,
 			panel,
-			SELL_COLOR,
+			HIGH_COLOR,
 			signals.redAnchors
 		);
 		this.renderSeries(
@@ -85,7 +76,7 @@ export class IndependentAnchoredVwapRenderer {
 			timeScale,
 			priceScale,
 			panel,
-			BUY_COLOR,
+			LOW_COLOR,
 			signals.tealAnchors
 		);
 		this.renderMarkers(
@@ -97,7 +88,7 @@ export class IndependentAnchoredVwapRenderer {
 			timeScale,
 			priceScale,
 			panel,
-			SELL_COLOR,
+			HIGH_COLOR,
 			'red'
 		);
 		this.renderMarkers(
@@ -109,11 +100,11 @@ export class IndependentAnchoredVwapRenderer {
 			timeScale,
 			priceScale,
 			panel,
-			BUY_COLOR,
+			LOW_COLOR,
 			'teal'
 		);
 		for (const preview of signals.livePreviews) {
-			const color = preview.side === 'red' ? SELL_COLOR : BUY_COLOR;
+			const color = preview.side === 'red' ? HIGH_COLOR : LOW_COLOR;
 			ctx.save();
 			ctx.globalAlpha = 0.75;
 			ctx.setLineDash([4, 4]);
@@ -176,7 +167,7 @@ export class IndependentAnchoredVwapRenderer {
 	renderMarkers(ctx, anchors, bars, fromIndex, toIndex, timeScale, priceScale, panel, color, side) {
 		for (const anchor of anchors) {
 			if (anchor.initial) continue;
-			// Signal timing belongs to the confirmation candle, not the earlier anchor extreme.
+			// A CVD breakout anchors on its own candle; no backdated price extreme.
 			this.renderSignalMarker(
 				ctx,
 				anchor.confirmedIndex,
@@ -190,20 +181,6 @@ export class IndependentAnchoredVwapRenderer {
 				side,
 				'confirmed'
 			);
-			if (anchor.index < fromIndex || anchor.index > toIndex) continue;
-			const bar = bars[anchor.index];
-			const x = timeScale.indexToX(anchor.index);
-			if (!bar || !Number.isFinite(x)) continue;
-			const candleY =
-				panel.y + priceScale.priceToY(side === 'red' ? Number(bar.high) : Number(bar.low));
-			const y = candleY + (side === 'red' ? -11 : 11);
-
-			ctx.strokeStyle = color;
-			ctx.lineWidth = 1;
-			ctx.setLineDash([]);
-			ctx.beginPath();
-			ctx.arc(x, y, 3, 0, Math.PI * 2);
-			ctx.stroke();
 		}
 	}
 
@@ -227,17 +204,14 @@ export class IndependentAnchoredVwapRenderer {
 		const red = side === 'red';
 		const candleY = panel.y + priceScale.priceToY(red ? bars[index].high : bars[index].low);
 		const direction = red ? -1 : 1;
-		const y = candleY + direction * 23;
+		const y = candleY + direction * 11;
 		ctx.save();
 		ctx.strokeStyle = color;
 		ctx.fillStyle = color;
 		ctx.lineWidth = 1.5;
 		ctx.setLineDash([]);
 		ctx.beginPath();
-		ctx.moveTo(x, y - direction * 4);
-		ctx.lineTo(x - 4, y + direction * 4);
-		ctx.lineTo(x + 4, y + direction * 4);
-		ctx.closePath();
+		ctx.arc(x, y, 4, 0, Math.PI * 2);
 		if (status === 'confirmed') {
 			ctx.fill();
 			ctx.restore();
@@ -247,9 +221,7 @@ export class IndependentAnchoredVwapRenderer {
 		ctx.font = `10px ${CHART_FONT_FAMILY}`;
 		ctx.textAlign = 'center';
 		ctx.textBaseline = red ? 'bottom' : 'top';
-		const label = `${red ? 'SELL' : 'BUY'} ${
-			status === 'rejection' ? 'SETUP · LIVE' : 'WATCH · LIVE'
-		}`;
+		const label = `CVD ${red ? 'HIGH' : 'LOW'} · LIVE`;
 		const halfWidth = ctx.measureText(label).width / 2;
 		const labelX = Math.max(halfWidth + 2, Math.min(plotWidth - halfWidth - 2, x));
 		ctx.fillText(label, labelX, y + direction * 7);

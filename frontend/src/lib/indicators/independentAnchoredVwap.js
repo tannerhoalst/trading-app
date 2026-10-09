@@ -1,23 +1,15 @@
 import { rollingCvd } from './rollingCvd.js';
-import { bandSession } from './bandSession.js';
-
-// Inferred confluence threshold, not a documented rule from the reference trader.
-export const ANCHOR_CVD_THRESHOLD = 0.5;
-// Initial engineering defaults, not optimized trading parameters.
-export const ANCHOR_MAX_SETUP_BARS = 12;
-export const ANCHOR_REENTRY_SIGMA = 0.1;
-
 function isFinitePositive(value) {
 	return Number.isFinite(value) && value > 0;
 }
 
-/** Red uses the candle high as its volume-weighted sell-reference source. */
+/** Red uses the candle high as its volume-weighted upper reference. */
 export function redPriceSource(bar) {
 	const high = Number(bar?.high);
 	return isFinitePositive(high) ? high : null;
 }
 
-/** Teal uses the candle low as its volume-weighted buy-reference source. */
+/** Cyan uses the candle low as its volume-weighted lower reference. */
 export function tealPriceSource(bar) {
 	const low = Number(bar?.low);
 	return isFinitePositive(low) ? low : null;
@@ -78,44 +70,36 @@ function validAnchorBar(bar) {
 	);
 }
 
-function validBands(bar) {
-	const values = [bar.lowerBand, bar.innerLowerBand, bar.vwap, bar.innerUpperBand, bar.upperBand];
-	return values.every((value, i) => isFinitePositive(value) && (i === 0 || value > values[i - 1]));
+function completeCvd(bar) {
+	return (
+		bar?.deltaComplete === true && Number.isFinite(bar.perpDelta) && Number.isFinite(bar.spotDelta)
+	);
 }
 
 /**
- * Track an excursion, then require a buffered rejection of its original inner band.
- * Outer-band touches qualify alone; inner-band closes require the matching raw CVD regime.
- * The displayed anchor is backdated to the extreme; confirmedIndex records when it became known.
+ * Restart at the first strict perp-minus-spot CVD record in each directional run.
+ * A genuine pullback rearms that side; equal readings and window expiry cannot.
+ * Bands, price swings and calendar resets do not participate in this decision.
  */
-export function detectIndependentAnchors(bars, barCount = bars.length, options = {}) {
+export function detectIndependentAnchors(bars, barCount = bars.length) {
 	const limit = Math.max(0, Math.min(barCount, bars.length));
 	const scores = rollingCvd(bars.slice(0, limit));
 	const redAnchors = [];
 	const tealAnchors = [];
 	const states = [
-		{ side: 'red', anchors: redAnchors, pending: null, armed: true },
-		{ side: 'teal', anchors: tealAnchors, pending: null, armed: true }
+		{ side: 'red', anchors: redAnchors, armed: true },
+		{ side: 'teal', anchors: tealAnchors, armed: true }
 	];
-	let previousSession = null;
-
 	for (let index = 0; index < limit; index++) {
 		const bar = bars[index];
-		const session = bandSession(bar, options.sessionAnchor);
-		const changedSession = previousSession !== null && session !== previousSession;
-		previousSession = session;
-		if (changedSession || !validAnchorBar(bar) || !validBands(bar)) {
-			for (const state of states) {
-				state.pending = null;
-				state.armed = true;
-			}
-		}
-		if (!validAnchorBar(bar)) continue;
-
+		const validPrice = validAnchorBar(bar);
+		const current = scores[index];
+		const previous = scores[index - 1];
+		const continuous = completeCvd(bar) && completeCvd(bars[index - 1]);
 		for (const state of states) {
 			const red = state.side === 'red';
 			const price = Number(red ? bar.high : bar.low);
-			if (state.anchors.length === 0) {
+			if (state.anchors.length === 0 && validPrice) {
 				state.anchors.push({
 					side: state.side,
 					index,
@@ -124,66 +108,41 @@ export function detectIndependentAnchors(bars, barCount = bars.length, options =
 					initial: true
 				});
 			}
-			// A session reset itself must not generate an excursion or confirm an old one.
-			if (changedSession || !validBands(bar)) continue;
-			if (state.pending && index - state.pending.triggerIndex > ANCHOR_MAX_SETUP_BARS)
-				state.pending = null;
-			const inner = red ? bar.innerUpperBand : bar.innerLowerBand;
-			const outer = red ? bar.upperBand : bar.lowerBand;
-			const close = Number(bar.close);
-			const score = bar.deltaComplete === true ? scores[index].score : null;
-			const outerTouch = red ? price >= outer : price <= outer;
-			const innerExtension = red ? close >= inner : close <= inner;
-			const matchingCvd =
-				Number.isFinite(score) &&
-				(red ? score >= ANCHOR_CVD_THRESHOLD : score <= -ANCHOR_CVD_THRESHOLD);
-			// Repeated wicks in one excursion must not print repeated entry-like markers.
-			// Require a subsequent candle entirely back inside this side's inner band to rearm.
-			if (!state.pending && (red ? price < inner : price > inner)) state.armed = true;
-
-			if (!state.pending && state.armed && (outerTouch || (innerExtension && matchingCvd))) {
-				state.armed = false;
-				state.pending = {
-					side: state.side,
-					index,
-					extremePrice: price,
-					initial: false,
-					triggerIndex: index,
-					trigger: outerTouch ? 'outer-band' : 'inner-band-cvd',
-					triggerCvdScore: score,
-					// Freeze the boundary: expanding bands alone cannot confirm a rejection.
-					reentryLevel:
-						inner + (red ? -1 : 1) * ANCHOR_REENTRY_SIGMA * ((bar.upperBand - bar.lowerBand) / 5)
-				};
-			}
-			const pending = state.pending;
-			if (!pending) continue;
-			// Keep the most recent equal extreme, so a flat top/bottom cannot confirm early.
-			if (red ? price >= pending.extremePrice : price <= pending.extremePrice) {
-				pending.index = index;
-				pending.extremePrice = price;
-			}
-			const returnedInside = red ? close < pending.reentryLevel : close > pending.reentryLevel;
-			// A rejection wick can develop and confirm in one candle. Require a close in
-			// the rejection half of its range; a candle cannot qualify both directions this way.
-			const midpoint = (Number(bar.high) + Number(bar.low)) / 2;
-			const rejectionWick = red ? close < midpoint : close > midpoint;
-			if (returnedInside && (index > pending.index || rejectionWick)) {
-				const anchor = { ...pending, confirmedIndex: index };
-				// A first-candle excursion upgrades the initial seed rather than duplicating it.
-				if (state.anchors.at(-1).index === anchor.index) state.anchors.pop();
-				state.anchors.push(anchor);
-				state.pending = null;
-			}
+			// Unknown flow never triggers or rearms; resume with an observed baseline first.
+			if (!continuous) continue;
+			const value = current.difference;
+			const previousValue = previous.difference;
+			const level = red ? current.previousMaxD : current.previousMinD;
+			const pullingAway = red ? value < previousValue : value > previousValue;
+			if (pullingAway) state.armed = true;
+			const freshRecord =
+				Number.isFinite(level) &&
+				(red ? value > level && value > previousValue : value < level && value < previousValue);
+			if (!state.armed || !freshRecord) continue;
+			// Consume a run even if price/volume is invalid, rather than invent a later start.
+			state.armed = false;
+			if (!validPrice) continue;
+			const anchor = {
+				side: state.side,
+				index,
+				extremePrice: price,
+				confirmedIndex: index,
+				initial: false,
+				triggerIndex: index,
+				trigger: red ? 'cvd-new-high' : 'cvd-new-low',
+				triggerCvdScore: current.score,
+				triggerCvdDifference: value,
+				previousCvdExtreme: level
+			};
+			if (state.anchors.at(-1)?.index === index) state.anchors.pop();
+			state.anchors.push(anchor);
 		}
 	}
-
 	return {
 		redAnchor: redAnchors.at(-1) ?? null,
 		tealAnchor: tealAnchors.at(-1) ?? null,
 		redAnchors,
-		tealAnchors,
-		pendingAnchors: states.flatMap((state) => (state.pending ? [{ ...state.pending }] : []))
+		tealAnchors
 	};
 }
 
@@ -216,8 +175,8 @@ export function buildIndependentVwapSeries(
 	return { redVwap, tealVwap };
 }
 
-export function calculateIndependentVwapSignals(bars, closedBarCount = bars.length, options = {}) {
-	const detection = detectIndependentAnchors(bars, closedBarCount, options);
+export function calculateIndependentVwapSignals(bars, closedBarCount = bars.length) {
+	const detection = detectIndependentAnchors(bars, closedBarCount);
 	const cumulative = buildCumulativeColoredPrices(bars);
 	const series = buildIndependentVwapSeries(bars, detection, bars.length, cumulative);
 	// Evaluate a separate hypothetical close for the forming candle. This never mutates
@@ -225,17 +184,13 @@ export function calculateIndependentVwapSignals(bars, closedBarCount = bars.leng
 	const livePreviews = [];
 	if (closedBarCount === bars.length - 1 && bars.length > 0) {
 		const liveIndex = bars.length - 1;
-		const live = detectIndependentAnchors(bars, bars.length, options);
+		const live = detectIndependentAnchors(bars, bars.length);
 		for (const side of ['red', 'teal']) {
-			const confirmed = live[`${side}Anchor`];
-			const rejected = !confirmed?.initial && confirmed?.confirmedIndex === liveIndex;
-			const candidate = rejected
-				? confirmed
-				: live.pendingAnchors.find((anchor) => anchor.side === side);
-			if (!candidate) continue;
+			const candidate = live[`${side}Anchor`];
+			if (!candidate || candidate.initial || candidate.confirmedIndex !== liveIndex) continue;
 			livePreviews.push({
 				...candidate,
-				status: rejected ? 'rejection' : 'watch',
+				status: 'breakout',
 				signalIndex: liveIndex,
 				values: bars.map((_, index) =>
 					index >= candidate.index

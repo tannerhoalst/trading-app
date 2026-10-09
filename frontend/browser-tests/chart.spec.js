@@ -359,7 +359,7 @@ test('monthly volume bands render from candles without OI or server band inputs'
 	await page.screenshot({ path: test.info().outputPath('monthly-bands.png') });
 });
 
-test('anchored VWAP previews change from watch to rejection on a live candle update', async ({
+test('anchored VWAP previews follow live CVD records without buy or sell labels', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
@@ -378,27 +378,26 @@ test('anchored VWAP previews change from watch to rejection on a live candle upd
 	await page.getByRole('button', { name: /Deviation Bands/ }).click();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
 	const payload = historical();
-	// A complete neutral candle rearms the excursion after earlier historical touches.
-	for (const row of payload.data.slice(-10, -5)) {
-		row.candle = { open: 104, high: 104, low: 104, close: 104, volume: 10 };
+	for (const row of payload.data) {
+		row.trade_delta.perp = 0;
+		row.trade_delta.spot = 0;
 	}
-	for (const row of payload.data.slice(-5)) {
-		row.candle = { open: 110, high: 140, low: 110, close: 140, volume: 10 };
-	}
+	for (const row of payload.data.slice(-5)) row.trade_delta.perp = 10;
 	await page.evaluate(() => {
 		window.signalLabels = [];
 	});
 	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('SELL WATCH · LIVE');
-	for (const row of payload.data.slice(-5)) {
-		row.candle.low = 100;
-		row.candle.close = 100;
-	}
+	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('CVD HIGH · LIVE');
+	// Same prices and volume: only the underlying flow changes direction.
+	for (const row of payload.data.slice(-5)) row.trade_delta.perp = -10;
 	await page.evaluate(() => {
 		window.signalLabels = [];
 	});
 	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('SELL SETUP · LIVE');
+	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('CVD LOW · LIVE');
+	expect(
+		await page.evaluate(() => window.signalLabels.some((label) => /BUY|SELL/.test(label)))
+	).toBe(false);
 	expect(errors).toEqual([]);
-	await page.screenshot({ path: test.info().outputPath('live-vwap-rejection.png') });
+	await page.screenshot({ path: test.info().outputPath('live-cvd-vwap.png') });
 });

@@ -9,7 +9,7 @@ export const INDICATOR_PALETTE = {
 // A shared blood red / cool cyan pair, subdued against the pure-black chart.
 export const SIGNAL_PALETTE = {
 	red: '#d02030',
-	cyan: '#40c4dc',
+	cyan: '#2596be',
 	opacity: 0.5
 };
 

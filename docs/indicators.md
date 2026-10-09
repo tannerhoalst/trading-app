@@ -16,7 +16,7 @@ Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 
 The OI, tape-speed, and funding panes use white `#FFFFFF` traces. Their current-value boxes
 match the chart blue `#1E3A8A`, with solid outlines, 45% opacity fills, and white text. Funding retains its muted cyan/red gradient fill.
-The CVD background uses blood red `#D02030` / cyan `#40C4DC` for positive / negative scores.
+The CVD background uses blood red `#D02030` / cyan `#2596BE` for positive / negative scores.
 
 The fixed monochrome candle style uses filled white `#FFFFFF` bodies for closes above the open,
 filled gray `#808080` bodies for closes below the open, and matching one-physical-pixel wicks.
@@ -77,7 +77,7 @@ fourteen days provides about 336 candles, so the indicator uses those without wa
 **Adaptations from the PDF:** its sources are Bybit perpetuals and Bitstamp spot, while this app
 keeps its four-venue spot/perp aggregates in matching quote-notional units. The PDF does not specify
 base versus quote volume units, a flat-range fallback, or background opacity. Here positive scores
-use blood red (`#d02030`), negative scores use cyan (`#40c4dc`), and display opacity is
+use blood red (`#d02030`), negative scores use cyan (`#2596be`), and display opacity is
 `0.5 × abs(score)^1.5` with zero transparent. The 50% maximum and nonlinear intensity curve
 are visual approximations chosen to resemble the supplied reference screenshot, not formulas
 specified by the PDF. Weak scores fade toward black; extreme scores remain subdued behind OI.
@@ -223,9 +223,9 @@ break the line. Corrections to older prices or volume rebuild all dependent band
 `bands` and `band_moment` observations remain readable but are never used as chart band values.
 The configured weekly opening is passed from the profile to the frontend's 5m band calculator.
 
-Derived bars carry an explicit `bandSessionStart`, shared by band rendering and VWAP trigger
-detection. Monday boundaries therefore do not break monthly/quarterly/yearly bands or cancel
-their pending anchors. Calendar boundaries remain stable when panning or changing zoom.
+Derived bars carry an explicit `bandSessionStart` for band rendering. Monday boundaries therefore
+do not break monthly/quarterly/yearly bands. Calendar boundaries remain stable when panning or
+changing zoom. The colored CVD-anchored VWAPs use their own rolling flow rule, independent of these resets.
 
 Only available retained observations are used; the app still retains fourteen days of history.
 Monthly, quarterly and yearly bands can therefore represent a partial period, not full-period
@@ -234,60 +234,52 @@ can be calculated as soon as price candles with traded volume are available; his
 snapshots and raw OI moments are no longer required. Changing the weighting does not extend the
 fourteen-day price-history retention limit.
 
-The red and cyan automatic anchored VWAP overlays use a separate candle-volume definition:
+The red and cyan automatic anchored VWAP overlays use candle-volume weighting:
 red weights candle highs by volume, and cyan weights candle lows by volume. Both initialize at
 the first valid closed candle (an unmarked seed). The lines share the CVD/funding red-and-cyan
-palette at 50% opacity, with solid-color markers and text for readability. Dashed live previews
-retain their additional fade. Internal `teal` field names remain for compatibility. Restart candidates now follow band excursions,
-not loaded-history records or a fixed swing lookback:
+palette at 50% opacity, with solid-color markers and text for readability. Internal `teal`
+field names remain for compatibility.
 
-- Red qualifies when a candle's high touches/exceeds the outer upper band, or its latest price
-  reaches/exceeds the inner upper band with a complete CVD observation scoring at least +0.5.
-- Cyan qualifies when its low touches/falls below the outer lower band, or its latest price reaches/falls
-  below the inner lower band with a complete CVD observation scoring at most -0.5.
-- CVD uses the same causal 1,440-bar normalized perp-minus-spot series as the OI background,
-  before any display opacity/gradient. Outer-band touches do not require CVD availability.
-- During an excursion, track the highest high for red or lowest low for cyan. Equal extremes
-  move the candidate to the latest matching candle. Freeze the inner-band rejection threshold at
-  the original trigger, with a 0.1-standard-deviation buffer toward the center (standard deviation
-  is the outer-band width divided by five). Once the trigger candle closes, expanding bands alone
-  cannot confirm the candidate. If the trigger is on the forming candle itself, its threshold is
-  provisional along with that candle's band values.
-- A close beyond that frozen threshold confirms the rejection. A same-candle or new-extreme
-  rejection also requires a close in the lower half of the candle for red, or upper half for cyan.
-  This permits a rejection wick to confirm without waiting for another candle. Candidates expire
-  after 12 subsequent displayed candles. Following confirmation or expiry, a candle must return
-  entirely inside that side's inner band before a new excursion can qualify. This prevents repeated
-  rejection wicks in the same excursion from producing repeated signals.
-  The buffer and expiry are engineering defaults, not empirically optimized parameters.
-- Invalid prices/volume, unavailable or collapsed bands, and the selected band-period change cancel
-  pending excursions. The first candle of a new band session cannot trigger an anchor. Previously
-  confirmed VWAPs continue through the reset. The explicit period start (or configured weekly
-  origin and `bandTime` on 5m) is shared with band rendering, including resets inside aggregated candles.
+Restarts follow **new rolling extremes of cumulative perpetual CVD minus cumulative spot CVD**,
+the same underlying difference that drives the CVD background. They do not depend on the color
+opacity, price extremes, deviation-band touches, calendar resets, or a subsequent price rejection.
 
-The forming candle is evaluated on every received data update. Its separate dashed anchored VWAP
-and hollow triangle are provisional: `BUY/SELL WATCH · LIVE` identifies an excursion;
-`BUY/SELL SETUP · LIVE` identifies a rejection that currently meets the conditions. It may move,
-return to watch, or disappear before close. A watch is not an entry, and a setup is not a measured
-probability of success. Existing confirmed VWAPs continue while a preview is active.
+- **Red:** the difference strictly exceeds all previous available observations within the current
+  1,440-candle window and rises from the preceding candle.
+- **Cyan:** the difference strictly falls below those previous observations and falls from the
+  preceding candle. This measures relative flow, not an automatic buy/sell direction.
+- The window includes the current candle, matching the background, so comparisons exclude the
+  current observation and cover up to 1,439 preceding candles. Ties never trigger. An old extreme
+  leaving the window cannot trigger on its own without an actual new move in the difference.
+- Each side starts only at the first record in a run. Consecutive records or equal readings do not
+  move the anchor. An observed decline rearms red; an observed rise rearms cyan. A subsequent
+  strict rolling record can then start another segment. No arbitrary cooldown or price filter applies.
+- Both the current and preceding flow observations must have complete coverage and finite deltas.
+  Missing/incomplete flow cannot trigger or rearm. Recovery establishes a new observed baseline
+  before decisions resume. The background's existing accumulation of available deltas is preserved;
+  these checks do not reconstruct missing history. Price/volume must be valid to place an anchor.
+- Short history is usable after two valid observations. Until all 1,440 candles are available,
+  extremes refer to the available portion of the window, not a fully warmed-up window. On 5m this
+  covers up to five days; on 15m up to fifteen days, exceeding the current fourteen-day retention.
+  Earlier data or data corrections can therefore revise anchors.
 
-When the next candle arrives, the preceding candle becomes closed and its qualifying anchor is
-committed. A filled triangle is plotted on the confirmation candle; historical text is omitted to
-keep the live labels readable.
-The earlier anchor extreme has a small hollow circle to identify where the VWAP calculation starts;
-it is not the time an entry was available. Completed line segments are retained and stop before
-the next same-color anchor without a connecting jump. Their backdated section remains a reference,
-not a historical executable signal. Detection exposes `confirmedIndex`, `triggerIndex`, `trigger`,
-`triggerCvdScore`, and `reentryLevel`, plus separate `pendingAnchors` and `livePreviews`.
-Unchanged historical inputs produce prefix-causal confirmed decisions; loading earlier history
-or correcting price, band, or CVD observations can still revise them. The last displayed candle is
-treated as forming, so confirmation waits for the next candle update, including after a reconnect.
+The forming candle is evaluated on every received update. A hollow circle labelled
+`CVD HIGH · LIVE` or `CVD LOW · LIVE` previews a fresh qualifying breakout at that candle's
+high/low; it can move or disappear before close. Existing confirmed VWAPs remain intact while
+this provisional anchor is shown. The preview series uses the existing dashed styling (a single
+forming-candle anchor has only one point). When the next candle arrives, a qualifying preceding
+candle is committed with a filled circle. No additional candle or reversal is required, and no
+marker is backdated to an earlier price extreme. Completed segments are retained without a
+connecting jump at restarts.
 
-This is an inferred visual approximation, not a recovered or performance-validated trading rule.
-The screenshot and PDF do not specify the author's restart condition. The PDF describes the
-band structure and normalized imbalance; the +0.5/-0.5 confluence thresholds and return-inside
-confirmation are explicit implementation choices. The chart now follows the PDF's HLC3 volume
-weighting, but feed, volume-unit and history differences can still prevent an exact visual match.
+Detection exposes `confirmedIndex`, `triggerIndex`, `trigger` (`cvd-new-high`/`cvd-new-low`),
+`triggerCvdScore`, `triggerCvdDifference`, and `previousCvdExtreme`, plus separate `livePreviews`.
+Unchanged historical inputs produce prefix-causal confirmed decisions. The final display candle
+is treated as forming until the next candle update, including after reconnecting.
+
+These are flow-based anchor references, not validated entry signals. The screenshot/PDF does
+not disclose the author's restart rule; this simpler CVD rule is an experimental interpretation.
+The gray bands retain their HLC3 volume weighting and timeframe-specific calendar periods.
 
 ### Improving signal quality: research priorities
 
@@ -313,10 +305,10 @@ price/volume, spot/perp delta and verified OI history spanning several market re
 legacy minute archives do not establish the live preview's intrabar path or modern flow coverage.
 Partial monthly/quarterly/yearly band history must be labelled and evaluated separately.
 
-Compare the original close-only rule, this buffered live-preview rule, and each proposed addition
+Compare this CVD-record anchor rule, the previous band-rejection rule, and each proposed addition
 one at a time on chronological held-out periods. Measure signal frequency, withdrawals, time to
 confirmation, favorable/adverse excursion and net expectancy after realistic fees/slippage;
-define exits and enter only after the signal was available. Never enter at the backdated extreme.
+define entries/exits and act only after an observation was available. A VWAP restart alone is not an entry rule.
 Follow [the validation design](automated-trading/03-backtesting-and-validation.md) before claiming
 trading accuracy. Repeatedly selecting the best-looking historical variant risks
 [backtest overfitting](https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf).

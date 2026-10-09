@@ -70,6 +70,9 @@ export function rollingCvd(bars) {
 		// cancels from (raw - min) / (max - min).
 		while (minHead < minimum.length && minimum[minHead] <= cutoff) minHead++;
 		while (maxHead < maximum.length && maximum[maxHead] <= cutoff) maxHead++;
+		// Exclude the current candle when testing a fresh breakout of this same window.
+		const previousMinD = minHead < minimum.length ? raw[minimum[minHead]] : null;
+		const previousMaxD = maxHead < maximum.length ? raw[maximum[maxHead]] : null;
 		if (available) {
 			while (minimum.length > minHead && raw[minimum.at(-1)] >= difference) minimum.pop();
 			while (maximum.length > maxHead && raw[maximum.at(-1)] <= difference) maximum.pop();
@@ -83,7 +86,17 @@ export function rollingCvd(bars) {
 			: maxD === minD
 				? 0
 				: Math.max(-1, Math.min(1, (2 * (difference - minD)) / (maxD - minD) - 1));
-		results.push({ time: bar.time, spotCvd, perpCvd, difference, minD, maxD, score });
+		results.push({
+			time: bar.time,
+			spotCvd,
+			perpCvd,
+			difference,
+			minD,
+			maxD,
+			score,
+			previousMinD,
+			previousMaxD
+		});
 	}
 	return results;
 }
