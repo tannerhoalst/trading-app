@@ -1,6 +1,6 @@
 # Bitcoin Market Observatory
 
-A local Bitcoin market-data dashboard built with Rust and Svelte. Binance remains the authoritative
+A local Bitcoin and Ethena market-data dashboard built with Rust and Svelte. Binance remains the authoritative
 price-candle feed, while live spot trades, perpetual trades, perpetual prices, and open interest are
 aggregated across Binance, Bybit, OKX, and Hyperliquid.
 
@@ -42,6 +42,19 @@ http://127.0.0.1:5173/
 
 Press `Ctrl+C` to stop both services.
 
+Use the market selector in the header to switch between **Bitcoin — BTC/USDT Perp** and
+**Ethena — ENA/USDT Perp**. Both markets collect continuously and independently backfill the
+same historical inputs. Binance perpetual candles remain the price source for the selected coin.
+Bitcoin keeps its existing `trade_data/` files; Ethena saves its history, checkpoints and archive
+cache under `trade_data/markets/ENAUSDT/`. First-time ENA history fills progressively.
+
+The top-level `markets = ["BTCUSDT", "ENAUSDT"]` configuration enables both markets. Each WebSocket
+connection selects one market with `/ws?symbol=ENAUSDT`; `/ws` retains the configured default.
+Open interest is measured in the selected base asset (BTC or ENA). ENA prices retain five decimals.
+The historical download throttle is shared across markets, so initial backfill takes longer with
+both enabled. Missing archives remain gaps; downloaded history is reused after restart.
+
+
 The first launch may take longer while Rust compiles the optimized backend. Later launches reuse
 the build cache. The script does not connect or disconnect the VPN; connect it before starting.
 
@@ -54,7 +67,7 @@ the [complete Raspberry Pi setup guide](RASPBERRY_PI_SETUP.md). The shorter
 Backend settings are in [`backend/config.toml`](backend/config.toml). Runtime market data is stored
 in `trade_data/` and is preserved between launches.
 
-The combined OI/CVD pane plots aggregate open interest in BTC as a white line over a perp-minus-spot
+The combined OI/CVD pane plots aggregate open interest in the selected base asset as a white line over a perp-minus-spot
 CVD imbalance background. Following the PDF's Perp Imbalance Meter, cumulative perp CVD minus spot
 CVD is normalized against its observed minimum and maximum over the latest 1,440 candles of the
 selected timeframe, or fewer when available history is shorter.
@@ -63,7 +76,7 @@ gradients between candle centers. This visual styling adds no EMA or score delay
 is usable immediately without a warm-up label; a flat range is transparent. Chart history and backfill
 remain fourteen days. OI accepts only samples with fresh values from all four venues.
 Funding uses
-each candle's fresh BTC open-interest weights and an eight-hour rate equivalent, shown as green/red
+each candle's fresh base-asset open-interest weights and an eight-hour rate equivalent, shown as green/red
 lines with a subdued gradient fill between the curve and zero in the bottom pane. The middle pane shows aggregate spot/perpetual trade counts per candle
 as a thin orange tape-speed line. The three lower panes have equal heights.
 On startup, the backend automatically backfills the previous fourteen days in the background using

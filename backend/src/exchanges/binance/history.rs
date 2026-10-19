@@ -109,6 +109,22 @@ impl HistoricalDataFetcher {
         &self.client
     }
 
+    async fn wait_for_request_slot(&self) {
+        static SPOT: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+            tokio::sync::Mutex::const_new(None);
+        static FUTURES: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+            tokio::sync::Mutex::const_new(None);
+        let (gate, delay) = match self.market {
+            MarketKind::Spot => (&SPOT, Duration::from_millis(75)),
+            MarketKind::Futures => (&FUTURES, Duration::from_millis(650)),
+        };
+        let mut last = gate.lock().await;
+        if let Some(previous) = *last {
+            tokio::time::sleep_until(previous + delay).await;
+        }
+        *last = Some(tokio::time::Instant::now());
+    }
+
     /// Fetch historical trades for a given time range
     pub async fn fetch_historical_trades(
         &self,
@@ -149,7 +165,7 @@ impl HistoricalDataFetcher {
                     if trade.timestamp < window_start {
                         continue;
                     }
-                    if let Some(stored) = Self::to_stored_trade(trade) {
+                    if let Some(stored) = Self::to_stored_trade(symbol, trade) {
                         all_trades.push(stored);
                     }
                 }
@@ -178,14 +194,15 @@ impl HistoricalDataFetcher {
         Ok(all_trades)
     }
 
-    fn to_stored_trade(trade: BinanceHistoricalTrade) -> Option<StoredTrade> {
+    fn to_stored_trade(symbol: &str, trade: BinanceHistoricalTrade) -> Option<StoredTrade> {
         let price = trade.price.parse::<f64>().ok()?;
         let quantity = trade.quantity.parse::<f64>().ok()?;
         if !price.is_finite() || !quantity.is_finite() || price <= 0.0 || quantity <= 0.0 {
             return None;
         }
+        let scale = crate::domain::Instrument::from_symbol(symbol)?.price_scale();
         Some(StoredTrade::new(
-            (price * 100.0) as u64,
+            (price * scale).round() as u64,
             (quantity * 100_000_000.0) as u64,
             trade.is_buyer_maker,
             trade.timestamp,
@@ -219,15 +236,9 @@ impl HistoricalDataFetcher {
 
         let mut trades = Vec::with_capacity(binance_trades.len());
         for trade in binance_trades {
-            let price = trade.price.parse::<f64>().unwrap_or(0.0);
-            let quantity = trade.quantity.parse::<f64>().unwrap_or(0.0);
-
-            trades.push(StoredTrade::new(
-                (price * 100.0) as u64,
-                (quantity * 100000000.0) as u64,
-                trade.is_buyer_maker,
-                trade.timestamp,
-            ));
+            if let Some(trade) = Self::to_stored_trade(symbol, trade) {
+                trades.push(trade);
+            }
         }
 
         timer.record_histogram("historical_fetch_duration");
@@ -284,6 +295,7 @@ impl HistoricalDataFetcher {
     async fn fetch_trades_url(&self, url: &str) -> Result<Vec<BinanceHistoricalTrade>> {
         let mut retry_delay = INITIAL_RETRY_DELAY;
         for attempt in 1..=MAX_REQUEST_ATTEMPTS {
+            self.wait_for_request_slot().await;
             let start = std::time::Instant::now();
             let response = match self.client.get(url).send().await {
                 Ok(response) => response,
@@ -349,13 +361,11 @@ impl HistoricalDataFetcher {
         gap_start: u64,
         gap_end: u64,
     ) -> Result<Vec<StoredTrade>> {
-        // Detect significant gaps
-        let gap_duration_ms = gap_end - gap_start;
-
-        if gap_duration_ms < 5000 {
-            // Gap too small to worry about
+        if gap_end < gap_start {
             return Ok(Vec::new());
         }
+        // Missing trade IDs can share a millisecond; duration alone cannot exclude a gap.
+        let gap_duration_ms = gap_end - gap_start;
 
         if gap_duration_ms > 3600000 {
             // Gap larger than 1 hour - log as data gap
@@ -363,6 +373,7 @@ impl HistoricalDataFetcher {
         }
 
         tracing::info!(
+            symbol,
             "Filling data gap of {} ms from {} to {}",
             gap_duration_ms,
             gap_start,
@@ -445,6 +456,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ethena_raw_history_preserves_sub_cent_prices() {
+        let trade = serde_json::from_value(
+            serde_json::json!({"a":1,"p":"0.18735","q":"12.5","T":1234,"m":false}),
+        )
+        .unwrap();
+        let stored = HistoricalDataFetcher::to_stored_trade("ENAUSDT", trade).unwrap();
+        assert_eq!(stored.price, 18735);
+        assert_eq!(
+            stored.price as f64 / crate::domain::Instrument::Ethena.price_scale(),
+            0.18735
+        );
+    }
+    #[tokio::test]
+    async fn gap_recovery_fetches_missing_trades_even_in_the_same_millisecond() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            let body = r#"[{"a":1,"p":"0.18735","q":"12","T":1000,"m":false}]"#;
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let fetcher = HistoricalDataFetcher::new(
+            MarketKind::Spot,
+            Arc::new(CircuitBreaker::new("test")),
+            Arc::new(MetricsCollector::new()),
+            format!("http://{address}"),
+        );
+        let trades = fetcher.fill_gap("ENAUSDT", 1000, 1000).await.unwrap();
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].price, 18735);
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn test_gap_detection() {
         let cb = Arc::new(CircuitBreaker::new("test"));
@@ -456,8 +503,8 @@ mod tests {
             "https://fapi.binance.com".to_string(),
         );
 
-        // Small gap should return empty
-        let result = fetcher.fill_gap("BTCUSDT", 1000, 3000).await;
+        // Reversed ranges should return empty without an HTTP request.
+        let result = fetcher.fill_gap("BTCUSDT", 3000, 1000).await;
         assert!(result.is_ok());
         assert!(result.unwrap().is_empty());
 

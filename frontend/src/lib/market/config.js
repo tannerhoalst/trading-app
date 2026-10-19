@@ -12,8 +12,10 @@ function configuredWebSocketUrl() {
 	return 'ws://127.0.0.1:3001/ws';
 }
 
-export function getWebSocketUrl() {
-	return configuredWebSocketUrl();
+export function getWebSocketUrl(symbol = 'BTCUSDT') {
+	const url = new URL(configuredWebSocketUrl());
+	url.searchParams.set('symbol', symbol);
+	return url.toString();
 }
 
 export function getApiUrl() {

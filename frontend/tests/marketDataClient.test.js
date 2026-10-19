@@ -159,3 +159,34 @@ test('replacing or disposing a socket detaches its callbacks and cancels reconne
 	client.scheduleReconnect();
 	assert.equal(client.reconnectTimer, null);
 });
+
+test('a market-specific connection rejects the wrong symbol and stale socket events', () => {
+	const messages = [];
+	const errors = [];
+	const client = new MarketDataClient({
+		url: 'ws://example.test/ws?symbol=ENAUSDT',
+		expectedSymbol: 'ENAUSDT',
+		WebSocketImpl: FakeWebSocket,
+		onMessage: (m) => messages.push(m),
+		onError: (e) => errors.push(e)
+	});
+	client.connect();
+	const stale = FakeWebSocket.instance.onmessage;
+	client.connect();
+	stale({ data: JSON.stringify({ type: 'protocol', schema_version: 14, symbol: 'BTCUSDT' }) });
+	assert.equal(errors.length, 0);
+	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
+	assert.equal(messages.length, 0);
+	FakeWebSocket.instance.onmessage({
+		data: JSON.stringify({ type: 'protocol', schema_version: 14, symbol: 'BTCUSDT' })
+	});
+	assert.match(errors.at(-1).message, /Expected ENAUSDT/);
+	assert.equal(client.socket, null);
+	client.connect();
+	FakeWebSocket.instance.onmessage({
+		data: JSON.stringify({ type: 'protocol', schema_version: 14, symbol: 'ENAUSDT' })
+	});
+	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
+	assert.equal(messages.length, 2);
+	client.disconnect();
+});

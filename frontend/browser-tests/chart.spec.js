@@ -36,9 +36,15 @@ async function setup(page) {
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const connections = [];
-	await page.routeWebSocket('**:3001/ws', (socket) => {
+	await page.routeWebSocket('**:3001/ws?*', (socket) => {
 		connections.push(socket);
-		socket.send(JSON.stringify({ type: 'protocol', schema_version: 14 }));
+		socket.send(
+			JSON.stringify({
+				type: 'protocol',
+				schema_version: 14,
+				symbol: new URL(socket.url()).searchParams.get('symbol')
+			})
+		);
 		socket.send(JSON.stringify(historical()));
 	});
 	await page.goto('/');
@@ -53,7 +59,7 @@ test('compact header fixes candle style and fits the full session bar when resiz
 }) => {
 	const { errors } = await setup(page);
 	const header = page.locator('.chart-header');
-	const coin = page.getByRole('button', { name: 'Bitcoin', exact: true });
+	const coin = page.getByRole('button', { name: 'Bitcoin market', exact: true });
 	await expect(coin).toBeVisible();
 	await expect(coin).toHaveText('');
 	await expect(coin.locator('img')).toHaveAttribute('src', '/bitcoin-btc-logo.png');
@@ -62,7 +68,7 @@ test('compact header fixes candle style and fits the full session bar when resiz
 		header.getByRole('button', { name: /Bloomberg|Price × OI|Regional Sessions/ })
 	).toHaveCount(0);
 	await coin.click();
-	await page.getByRole('button', { name: /BTCUSDT/ }).click();
+	await page.getByRole('button', { name: /Bitcoin · BTC\/USDT Perp/ }).click();
 	await expect(coin).toHaveText('');
 	for (const width of [1280, 768, 375, 320]) {
 		await page.setViewportSize({ width, height: 800 });
@@ -591,4 +597,63 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	).toBe(false);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('sequential-vwap-circles.png') });
+});
+
+test('switches BTC and Ethena with isolated history, preserved timeframe and precise prices', async ({
+	page
+}) => {
+	const connections = [];
+	const errors = [];
+	page.on('pageerror', (e) => errors.push(e.message));
+	await page.addInitScript(() => {
+		window.priceLabels = [];
+		const fillText = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+			window.priceLabels.push(String(text));
+			return fillText.call(this, text, ...args);
+		};
+	});
+	await page.routeWebSocket('**:3001/ws?*', (socket) => {
+		connections.push(socket);
+		const symbol = new URL(socket.url()).searchParams.get('symbol');
+		socket.send(JSON.stringify({ type: 'protocol', schema_version: 14, symbol }));
+		if (symbol === 'BTCUSDT') socket.send(JSON.stringify(historical(60000)));
+	});
+	await page.goto('/');
+	await expect(page.getByText('Loading market data…')).toHaveCount(0);
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '15m', exact: true }).click();
+	await page.getByRole('button', { name: 'Bitcoin market', exact: true }).click();
+	await page.getByRole('button', { name: 'Ethena · ENA/USDT Perp', exact: true }).click();
+	const enaLogo = page
+		.getByRole('button', { name: 'Ethena market', exact: true })
+		.getByRole('img', { name: 'ENA', exact: true });
+	await expect(enaLogo).toHaveAttribute('src', '/ethena-ena-logo.svg');
+	await expect
+		.poll(() => enaLogo.evaluate((img) => img.complete && img.naturalWidth > 0))
+		.toBe(true);
+	await expect(page.getByText('Loading market data…')).toBeVisible();
+	await expect(page.getByRole('button', { name: '15m', exact: true })).toBeVisible();
+	const ena = historical();
+	for (const row of ena.data)
+		row.candle = { open: 0.1873, high: 0.1874, low: 0.1872, close: 0.18735, volume: 1000 };
+	await page.evaluate(() => {
+		window.priceLabels = [];
+	});
+	connections.at(-1).send(JSON.stringify(ena));
+	await expect(page.getByText('Loading market data…')).toHaveCount(0);
+	await expect.poll(() => page.evaluate(() => window.priceLabels.includes('0.18735'))).toBe(true);
+	expect(
+		await page.evaluate(() => window.priceLabels.some((label) => /60,0\d\d/.test(label)))
+	).toBe(false);
+	await page.screenshot({ path: test.info().outputPath('ethena-chart.png') });
+	await page.getByRole('button', { name: 'Ethena market', exact: true }).click();
+	await page.getByRole('button', { name: 'Bitcoin · BTC/USDT Perp', exact: true }).click();
+	await expect(page.getByText('Loading market data…')).toHaveCount(0);
+	expect(connections.map((socket) => new URL(socket.url()).searchParams.get('symbol'))).toEqual([
+		'BTCUSDT',
+		'ENAUSDT',
+		'BTCUSDT'
+	]);
+	expect(errors).toEqual([]);
 });

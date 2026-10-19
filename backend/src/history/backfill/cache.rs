@@ -61,7 +61,7 @@ pub(super) fn cached_contract_size(directory: &Path, now: u64) -> Option<f64> {
             && summary.source == spec_index
             && summary.unit.is_finite()
             && summary.unit > 0.0
-            && summary.unit <= 1.0
+            && summary.unit <= 100_000_000.0
         {
             return Some(summary.unit);
         }

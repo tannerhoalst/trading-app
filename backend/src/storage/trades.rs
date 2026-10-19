@@ -314,6 +314,36 @@ impl DataStorage {
         }
     }
 
+    /// Wait for bounded writer capacity without dropping a trade or blocking a Tokio worker.
+    /// The caller must keep this future alive until it completes to retain the queued trade.
+    pub async fn add_trade_async(&self, trade: StoredTrade) -> Result<()> {
+        let Some(ref tx) = self.writer_tx else {
+            return Err(TradingError::SystemError(
+                "Storage writer not available".to_string(),
+            ));
+        };
+        let mut message = WriterMessage::Trade(trade);
+        loop {
+            match tx.try_send(message) {
+                Ok(()) => {
+                    self.record_enqueued_trade(tx);
+                    return Ok(());
+                }
+                Err(crossbeam_channel::TrySendError::Full(returned)) => {
+                    message = returned;
+                    // The synchronous writer runs on its own thread. Yield while it drains,
+                    // retaining just this trade instead of growing an unbounded retry queue.
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
+                    return Err(TradingError::SystemError(
+                        "Storage writer disconnected".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
     /// Add a trade while applying backpressure. Intended for finite CLI imports, not live feeds.
     pub fn add_trade_blocking(&self, trade: StoredTrade) -> Result<()> {
         let Some(ref tx) = self.writer_tx else {
@@ -823,8 +853,55 @@ mod tests {
         assert_eq!(storage.load_today_data().unwrap().len(), 4);
     }
 
-    #[test]
-    fn live_writer_absorbs_a_burst_without_drops() {
+    #[tokio::test]
+    async fn async_enqueue_retains_trade_through_a_slow_writer_and_reports_disconnect() {
+        let dir = tempdir().unwrap();
+        let mut storage = DataStorage::new(
+            dir.path(),
+            StorageSettings {
+                buffer_size: 1,
+                flush_interval_secs: 60,
+                fsync_on_flush: false,
+            },
+        )
+        .unwrap();
+        // Hold the consumer still longer than the old 10ms timeout. A current-thread
+        // runtime also verifies that a waiting enqueue doesn't block other async work.
+        let (tx, rx) = bounded(1);
+        tx.send(WriterMessage::Trade(StoredTrade::new(1, 1, false, 1)))
+            .unwrap();
+        let original = storage.writer_tx.replace(tx);
+        {
+            let enqueue = storage.add_trade_async(StoredTrade::new(2, 1, false, 2));
+            tokio::pin!(enqueue);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(30), &mut enqueue)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                storage.stats.total_dropped_trades.load(Ordering::Relaxed),
+                0
+            );
+            assert_eq!(rx.len(), 1);
+            let _ = rx.recv().unwrap();
+            tokio::time::timeout(Duration::from_secs(1), enqueue)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(rx.recv().unwrap(), WriterMessage::Trade(trade) if trade.price == 2));
+        }
+        assert_eq!(storage.stats.total_trades.load(Ordering::Relaxed), 1);
+        drop(rx);
+        assert!(
+            matches!(storage.add_trade_async(StoredTrade::new(3, 1, false, 3)).await,
+            Err(TradingError::SystemError(message)) if message.contains("disconnected"))
+        );
+        storage.writer_tx = original;
+    }
+
+    #[tokio::test]
+    async fn live_writer_absorbs_a_burst_without_drops() {
         let dir = tempdir().unwrap();
         let settings = StorageSettings {
             buffer_size: 8,
@@ -834,12 +911,13 @@ mod tests {
         let storage = DataStorage::new(dir.path(), settings.clone()).unwrap();
         for index in 0..2_000 {
             storage
-                .add_trade(StoredTrade::new(
+                .add_trade_async(StoredTrade::new(
                     10_000 + index,
                     100_000_000,
                     false,
                     1_700_000_000_000 + index,
                 ))
+                .await
                 .unwrap();
         }
         assert_eq!(

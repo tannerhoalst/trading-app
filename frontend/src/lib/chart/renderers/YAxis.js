@@ -21,6 +21,7 @@ export class YAxis {
 		this.currentPriceBoxColor = options.currentPriceBoxColor || AXIS_VALUE_BOX_COLOR;
 		this.currentPriceTextColor = options.currentPriceTextColor || '#ffffff';
 		this.currentPriceLineColor = options.currentPriceLineColor || '#e2e8f0';
+		this.priceDecimals = options.priceDecimals ?? 2;
 		this.tickCount = options.tickCount || 8;
 		this.padding = options.padding || 5;
 
@@ -78,8 +79,8 @@ export class YAxis {
 		}
 
 		if (isPrice) {
-			// Always 2 decimals for prices
-			const formatted = value.toFixed(2);
+			// Use the selected instrument’s price precision for ticks and crosshair labels.
+			const formatted = value.toFixed(this.priceDecimals);
 			if (Math.abs(value) >= 1000) {
 				const parts = formatted.split('.');
 				parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');

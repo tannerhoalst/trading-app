@@ -6,7 +6,7 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 
 ## Responsibilities
 
-- Aggregate BTC spot/perpetual taker flow and BTC-normalized perpetual open interest across all four
+- Aggregate each market’s spot/perpetual taker flow and base-asset-normalized perpetual open interest across all four
   venues; retain Binance order-book, candle, and liquidation feeds.
 - Weight venue spot VWAPs, perpetual prices, funding, and deviation-band moments by fresh BTC
   open interest for each minute; keep CVD, liquidations, and total OI as sums.
@@ -28,6 +28,11 @@ From the repository root:
 This starts the backend and dashboard together. To run only the backend, use
 `cargo run --release --locked -p backend`.
 
+BTCUSDT and ENAUSDT (Ethena) collect concurrently, with separate snapshots, live channels and
+persistent data. BTC uses the existing storage root; ENA uses its `markets/ENAUSDT/` subdirectory.
+The selector connects to `/ws?symbol=ENAUSDT` or `/ws?symbol=BTCUSDT`. Historical inputs and
+indicator formulas are identical, with asset-specific symbols, contract sizes and price precision.
+
 The default configuration is [config.toml](config.toml). Use `CONFIG_PATH` to select another
 configuration and `TRADING_DATA_DIR` to override its storage directory.
 
@@ -35,6 +40,24 @@ configuration and `TRADING_DATA_DIR` to override its storage directory.
 CONFIG_PATH=backend/config.example.toml TRADING_DATA_DIR=/tmp/market-data \
   cargo run -p backend
 ```
+
+## Backend resource and recovery messages
+
+`performance.memory_limit_mb` is a soft RSS alert threshold for the whole backend process,
+not a per-market allocation or a hard memory cap. The default is 1024 MiB for concurrent BTC
+and ENA collection. One process monitor reports threshold crossings; it retains chart history.
+If the warning recurs above 1024 MiB, inspect memory use and backfill activity before raising it.
+
+Spot and futures persistence wait asynchronously for space in the bounded disk-writer queue.
+Historical bursts therefore slow ingestion while the writer catches up instead of discarding
+trades after a short timeout. Real disk-write errors remain visible in logs and storage health.
+
+Spot gap detection uses the trade ID in [Binance's raw trade stream](https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams#trade-streams).
+A quiet interval with consecutive IDs does not trigger recovery. Missing IDs, startup recovery,
+and reconnections still fetch historical trades, including gaps shorter than a second. These
+recovery jobs restore raw history; authoritative indicator backfill remains separate. Market
+symbols in recovery logs identify which coin is loading. Successful backfill `INFO` messages
+are normal progress reports.
 
 ## Verify
 
@@ -72,7 +95,7 @@ Historical rows carry field-level provenance. Exchange history remains authorita
 OHLCV; locally persisted live rows enrich aggregate indicator fields after
 restart. Missing history is represented as unavailable, never as fabricated zeroes.
 
-The live open-interest profile groups changes in aggregate BTC open interest by the contemporaneous
+The live open-interest profile groups changes in aggregate base-asset open interest by the contemporaneous
 OI-weighted perpetual price. Only venues with both fresh OI and a fresh perpetual price contribute
 to profile deltas. A coverage-set change rebases the comparison level, preventing a disconnected
 venue from appearing as market OI closure. It does not infer OI distribution from candle volume.

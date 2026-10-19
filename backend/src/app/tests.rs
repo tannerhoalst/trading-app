@@ -171,3 +171,56 @@ async fn local_price_restore_includes_hidden_warmup_before_display_history() {
         (now - 18 * 24 * 60 * 60_000) / 1_000
     );
 }
+
+#[tokio::test]
+async fn bitcoin_and_ethena_history_restore_from_separate_storage() {
+    use crate::domain::Instrument;
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.storage.data_dir = directory.path().to_path_buf();
+    let time = current_unix_time() / 60_000 * 60_000 - 60_000;
+    for instrument in Instrument::ALL {
+        let app = AppContext::for_instrument(&config, instrument).unwrap();
+        let market = app.market_context(&TaskSupervisor::new());
+        let mut saved = row(time);
+        let price = if instrument == Instrument::Bitcoin {
+            65000.0
+        } else {
+            0.18735
+        };
+        saved.candle = Candle {
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            volume: 1.0,
+        };
+        market.buffer.lock().await.replace_all(vec![saved]);
+        let path = market.storage.lock().await.data_dir();
+        if instrument == Instrument::Bitcoin {
+            assert_eq!(path, directory.path());
+        } else {
+            assert_eq!(path, directory.path().join("markets/ENAUSDT"));
+        }
+        Persistence::new(path, 60).save(&market).await.unwrap();
+    }
+    for instrument in Instrument::ALL {
+        let app = AppContext::for_instrument(&config, instrument).unwrap();
+        let market = app.market_context(&TaskSupervisor::new());
+        assert_eq!(
+            crate::history::bootstrap::restore_local(&market)
+                .await
+                .unwrap(),
+            1
+        );
+        let rows = market.buffer.lock().await.get_all_data();
+        assert_eq!(
+            rows[0].candle.close,
+            if instrument == Instrument::Bitcoin {
+                65000.0
+            } else {
+                0.18735
+            }
+        );
+    }
+}

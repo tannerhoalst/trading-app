@@ -1,3 +1,6 @@
+# Collect both markets continuously; binance.symbol selects the default connection.
+markets = ["BTCUSDT", "ENAUSDT"]
+
 # Trading Backend Configuration
 # Copy this file to config.toml and adjust values as needed
 
@@ -49,7 +52,7 @@ persist_raw_trades = true  # Set false to retain compact minute analytics only
 
 [performance]
 channel_buffer_size = 1000
-memory_limit_mb = 512  # Soft process-RSS alert threshold; collected chart history is never discarded
+memory_limit_mb = 1024  # Soft process-RSS alert threshold; collected chart history is never discarded
 
 [monitoring]
 metrics_enabled = true

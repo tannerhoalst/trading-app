@@ -447,10 +447,11 @@ indefinitely. Funding uses observation time (including the older OKX timestamp c
 only normalizes a non-Hyperliquid rate when adjacent observed settlement transitions establish its
 period. Hyperliquid funding is hourly. Archive files and decoded row counts have size limits.
 Downloads time out, honor rate-limit backoff, and retry without stopping live collection.
-After eight consecutive failures from one archive feed, that feed pauses until the next
-pass while other feeds continue. Missing liquidation archives therefore do not block
-older tape-speed or CVD history. Local hours with CVD but no trade counts remain eligible
-for backfill; a recorded count of zero is valid data.
+After eight consecutive download or validation failures from one archive feed, that feed pauses
+until the next pass while other feeds continue. HTTP 404 means the provider has no file for that
+hour; it leaves a gap, does not count toward this cutoff, and is checked again on a later pass.
+This allows older liquidation archives to load even after consecutive missing hours. Local hours
+with CVD but no trade counts remain eligible for backfill; a recorded count of zero is valid data.
 
 Each metric is merged separately: recorded local CVD/OI/bands take precedence, and archive
 derivatives never replace locally recorded minutes. Repeated imports replace their previous
@@ -471,10 +472,14 @@ hourly files exist. Delayed OKX events in later arrival-hour files are assigned 
 minute and deduplicated. The newest hours may still lack late arrivals.
 
 See the provider's [known gaps and corrections](https://www.cryptohftdata.com/docs/data-gaps-and-corrections).
-Logs report unavailable/rejected files and pass progress. `/health/detailed` also reports archive-pass
-status, cached file counts, failed requests, and live per-venue feed freshness. Prometheus exposes
-`indicator_backfill_cached_files`, `indicator_backfill_cvd_minutes`, and
-`indicator_backfill_failures_total`. The optional network integration check is:
+Logs warn on failed downloads or rejected data. Missing files appear individually at debug level
+and as a `missing_archives` count in the end-of-pass info log; an hour's progress message means
+available files loaded, not that every source was present. `/health/detailed` also reports archive-pass
+status, cached file counts, missing archives, failed requests, and live per-venue feed freshness.
+The backfill status remains degraded when a pass has missing archives. Prometheus exposes
+`indicator_backfill_cached_files`, `indicator_backfill_cvd_minutes`,
+`indicator_backfill_missing_archives_total` (404 responses), and `indicator_backfill_failures_total`
+(download/validation failures). The optional network integration check is:
 
 ```sh
 cargo test -p backend live_archive_smoke -- --ignored --nocapture
@@ -502,3 +507,42 @@ spot VWAP aggregation, premium messages/metrics, and `spot_vwap_window_secs` con
 Remove that setting from custom configuration files. Older saved rows remain readable; their
 premium fields are ignored. Funding still reads exchange-reported rates (including Binance's
 `premiumIndex` endpoint); no local perpetual premium calculation is required.
+
+
+## Supported markets and units
+
+BTCUSDT and ENAUSDT (Ethena protocol) use the same chart and reconstruction pipeline. Each has
+independent collectors, minute history, cumulative checkpoints and archive cache. BTC retains the
+original data directory; ENA lives under `<data_dir>/markets/ENAUSDT/`. Neither market reads the
+other's saved files. Both collect while the browser views either coin.
+
+| Venue | BTC spot / perpetual | ENA spot / perpetual |
+| --- | --- | --- |
+| Binance | BTCUSDT / BTCUSDT | ENAUSDT / ENAUSDT |
+| Bybit | BTCUSDT / BTCUSDT | ENAUSDT / ENAUSDT |
+| OKX | BTC-USDT / BTC-USDT-SWAP | ENA-USDT / ENA-USDT-SWAP |
+| Hyperliquid | UBTC/USDC / BTC | UENA/USDC / ENA |
+
+The displayed ENA/USDT perpetual candles come from Binance. UENA is Hyperliquid's Unit Ethena
+spot representation, used only for its spot-flow contribution; it is not the displayed perpetual.
+Live spot identifiers are discovered by exact token name from Hyperliquid metadata, never by
+substring (which could confuse UENA with HYENA). The archive uses `UENA_USDC` for that spot feed.
+See [Hyperliquid's Ethereum deposit documentation](https://hyperliquid.gitbook.io/hyperliquid-docs/support/faq/deposit-or-transfer-issues-missing-lost/deposited-via-ethereum-network)
+and [Unit's ENA integration announcements](https://t.me/s/hyperunit).
+
+Open interest and trade quantities use the selected base asset, while CVD and liquidations remain
+quote notionals. OKX contract units are verified separately for each market (currently 10 ENA per
+ENA swap contract). The ENA OI profile uses $0.0001 bins and price labels use five decimals. Raw
+trade prices retain BTC's existing integer scale of 100 and use 100,000 for ENA; quantities retain
+the scale of 100,000,000. Market-specific raw-trade API responses use those corresponding scales.
+
+Both markets request the same historical window and data types. Coverage depends on the archives
+and observed trades; absent ENA files or sparse spot observations remain unavailable rather than
+being filled with Bitcoin data or assumed zeros. The anonymous archive request throttle and
+Binance aggregate-trade throttle are shared across market workers. The extra collection increases
+CPU, memory, bandwidth and disk use, including on the Pi.
+
+Per-market status is available at `/api/markets/ENAUSDT/status` and detailed health at
+`/markets/ENAUSDT/health/detailed` (replace ENAUSDT with BTCUSDT for Bitcoin). Indicator metrics
+include a `symbol` label, and the OI metric is `aggregate_open_interest_base`. Backfill progress
+logs identify their symbol. `/api/status` and `/health/detailed` retain the configured default market.

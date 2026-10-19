@@ -8,6 +8,10 @@ fn default_binance_rest_request_timeout_secs() -> u64 {
     30
 }
 
+fn default_markets() -> Vec<crate::domain::Instrument> {
+    crate::domain::Instrument::ALL.to_vec()
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -16,6 +20,9 @@ const fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Markets collected concurrently; Bitcoin keeps its existing storage directory.
+    #[serde(default = "default_markets")]
+    pub markets: Vec<crate::domain::Instrument>,
     pub server: ServerConfig,
     pub binance: BinanceConfig,
     #[serde(default)]
@@ -101,6 +108,10 @@ pub struct BinanceConfig {
 }
 
 impl BinanceConfig {
+    pub fn instrument(&self) -> crate::domain::Instrument {
+        crate::domain::Instrument::from_symbol(&self.symbol).expect("validated market symbol")
+    }
+
     #[must_use]
     pub fn spot_stream_url(&self) -> String {
         self.spot_ws_url
@@ -205,6 +216,7 @@ pub enum LogFormat {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            markets: default_markets(),
             server: ServerConfig {
                 host: "127.0.0.1".to_string(),
                 port: 3000,
@@ -240,7 +252,7 @@ impl Default for Config {
             },
             performance: PerformanceConfig {
                 channel_buffer_size: 1000,
-                memory_limit_mb: 512, // Soft process-RSS alert threshold
+                memory_limit_mb: 1024, // Soft process-RSS alert threshold for all markets combined
             },
             monitoring: MonitoringConfig {
                 metrics_enabled: true,
@@ -382,6 +394,22 @@ impl Config {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<()> {
+        if self.markets.is_empty()
+            || self
+                .markets
+                .iter()
+                .enumerate()
+                .any(|(i, market)| self.markets[..i].contains(market))
+            || !self
+                .markets
+                .iter()
+                .any(|market| market.symbol() == self.binance.symbol)
+        {
+            return Err(TradingError::ConfigError(
+                "markets must be unique, nonempty and include binance.symbol".into(),
+            ));
+        }
+
         // Validate ports
         if self.server.port == self.server.ws_port {
             return Err(TradingError::ConfigError(

@@ -1,9 +1,14 @@
 use super::{json::*, ParsedUpdates};
+use crate::domain::Instrument;
 use crate::domain::{time::current_unix_time, MarketKind, Venue};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tracing::{info, warn};
-pub(crate) fn parse_hyperliquid(value: &Value, spot_coin: &str) -> ParsedUpdates {
+pub(crate) fn parse_hyperliquid(
+    instrument: Instrument,
+    value: &Value,
+    spot_coin: &str,
+) -> ParsedUpdates {
     let mut updates = ParsedUpdates::default();
     let channel = value
         .get("channel")
@@ -17,7 +22,7 @@ pub(crate) fn parse_hyperliquid(value: &Value, spot_coin: &str) -> ParsedUpdates
             let coin = item.get("coin").and_then(Value::as_str).unwrap_or_default();
             let market = if coin == spot_coin {
                 MarketKind::Spot
-            } else if coin == "BTC" {
+            } else if coin == instrument.base() {
                 MarketKind::Perpetual
             } else {
                 continue;
@@ -35,7 +40,7 @@ pub(crate) fn parse_hyperliquid(value: &Value, spot_coin: &str) -> ParsedUpdates
         }
     } else if channel == "activeAssetCtx" {
         let data = value.get("data").unwrap_or(&Value::Null);
-        if data.get("coin").and_then(Value::as_str) != Some("BTC") {
+        if data.get("coin").and_then(Value::as_str) != Some(instrument.base()) {
             return updates;
         }
         let ctx = data.get("ctx").unwrap_or(&Value::Null);
@@ -56,17 +61,22 @@ pub(crate) fn parse_hyperliquid(value: &Value, spot_coin: &str) -> ParsedUpdates
     updates
 }
 
-pub(crate) async fn resolve_hyperliquid_btc_spot(
+pub(crate) async fn resolve_hyperliquid_spot(
+    instrument: Instrument,
     config: &crate::config::AggregationConfig,
 ) -> String {
-    let fallback = config.hyperliquid_btc_spot_coin.clone();
+    let fallback = if instrument == Instrument::Bitcoin {
+        config.hyperliquid_btc_spot_coin.clone()
+    } else {
+        String::new()
+    };
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
     {
         Ok(client) => client,
         Err(error) => {
-            warn!(%error, %fallback, "could not build Hyperliquid metadata client; using configured BTC spot fallback");
+            warn!(%error, %fallback, "could not build Hyperliquid metadata client; using configured spot fallback");
             return fallback;
         }
     };
@@ -78,41 +88,42 @@ pub(crate) async fn resolve_hyperliquid_btc_spot(
     {
         Ok(response) => response,
         Err(error) => {
-            warn!(%error, %fallback, "Hyperliquid spot metadata unavailable; using configured BTC spot fallback");
+            warn!(%error, %fallback, "Hyperliquid spot metadata unavailable; using configured spot fallback");
             return fallback;
         }
     };
     let metadata = match response.json::<Value>().await {
         Ok(metadata) => metadata,
         Err(error) => {
-            warn!(%error, %fallback, "invalid Hyperliquid spot metadata; using configured BTC spot fallback");
+            warn!(%error, %fallback, "invalid Hyperliquid spot metadata; using configured spot fallback");
             return fallback;
         }
     };
-    let Some(spot_coin) = hyperliquid_btc_spot_coin(&metadata) else {
-        warn!(%fallback, "Hyperliquid BTC/USDC market missing from metadata; using configured fallback");
+    let Some(spot_coin) = hyperliquid_spot_coin(instrument, &metadata) else {
+        warn!(%fallback, "Hyperliquid base/USDC market missing from metadata; using configured fallback");
         return fallback;
     };
-    info!(%spot_coin, "resolved Hyperliquid BTC spot market");
+    info!(%spot_coin, "resolved Hyperliquid spot market");
     spot_coin
 }
 
-pub(crate) fn hyperliquid_btc_spot_coin(metadata: &Value) -> Option<String> {
+pub(crate) fn hyperliquid_spot_coin(instrument: Instrument, metadata: &Value) -> Option<String> {
     let tokens = metadata.get("tokens").and_then(Value::as_array)?;
     let quote_index = tokens.iter().find_map(|token| {
         (token.get("name").and_then(Value::as_str) == Some("USDC"))
             .then(|| token.get("index").and_then(Value::as_u64))
             .flatten()
     })?;
-    // Hyperliquid's UI maps BTC to UBTC on HyperCore. Prefer that exact L1 token and retain BTC
-    // only as a compatibility fallback should the venue rename the canonical token.
-    let token_index = ["UBTC", "BTC"].into_iter().find_map(|candidate| {
-        tokens.iter().find_map(|token| {
-            (token.get("name").and_then(Value::as_str) == Some(candidate))
-                .then(|| token.get("index").and_then(Value::as_u64))
-                .flatten()
-        })
-    })?;
+    // Match exact asset names: UBTC/UENA, never substring matches such as HYENA.
+    let token_index = [instrument.hyperliquid_spot_token(), instrument.base()]
+        .into_iter()
+        .find_map(|candidate| {
+            tokens.iter().find_map(|token| {
+                (token.get("name").and_then(Value::as_str) == Some(candidate))
+                    .then(|| token.get("index").and_then(Value::as_u64))
+                    .flatten()
+            })
+        })?;
     metadata
         .get("universe")
         .and_then(Value::as_array)
@@ -134,14 +145,19 @@ pub(crate) fn hyperliquid_btc_spot_coin(metadata: &Value) -> Option<String> {
 
 use crate::domain::derivatives::FundingObservation;
 use crate::exchanges::http::{number, symbol};
-pub(crate) fn parse_funding(rate: &Value, _info: &Value, now: u64) -> Option<FundingObservation> {
+pub(crate) fn parse_funding(
+    instrument: Instrument,
+    rate: &Value,
+    _info: &Value,
+    now: u64,
+) -> Option<FundingObservation> {
     let (rate, hours) = {
         let index = rate
             .get(0)?
             .get("universe")?
             .as_array()?
             .iter()
-            .position(|item| symbol(item, "name", "BTC"))?;
+            .position(|item| symbol(item, "name", instrument.base()))?;
         let item = rate.get(1)?.get(index)?;
         (number(item, "funding")?, 1.0)
     };
@@ -149,6 +165,7 @@ pub(crate) fn parse_funding(rate: &Value, _info: &Value, now: u64) -> Option<Fun
 }
 
 pub(crate) async fn fetch_funding(
+    instrument: Instrument,
     client: &reqwest::Client,
     api_url: &str,
 ) -> Result<FundingObservation, String> {
@@ -165,7 +182,7 @@ pub(crate) async fn fetch_funding(
             .json::<Value>()
             .await
             .map_err(|e| e.to_string())?;
-        parse_funding(&data, &Value::Null, now)
+        parse_funding(instrument, &data, &Value::Null, now)
     };
-    observation.ok_or_else(|| "missing or invalid BTC funding rate or interval".to_string())
+    observation.ok_or_else(|| "missing or invalid market funding rate or interval".to_string())
 }

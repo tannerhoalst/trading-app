@@ -4,7 +4,7 @@ pub(crate) fn normalized_trade(
     venue: Venue,
     market: MarketKind,
     price: Option<f64>,
-    quantity_btc: Option<f64>,
+    quantity_base: Option<f64>,
     is_buy: bool,
     timestamp_ms: Option<u64>,
 ) -> Option<NormalizedTrade> {
@@ -12,7 +12,7 @@ pub(crate) fn normalized_trade(
         venue,
         market,
         price: price?,
-        quantity_btc: quantity_btc?,
+        quantity_base: quantity_base?,
         is_buy,
         timestamp_ms: timestamp_ms?,
     };

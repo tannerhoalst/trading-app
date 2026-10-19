@@ -1,6 +1,7 @@
 //! Bounded, resumable reconstruction of displayed indicators and hidden CVD warmup history.
 //! Archive data never enters the live collectors or their cumulative trade counters.
 use crate::domain::HistoricalMoment;
+use crate::domain::Instrument;
 
 use crate::{
     api::publish::broadcast_historical_snapshot,
@@ -75,13 +76,13 @@ impl Source {
             _ => "hyperliquid_futures",
         }
     }
-    fn symbol(self) -> &'static str {
+    fn symbol(self, instrument: Instrument) -> &'static str {
         match (self.venue, self.spot) {
-            (2, true) => "BTC-USDT",
-            (2, false) => "BTC-USDT-SWAP",
-            (3, true) => "UBTC_USDC",
-            (3, false) => "BTC",
-            _ => "BTCUSDT",
+            (2, true) => instrument.okx_spot(),
+            (2, false) => instrument.okx_perp(),
+            (3, true) => instrument.hyperliquid_spot_archive(),
+            (3, false) => instrument.base(),
+            _ => instrument.symbol(),
         }
     }
     fn name(self) -> &'static str {
@@ -92,9 +93,9 @@ impl Source {
             Kind::Liquidations => "liquidations",
         }
     }
-    fn unit(self, okx_contract_btc: f64) -> f64 {
+    fn unit(self, okx_contract_base: f64) -> f64 {
         if self.venue == 2 && !self.spot {
-            okx_contract_btc
+            okx_contract_base
         } else {
             1.0
         }
@@ -271,10 +272,12 @@ async fn publish(
     if let Err(error) = broadcast_historical_snapshot(ctx).await {
         tracing::warn!(%error, "cannot publish indicator backfill");
     }
-    metrics::gauge!("indicator_backfill_cvd_minutes").set(count as f64);
-    metrics::gauge!("indicator_backfill_cached_files").set(files.len() as f64);
-    metrics::gauge!("indicator_backfill_published_cvd_minutes").set(published_cvd_minutes as f64);
-    metrics::gauge!("indicator_backfill_missing_cvd_minutes").set(missing_cvd_minutes as f64);
+    metrics::gauge!("indicator_backfill_cvd_minutes", "symbol" => ctx.binance.symbol.clone())
+        .set(count as f64);
+    metrics::gauge!("indicator_backfill_cached_files", "symbol" => ctx.binance.symbol.clone())
+        .set(files.len() as f64);
+    metrics::gauge!("indicator_backfill_published_cvd_minutes", "symbol" => ctx.binance.symbol.clone()).set(published_cvd_minutes as f64);
+    metrics::gauge!("indicator_backfill_missing_cvd_minutes", "symbol" => ctx.binance.symbol.clone()).set(missing_cvd_minutes as f64);
     ctx.health.update_component_with_metrics(
         "indicator_backfill",
         crate::health::HealthStatus::Degraded,
@@ -329,8 +332,8 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
     local_hours
 }
 
-// Pause only the failing feed for this pass. Missing liquidation archives, for
-// example, must not prevent older trade counts and CVD from being restored.
+// Pause only the failing feed for this pass. A missing file (HTTP 404) is a
+// successful provider response and must not prevent checking older hours.
 struct SourceFailures(Vec<u8>);
 
 impl SourceFailures {
@@ -352,10 +355,6 @@ impl SourceFailures {
 }
 
 async fn worker(ctx: Arc<MarketContext>) {
-    if ctx.binance.symbol != "BTCUSDT" {
-        tracing::warn!("indicator archive backfill supports BTCUSDT only");
-        return;
-    }
     let directory = ctx
         .storage
         .lock()
@@ -379,7 +378,7 @@ async fn worker(ctx: Arc<MarketContext>) {
     let mut files = BTreeMap::new();
     loop {
         let now = Utc::now().timestamp_millis() as u64;
-        let unit = match contract_size(&client).await {
+        let unit = match contract_size(ctx.binance.instrument(), &client).await {
             Ok(size) => size,
             Err(error) => {
                 let cache_directory = directory.clone();
@@ -417,11 +416,13 @@ async fn worker(ctx: Arc<MarketContext>) {
         publish(&ctx, &files, start, end).await;
         let local_hours = complete_local_hours(&ctx.buffer.lock().await.get_all_data());
         tracing::info!(
+            symbol = %ctx.binance.symbol,
             cached_files = files.len(),
             "backfilling fourteen displayed days plus hidden CVD warmup; live collection continues"
         );
         let mut failures = SourceFailures::new(sources.len());
         let mut failed_requests = 0;
+        let mut missing_archives = 0;
         for offset in (0..((end - start) / HOUR)).rev() {
             let hour = start + offset * HOUR;
             let mut changed = false;
@@ -440,7 +441,7 @@ async fn worker(ctx: Arc<MarketContext>) {
                     continue;
                 }
                 match download(&client, index, hour, spec.unit(unit), &ctx.binance).await {
-                    Ok(summary) => {
+                    Ok(Some(summary)) => {
                         failures.record(index, true);
                         let path = cache_path(&directory, hour, index);
                         let saved = tokio::task::spawn_blocking(move || {
@@ -473,11 +474,23 @@ async fn worker(ctx: Arc<MarketContext>) {
                         files.insert((hour, index), summary);
                         changed = true;
                     }
+                    Ok(None) => {
+                        failures.record(index, true);
+                        missing_archives += 1;
+                        metrics::counter!("indicator_backfill_missing_archives_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
+                        tracing::debug!(
+                            symbol = %ctx.binance.symbol,
+                            hour,
+                            source = spec.exchange(),
+                            kind = spec.name(),
+                            "archive not published; leaving a gap for a later pass"
+                        );
+                    }
                     Err(error) => {
                         failures.record(index, false);
                         failed_requests += 1;
-                        metrics::counter!("indicator_backfill_failures_total", "source" => spec.exchange(), "kind" => spec.name()).increment(1);
-                        tracing::warn!(%error, hour, source = spec.exchange(), kind = spec.name(), "archive unavailable or rejected; leaving a gap");
+                        metrics::counter!("indicator_backfill_failures_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
+                        tracing::warn!(symbol = %ctx.binance.symbol, %error, hour, source = spec.exchange(), kind = spec.name(), "archive download failed or data rejected; leaving a gap");
                         if !failures.can_attempt(index) {
                             tracing::warn!(source = spec.exchange(), kind = spec.name(), "pausing failed archive feed until next pass; other feeds will continue");
                         }
@@ -487,17 +500,19 @@ async fn worker(ctx: Arc<MarketContext>) {
             if changed {
                 publish(&ctx, &files, start, end).await;
                 tracing::info!(
+                    symbol = %ctx.binance.symbol,
                     hour_start_ms = hour,
                     cached_files = files.len(),
-                    "indicator backfill hour loaded"
+                    "available indicator backfill files loaded for hour"
                 );
             }
         }
-        tracing::info!(cached_files = files.len(), "indicator backfill pass finished; retrying missing/newly published hours in 15 minutes");
+        tracing::info!(symbol = %ctx.binance.symbol, cached_files = files.len(), missing_archives, failed_requests, "indicator backfill pass finished; retrying missing/newly published hours in 15 minutes");
+        let complete = failed_requests == 0 && missing_archives == 0;
         ctx.health.update_component_with_metrics("indicator_backfill",
-            if failed_requests == 0 { crate::health::HealthStatus::Healthy } else { crate::health::HealthStatus::Degraded },
-            Some(if failed_requests == 0 { "archive pass complete; available history published" } else { "some archives unavailable or rejected; retry scheduled" }.into()),
-            Some(serde_json::json!({"cached_files": files.len(), "failed_requests": failed_requests, "range_start_ms": start, "range_end_ms": end})),
+            if complete { crate::health::HealthStatus::Healthy } else { crate::health::HealthStatus::Degraded },
+            Some(if complete { "archive pass complete; available history published" } else { "some archives missing, failed or rejected; retry scheduled" }.into()),
+            Some(serde_json::json!({"cached_files": files.len(), "missing_archives": missing_archives, "failed_requests": failed_requests, "range_start_ms": start, "range_end_ms": end})),
         );
         tokio::time::sleep(Duration::from_secs(15 * 60)).await;
     }

@@ -1,4 +1,5 @@
 <script>
+	import { MARKETS } from '$lib/market/markets.js';
 	import { onMount } from 'svelte';
 	import { ChartRenderer } from '$lib/chart/core/ChartRenderer.js';
 	import { ChartController } from '$lib/chart/core/ChartController.js';
@@ -23,6 +24,8 @@
 	let reconnectAttempts = 0;
 	const maxReconnectAttempts = Number.POSITIVE_INFINITY;
 	let loading = true;
+	let selectedPair = 'BTCUSDT';
+	let enabledSymbols = MARKETS.map((market) => market.symbol);
 	/** @type {{ status: string, message: string } | null} */
 	let maintenanceEvent = null;
 	/** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -58,6 +61,16 @@
 		controller.setTimeframe(timeframe);
 	}
 
+	function handlePairChange(symbol) {
+		const market = MARKETS.find((market) => market.symbol === symbol);
+		if (!market || !controller || symbol === selectedPair) return;
+		selectedPair = symbol;
+		loading = true;
+		clearTimeout(maintenanceTimer);
+		maintenanceEvent = null;
+		controller.setMarket(getWebSocketUrl(symbol), symbol, market.priceDecimals);
+	}
+
 	onMount(() => {
 		const rect = chartContainer.getBoundingClientRect();
 		chartInstance = new ChartRenderer(chartCanvas, {
@@ -84,13 +97,17 @@
 		window.addEventListener('resize', resize);
 		controller = new ChartController({
 			renderer: chartInstance,
-			url: getWebSocketUrl(),
+			url: getWebSocketUrl(selectedPair),
+			symbol: selectedPair,
 			onStatus: (status, attempts) => {
 				connectionStatus = status;
 				reconnectAttempts = attempts;
 			},
 			onError: (error) => console.error('[Market data]', error),
 			onSystem: handleSystemEvent,
+			onProtocol: (message) => {
+				if (Array.isArray(message.available_symbols)) enabledSymbols = message.available_symbols;
+			},
 			onData: () => {
 				loading = false;
 			}
@@ -115,6 +132,9 @@
 	{/if}
 	<header class="header-region">
 		<ChartHeader
+			{selectedPair}
+			{enabledSymbols}
+			onPairChange={handlePairChange}
 			{connectionStatus}
 			{reconnectAttempts}
 			{maxReconnectAttempts}

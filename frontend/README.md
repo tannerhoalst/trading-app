@@ -63,5 +63,8 @@ changes, including status banners, alongside window/DPI resize handling.
 Svelte component and JavaScript diagnostics run through `svelte-check`. Extend these contracts when
 adding fields instead of introducing another independent wire-to-chart conversion.
 
-The UI is intentionally BTC-only because the collector is BTC-only. A symbol must not be added
-to the selector until the backend owns a corresponding ingestion pipeline and message identity.
+The header selects BTCUSDT or ENAUSDT (Ethena). A switch closes the old connection, clears chart
+and indicator state, preserves the selected timeframe and settings, and connects with `?symbol=`.
+The protocol identity must match before market data is accepted. ENA price labels use five decimals.
+Adding another asset requires backend venue mappings, independent storage and verified history
+coverage as well as a frontend market entry.

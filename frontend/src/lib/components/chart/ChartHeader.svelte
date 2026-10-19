@@ -1,4 +1,5 @@
 <script>
+	import { MARKETS } from '$lib/market/markets.js';
 	import { onMount } from 'svelte';
 	import { DEFAULT_TIMEFRAME } from '$lib/market/timeframes.js';
 	import { getTradingSessionColorForUtcHour } from '$lib/shared/tradingSessions.js';
@@ -25,14 +26,14 @@
 
 	const timeframes = ['1m', '5m', '15m', '30m', '1h'];
 
-	let selectedPair = 'BTC';
+	export let selectedPair = 'BTCUSDT';
+	export let enabledSymbols = MARKETS.map((market) => market.symbol);
+	/** @type {(symbol: string) => void} */
+	export let onPairChange = () => {};
+	$: selectedMarket = MARKETS.find((market) => market.symbol === selectedPair) ?? MARKETS[0];
 	let showPairMenu = false;
 	let showTimeframeMenu = false;
 	let showSettingsMenu = false;
-
-	// The collector is intentionally BTC-only. Do not present unsupported symbols as selectable.
-	const availablePairs = ['BTC'];
-	const pairLogos = { BTC: '/bitcoin-btc-logo.png' };
 
 	const canvasHeight = 13;
 	let timeBarCanvas;
@@ -107,7 +108,7 @@
 	}
 
 	function handlePairChange(pair) {
-		selectedPair = pair;
+		if (selectedPair !== pair) onPairChange(pair);
 		showPairMenu = false;
 	}
 
@@ -145,15 +146,27 @@
 <!-- Unified horizontal header row -->
 <div class="chart-header">
 	<!-- Pair selector -->
-	<HeaderButton label="Bitcoin" bind:showMenu={showPairMenu} alignMenu="left">
+	<HeaderButton
+		label={`${selectedMarket.name} market`}
+		bind:showMenu={showPairMenu}
+		alignMenu="left"
+	>
 		<div slot="content" class="button-content">
-			<img src={pairLogos[selectedPair]} alt={selectedPair} class="coin-logo" />
+			{#if selectedMarket.logo}<img
+					src={selectedMarket.logo}
+					alt={selectedMarket.base}
+					class="coin-logo"
+				/>
+			{:else}<span class="coin-symbol">{selectedMarket.base}</span>{/if}
 		</div>
 		<div slot="menu" class="menu-content">
-			{#each availablePairs as pair (pair)}
-				<button class="menu-item" on:click={() => handlePairChange(pair)}>
-					<img src={pairLogos[pair]} alt={pair} class="coin-logo" />
-					<span>{pair}USDT</span>
+			{#each MARKETS.filter( (market) => enabledSymbols.includes(market.symbol) ) as market (market.symbol)}
+				<button
+					class="menu-item"
+					on:click={() => handlePairChange(market.symbol)}
+					aria-pressed={selectedPair === market.symbol}
+				>
+					<span>{market.name} · {market.base}/USDT Perp</span>
 				</button>
 			{/each}
 		</div>
@@ -249,7 +262,12 @@
 
 	<!-- Connection status button -->
 	<div class="connection-button">
-		<ConnectionStatus status={connectionStatus} {reconnectAttempts} {maxReconnectAttempts} />
+		<ConnectionStatus
+			symbol={selectedPair}
+			status={connectionStatus}
+			{reconnectAttempts}
+			{maxReconnectAttempts}
+		/>
 	</div>
 </div>
 
@@ -292,6 +310,12 @@
 		display: flex;
 		align-items: center;
 		gap: 0.25rem;
+	}
+
+	.coin-symbol {
+		width: 18px;
+		font-size: 10px;
+		text-align: center;
 	}
 
 	.coin-logo {

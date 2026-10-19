@@ -3,6 +3,7 @@ import { parseMarketMessage } from './protocol.js';
 export class MarketDataClient {
 	constructor({
 		url,
+		expectedSymbol = null,
 		onMessage = () => {},
 		onStatus = () => {},
 		onError = () => {},
@@ -12,6 +13,7 @@ export class MarketDataClient {
 	}) {
 		Object.assign(this, {
 			url,
+			expectedSymbol,
 			onMessage,
 			onStatus,
 			onError,
@@ -37,13 +39,26 @@ export class MarketDataClient {
 			this.scheduleReconnect();
 			return;
 		}
+		const socket = this.socket;
+		let identified = !this.expectedSymbol;
 		this.socket.onopen = () => {
+			if (this.socket !== socket) return;
 			this.reconnectAttempts = 0;
 			this.onStatus('connected', 0);
 		};
 		this.socket.onmessage = (event) => {
+			if (this.socket !== socket) return;
 			try {
-				this.onMessage(parseMarketMessage(event.data));
+				const message = parseMarketMessage(event.data);
+				if (this.expectedSymbol && message.type === 'protocol') {
+					if (message.symbol !== this.expectedSymbol) {
+						this.disconnect();
+						throw new Error(`Expected ${this.expectedSymbol}, received ${message.symbol}`);
+					}
+					identified = true;
+				}
+				if (!identified) throw new Error('Market data arrived before its market identity');
+				this.onMessage(message);
 			} catch (error) {
 				this.onError(error);
 				this.onStatus('error', this.reconnectAttempts);

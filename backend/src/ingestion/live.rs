@@ -1,8 +1,9 @@
+use crate::domain::Instrument;
 #[cfg(test)]
-use crate::exchanges::hyperliquid::hyperliquid_btc_spot_coin;
+use crate::exchanges::hyperliquid::hyperliquid_spot_coin;
 use crate::exchanges::{
     bybit::parse_bybit,
-    hyperliquid::{parse_hyperliquid, resolve_hyperliquid_btc_spot},
+    hyperliquid::{parse_hyperliquid, resolve_hyperliquid_spot},
     okx::parse_okx,
     ParsedUpdates,
 };
@@ -90,7 +91,7 @@ impl Adapter {
 pub async fn start_aggregate_streams(ctx: Arc<MarketContext>) {
     info!(
         venues = "binance,bybit,okx,hyperliquid",
-        "Starting aggregate BTC market-data streams"
+        "Starting aggregate market-data streams"
     );
 
     for adapter in Adapter::ALL {
@@ -108,7 +109,16 @@ async fn run_adapter_forever(ctx: Arc<MarketContext>, adapter: Adapter) {
     let mut shutdown_rx = ctx.shutdown_rx.clone();
     // Hyperliquid spot metadata has REST weight 20. Resolve once per process, not per reconnect.
     let hyperliquid_spot = if matches!(adapter, Adapter::Hyperliquid) {
-        resolve_hyperliquid_btc_spot(&ctx.aggregation).await
+        loop {
+            let coin = resolve_hyperliquid_spot(ctx.binance.instrument(), &ctx.aggregation).await;
+            if !coin.is_empty() {
+                break coin;
+            }
+            tokio::select! {
+                _ = shutdown_rx.changed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+            }
+        }
     } else {
         String::new()
     };
@@ -162,12 +172,12 @@ async fn run_adapter_connection(
     hyperliquid_spot: &str,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let contract_btc = if matches!(adapter, Adapter::Okx) {
+    let contract_base = if matches!(adapter, Adapter::Okx) {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| e.to_string())?;
-        crate::exchanges::okx::contract_size(&client).await?
+        crate::exchanges::okx::contract_size(ctx.binance.instrument(), &client).await?
     } else {
         1.0
     };
@@ -176,7 +186,7 @@ async fn run_adapter_connection(
         .map_err(|_| "connection timed out".to_string())?
         .map_err(|error| error.to_string())?;
     let (mut socket, _) = connected;
-    for subscription in subscriptions(adapter, hyperliquid_spot) {
+    for subscription in subscriptions(ctx.binance.instrument(), adapter, hyperliquid_spot) {
         socket
             .send(Message::Text(subscription.to_string().into()))
             .await
@@ -225,7 +235,7 @@ async fn run_adapter_connection(
                                 if let Some(error) = exchange_control_error(&value) {
                                     return Err(error);
                                 }
-                                apply_updates(ctx, parse_text(adapter, &value, hyperliquid_spot, contract_btc)).await;
+                                apply_updates(ctx, parse_text(ctx.binance.instrument(), adapter, &value, hyperliquid_spot, contract_base)).await;
                             }
                             Err(error) => {
                                 ctx.metrics.record_ws_error(adapter.name(), "invalid_json");
@@ -248,24 +258,26 @@ async fn run_adapter_connection(
     }
 }
 
-fn subscriptions(adapter: Adapter, hyperliquid_spot: &str) -> Vec<Value> {
+fn subscriptions(instrument: Instrument, adapter: Adapter, hyperliquid_spot: &str) -> Vec<Value> {
     match adapter {
-        Adapter::BybitSpot => vec![json!({"op":"subscribe","args":["publicTrade.BTCUSDT"]})],
+        Adapter::BybitSpot => {
+            vec![json!({"op":"subscribe","args":[format!("publicTrade.{}", instrument.symbol())]})]
+        }
         Adapter::BybitPerpetual => vec![json!({
             "op":"subscribe",
-            "args":["publicTrade.BTCUSDT","tickers.BTCUSDT"]
+            "args":[format!("publicTrade.{}", instrument.symbol()),format!("tickers.{}", instrument.symbol())]
         })],
         Adapter::Okx => vec![json!({
             "op":"subscribe",
             "args":[
-                {"channel":"trades","instId":"BTC-USDT"},
-                {"channel":"trades","instId":"BTC-USDT-SWAP"},
-                {"channel":"open-interest","instId":"BTC-USDT-SWAP"}
+                {"channel":"trades","instId":instrument.okx_spot()},
+                {"channel":"trades","instId":instrument.okx_perp()},
+                {"channel":"open-interest","instId":instrument.okx_perp()}
             ]
         })],
         Adapter::Hyperliquid => vec![
-            json!({"method":"subscribe","subscription":{"type":"trades","coin":"BTC"}}),
-            json!({"method":"subscribe","subscription":{"type":"activeAssetCtx","coin":"BTC"}}),
+            json!({"method":"subscribe","subscription":{"type":"trades","coin":instrument.base()}}),
+            json!({"method":"subscribe","subscription":{"type":"activeAssetCtx","coin":instrument.base()}}),
             json!({"method":"subscribe","subscription":{"type":"trades","coin":hyperliquid_spot}}),
         ],
     }
@@ -317,7 +329,7 @@ async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
         let mut builder = ctx.builder.lock().await;
         let _ = builder.process_supplemental_trade(
             trade.price,
-            trade.quantity_btc,
+            trade.quantity_base,
             trade.is_buy,
             trade.timestamp_ms,
             trade_type,
@@ -328,7 +340,7 @@ async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
         for (venue, value, timestamp_ms) in updates.open_interest {
             let accepted = aggregate.update_open_interest(venue, value, timestamp_ms);
             metrics::counter!(
-                "aggregate_open_interest_updates_total",
+                "aggregate_open_interest_updates_total", "symbol" => ctx.binance.symbol.clone(),
                 "venue" => venue.as_str(),
                 "status" => if accepted { "accepted" } else { "rejected" }
             )
@@ -378,20 +390,20 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
         let Some(snapshot) = snapshot else {
             continue;
         };
-        metrics::gauge!("aggregate_venue_coverage", "leg" => "perpetual")
+        metrics::gauge!("aggregate_venue_coverage", "symbol" => ctx.binance.symbol.clone(), "leg" => "perpetual")
             .set(snapshot.perp_venue_count as f64);
-        metrics::gauge!("aggregate_venue_coverage", "leg" => "open_interest")
+        metrics::gauge!("aggregate_venue_coverage", "symbol" => ctx.binance.symbol.clone(), "leg" => "open_interest")
             .set(snapshot.open_interest_venue_count as f64);
-        metrics::gauge!("aggregate_open_interest_btc", "venue" => "all")
-            .set(snapshot.open_interest_btc);
+        metrics::gauge!("aggregate_open_interest_base", "symbol" => ctx.binance.symbol.clone(), "venue" => "all")
+            .set(snapshot.open_interest_base);
         for observation in snapshot.venue_open_interest {
             metrics::gauge!(
-                "aggregate_open_interest_btc",
+                "aggregate_open_interest_base", "symbol" => ctx.binance.symbol.clone(),
                 "venue" => observation.venue.as_str()
             )
-            .set(observation.value_btc);
+            .set(observation.value_base);
             metrics::gauge!(
-                "aggregate_open_interest_age_seconds",
+                "aggregate_open_interest_age_seconds", "symbol" => ctx.binance.symbol.clone(),
                 "venue" => observation.venue.as_str()
             )
             .set(
@@ -400,17 +412,18 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
                     .map_or(-1.0, |age_ms| age_ms as f64 / 1_000.0),
             );
             metrics::gauge!(
-                "aggregate_open_interest_fresh",
+                "aggregate_open_interest_fresh", "symbol" => ctx.binance.symbol.clone(),
                 "venue" => observation.venue.as_str()
             )
             .set(if observation.fresh { 1.0 } else { 0.0 });
         }
-        metrics::gauge!("aggregate_perpetual_price").set(snapshot.oi_weighted_perp_price);
+        metrics::gauge!("aggregate_perpetual_price", "symbol" => ctx.binance.symbol.clone())
+            .set(snapshot.oi_weighted_perp_price);
         if !announced {
             info!(
                 perp_venues = snapshot.perp_venue_count,
                 open_interest_venues = snapshot.open_interest_venue_count,
-                "Aggregate BTC indicators are live"
+                "Aggregate market indicators are live"
             );
             announced = true;
         }
@@ -420,18 +433,18 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
             let _ = builder.process_aggregate_deviation_sample(
                 snapshot.oi_weighted_perp_price,
                 snapshot.perp_price_second_moment,
-                snapshot.profile_open_interest_btc,
+                snapshot.profile_open_interest_base,
                 now,
             );
         }
 
         let candle_open_time = (now / 60_000) * 60;
         let oi_changed = last_open_interest.is_none_or(|(minute, previous)| {
-            minute != candle_open_time || (previous - snapshot.open_interest_btc).abs() > 0.000_001
+            minute != candle_open_time || (previous - snapshot.open_interest_base).abs() > 0.000_001
         });
         if oi_changed {
             let ohlc = ctx.builder.lock().await.update_open_interest(
-                snapshot.open_interest_btc,
+                snapshot.open_interest_base,
                 now,
                 snapshot.open_interest_venue_count == Venue::ALL.len(),
             );
@@ -442,27 +455,27 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
                     .update_open_interest_for_candle(candle_open_time, ohlc);
                 let message = WebSocketMessage::OpenInterestUpdate {
                     time: crate::domain::time::wire_time(candle_open_time),
-                    value: snapshot.open_interest_btc,
+                    value: snapshot.open_interest_base,
                     ohlc,
                 };
                 if let Ok(json) = message.to_json() {
                     let _ = ctx.live_tx.send(json);
                 }
-                last_open_interest = Some((candle_open_time, snapshot.open_interest_btc));
+                last_open_interest = Some((candle_open_time, snapshot.open_interest_base));
             }
         }
 
         let profile_snapshot = {
             let mut profile = ctx.open_interest_profile.lock().await;
             if last_profile_venue_mask != Some(snapshot.profile_venue_mask) {
-                let _ = profile.rebase(snapshot.profile_open_interest_btc, now);
+                let _ = profile.rebase(snapshot.profile_open_interest_base, now);
                 last_profile_venue_mask = Some(snapshot.profile_venue_mask);
                 None
             } else {
                 profile
                     .observe(
                         snapshot.oi_weighted_perp_price,
-                        snapshot.profile_open_interest_btc,
+                        snapshot.profile_open_interest_base,
                         now,
                     )
                     .then(|| profile.snapshot())
@@ -494,16 +507,17 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
 }
 
 fn parse_text(
+    instrument: Instrument,
     adapter: Adapter,
     value: &Value,
     hyperliquid_spot: &str,
-    contract_btc: f64,
+    contract_base: f64,
 ) -> ParsedUpdates {
     match adapter {
-        Adapter::BybitSpot => parse_bybit(value, MarketKind::Spot),
-        Adapter::BybitPerpetual => parse_bybit(value, MarketKind::Perpetual),
-        Adapter::Okx => parse_okx(value, contract_btc),
-        Adapter::Hyperliquid => parse_hyperliquid(value, hyperliquid_spot),
+        Adapter::BybitSpot => parse_bybit(instrument, value, MarketKind::Spot),
+        Adapter::BybitPerpetual => parse_bybit(instrument, value, MarketKind::Perpetual),
+        Adapter::Okx => parse_okx(instrument, value, contract_base),
+        Adapter::Hyperliquid => parse_hyperliquid(instrument, value, hyperliquid_spot),
     }
 }
 
@@ -518,12 +532,14 @@ mod tests {
     #[test]
     fn parses_bybit_public_trade_and_ticker() {
         let trades = parse_bybit(
+            Instrument::Bitcoin,
             &json!({"topic":"publicTrade.BTCUSDT","data":[{"s":"BTCUSDT","p":"100","v":"0.5","S":"Sell","T":1234}]}),
             MarketKind::Spot,
         );
         assert_eq!(trades.trades.len(), 1);
         assert!(!trades.trades[0].is_buy);
         let ticker = parse_bybit(
+            Instrument::Bitcoin,
             &json!({"topic":"tickers.BTCUSDT","ts":1234,"data":{"symbol":"BTCUSDT","lastPrice":"101","openInterest":"12.5"}}),
             MarketKind::Perpetual,
         );
@@ -534,13 +550,14 @@ mod tests {
     #[test]
     fn normalizes_okx_contract_sizes_to_btc() {
         let okx = parse_okx(
+            Instrument::Bitcoin,
             &json!({
                 "arg":{"channel":"trades","instId":"BTC-USDT-SWAP"},
                 "data":[{"instId":"BTC-USDT-SWAP","px":"100","sz":"5","side":"buy","ts":"1234"}]
             }),
             0.01,
         );
-        assert_eq!(okx.trades[0].quantity_btc, 0.05);
+        assert_eq!(okx.trades[0].quantity_base, 0.05);
     }
 
     #[test]
@@ -550,23 +567,25 @@ mod tests {
             {"s":"ETHUSDT","p":"100","v":"999","S":"Buy","T":1234}
         ]});
         for market in [MarketKind::Spot, MarketKind::Perpetual] {
-            let updates = parse_bybit(&bybit, market);
+            let updates = parse_bybit(Instrument::Bitcoin, &bybit, market);
             assert_eq!(updates.trades.len(), 1);
             assert_eq!(updates.trades[0].market, market);
-            assert_eq!(updates.trades[0].quantity_btc, 2.0);
+            assert_eq!(updates.trades[0].quantity_base, 2.0);
         }
-        assert!(parse_bybit(
+        assert!(parse_bybit(Instrument::Bitcoin,
             &json!({"topic":"tickers.ETHUSDT","ts":1234,"data":{"symbol":"ETHUSDT","openInterest":"100"}}),
             MarketKind::Perpetual
         ).open_interest.is_empty());
         let spot = parse_okx(
+            Instrument::Bitcoin,
             &json!({"arg":{"channel":"trades","instId":"BTC-USDT"},
             "data":[{"instId":"BTC-USDT","px":"100","sz":"2","side":"buy","ts":"1234"}]}),
             0.01,
         );
-        assert_eq!(spot.trades[0].quantity_btc, 2.0);
+        assert_eq!(spot.trades[0].quantity_base, 2.0);
         assert_eq!(spot.trades[0].market, MarketKind::Spot);
         assert!(parse_okx(
+            Instrument::Bitcoin,
             &json!({"arg":{"channel":"trades","instId":"ETH-USDT-SWAP"},
             "data":[{"instId":"ETH-USDT-SWAP","px":"100","sz":"2","side":"buy","ts":"1234"}]}),
             0.01
@@ -574,6 +593,7 @@ mod tests {
         .trades
         .is_empty());
         let hl = parse_hyperliquid(
+            Instrument::Bitcoin,
             &json!({"channel":"trades","data":[
                 {"coin":"BTC","px":"100","sz":"2","side":"B","time":1234},
                 {"coin":"@142","px":"100","sz":"3","side":"A","time":1234},
@@ -601,7 +621,7 @@ mod tests {
             ]
         });
         assert_eq!(
-            hyperliquid_btc_spot_coin(&metadata).as_deref(),
+            hyperliquid_spot_coin(Instrument::Bitcoin, &metadata).as_deref(),
             Some("@142")
         );
     }

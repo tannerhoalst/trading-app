@@ -48,6 +48,7 @@ pub(super) fn newest(slot: &mut Option<Timed>, value: Timed) {
 }
 
 pub(super) fn decode(
+    instrument: Instrument,
     bytes: Bytes,
     source_index: usize,
     hour: u64,
@@ -66,6 +67,7 @@ pub(super) fn decode(
         return Err("archive exceeds decoded size limit".into());
     }
     summarize(
+        instrument,
         reader.get_row_iter(None).map_err(|e| e.to_string())?,
         source_index,
         hour,
@@ -74,6 +76,7 @@ pub(super) fn decode(
 }
 
 pub(super) fn summarize(
+    instrument: Instrument,
     rows: impl Iterator<Item = parquet::errors::Result<Row>>,
     source_index: usize,
     hour: u64,
@@ -92,7 +95,7 @@ pub(super) fn summarize(
     let mut ids = HashMap::new();
     for row in rows {
         let row = row.map_err(|e| e.to_string())?;
-        if string(&row, "symbol") != Some(source.symbol()) {
+        if string(&row, "symbol") != Some(source.symbol(instrument)) {
             return Err("unexpected instrument".into());
         }
         let received = timestamp(&row, "received_time").ok_or("invalid received timestamp")?;
@@ -149,7 +152,8 @@ pub(super) fn summarize(
                 if time >= hour + HOUR
                     || time > received + 5_000
                     || value <= 0.0
-                    || value * unit > 100_000_000.0
+                    || !((value * unit).is_finite())
+                    || value * unit > instrument.max_open_interest()
                 {
                     return Err("invalid OI sample".into());
                 }

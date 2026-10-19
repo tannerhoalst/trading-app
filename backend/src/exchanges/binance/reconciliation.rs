@@ -12,11 +12,6 @@ pub(super) async fn detect_and_fill_gap(
 
     let gap_ms = current_timestamp.saturating_sub(last_timestamp);
 
-    // Ignore very small gaps (< 1 second)
-    if gap_ms < 1000 {
-        return Ok(());
-    }
-
     // A recoverable gap is a normal startup/reconnection condition. Escalate only
     // when the configured historical window cannot recover it.
     if gap_ms > 3_600_000 {
@@ -27,7 +22,7 @@ pub(super) async fn detect_and_fill_gap(
         counter!("data_gaps_detected_total", "stream" => "spot").increment(1);
     }
 
-    info!("Filling data gap of {} ms", gap_ms);
+    debug!(symbol = %ctx.binance.symbol, gap_ms, "recovering spot trade history");
 
     // Use historical fetcher to fill the gap
     match ctx
@@ -36,7 +31,7 @@ pub(super) async fn detect_and_fill_gap(
         .await
     {
         Ok(trades) => {
-            info!("Fetched {} trades to fill gap", trades.len());
+            info!(symbol = %ctx.binance.symbol, trades = trades.len(), "fetched spot trades to fill gap");
             let _ = process_historical_trades(
                 ctx,
                 trade_pipeline,
@@ -351,7 +346,7 @@ pub(super) async fn process_historical_trades(
         return None;
     }
 
-    info!("Processing {} historical trades", trades.len());
+    info!(symbol = %ctx.binance.symbol, trades = trades.len(), "queueing historical trades");
 
     let mut processed = 0usize;
     let mut skipped = 0usize;
@@ -363,7 +358,7 @@ pub(super) async fn process_historical_trades(
         }
 
         // Convert from stored integer format to floating point
-        let price = trade.price as f64 / 100.0; // 2 decimal places for price
+        let price = trade.price as f64 / ctx.binance.instrument().price_scale();
         let quantity = trade.quantity as f64 / 100000000.0; // 8 decimal places for quantity
 
         let trade_obj = Trade {
@@ -392,7 +387,8 @@ pub(super) async fn process_historical_trades(
     }
 
     info!(
-        "Processed {} historical trades ({} skipped)",
+        symbol = %ctx.binance.symbol,
+        "Queued {} historical trades ({} skipped)",
         processed, skipped
     );
 

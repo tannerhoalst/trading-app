@@ -144,6 +144,23 @@ impl AppContext {
         }))
     }
 
+    pub(super) fn for_instrument(
+        config: &Config,
+        instrument: crate::domain::Instrument,
+    ) -> Result<Self> {
+        let mut config = config.clone();
+        config.binance.symbol = instrument.symbol().into();
+        if instrument != crate::domain::Instrument::Bitcoin {
+            config.storage.data_dir = config
+                .storage
+                .data_dir
+                .join("markets")
+                .join(instrument.symbol());
+            config.trading.open_interest_profile_bin_size = instrument.profile_bin_size();
+        }
+        Self::new(config, Arc::new(MetricsCollector::new()))
+    }
+
     pub(super) fn new(config: Config, metrics: Arc<MetricsCollector>) -> Result<Self> {
         let storage_settings = StorageSettings {
             buffer_size: config.storage.buffer_size,

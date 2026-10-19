@@ -25,7 +25,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                 }
                 msg = raw_rx.recv() => {
                     let Some(input) = msg else { break; };
-                    let (trade, policy) = match input {
+                    let (trade, policy, trade_id) = match input {
                         TradeInput::Raw(value) => {
                             let raw_trade = match serde_json::from_value::<SpotTrade>(value) {
                                 Ok(raw_trade) => raw_trade,
@@ -35,6 +35,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                                     continue;
                                 }
                             };
+                            let trade_id = raw_trade.trade_id;
                             let trade = match Trade::try_from(raw_trade) {
                                 Ok(trade) => trade,
                                 Err(err) => {
@@ -43,12 +44,12 @@ pub(super) fn spawn_spot_trade_pipeline(
                                     continue;
                                 }
                             };
-                            (trade, TradeIngestPolicy::live())
+                            (trade, TradeIngestPolicy::live(), Some(trade_id))
                         }
-                        TradeInput::Prepared(trade, policy) => (trade, policy),
+                        TradeInput::Prepared(trade, policy) => (trade, policy, None),
                     };
 
-                    let envelope = TradeEnvelope { trade, policy };
+                    let envelope = TradeEnvelope { trade, policy, trade_id };
                     if decoded_tx.send(envelope).await.is_err() {
                         break;
                     }
@@ -57,6 +58,7 @@ pub(super) fn spawn_spot_trade_pipeline(
         }
     });
 
+    let mut sequence = SpotTradeSequence::default();
     let ctx_validate = ctx.clone();
     let pipeline_handle = pipeline_handle.clone();
     let connection_manager = connection_manager.clone();
@@ -82,27 +84,21 @@ pub(super) fn spawn_spot_trade_pipeline(
                     }
 
                     if envelope.policy.update_connection {
-                        let state = connection_manager.get_state().await;
-                        if state.last_trade_timestamp > 0 {
-                            let gap = envelope
-                                .trade
-                                .timestamp
-                                .saturating_sub(state.last_trade_timestamp);
-                            if gap > 10000 {
-                                warn!("[SPOT] Gap detected: {} ms", gap);
-                                let last_ts = state.last_trade_timestamp;
-                                let current_ts = envelope.trade.timestamp;
-                                let ctx_handle = ctx_validate.clone();
-                                let pipeline_handle = pipeline_handle.clone();
-                                ctx_handle.tasks.clone().spawn("Binance worker", async move {
-                                    if let Err(e) =
-                                        detect_and_fill_gap(&ctx_handle, &pipeline_handle, last_ts, current_ts)
-                                            .await
-                                    {
-                                        error!("Failed to fill gap: {}", e);
-                                    }
-                                });
-                            }
+                        if let Some((last_ts, current_ts)) = envelope.trade_id.and_then(|id| {
+                            sequence.observe(id, envelope.trade.timestamp)
+                        }) {
+                            warn!(symbol = %ctx_validate.binance.symbol, last_ts, current_ts,
+                                "[SPOT] Missing trade IDs detected; recovering raw history");
+                            let ctx_handle = ctx_validate.clone();
+                            let pipeline_handle = pipeline_handle.clone();
+                            ctx_handle.tasks.clone().spawn("Binance worker", async move {
+                                if let Err(error) =
+                                    detect_and_fill_gap(&ctx_handle, &pipeline_handle, last_ts, current_ts)
+                                        .await
+                                {
+                                    error!(symbol = %ctx_handle.binance.symbol, %error, "failed to fill spot trade gap");
+                                }
+                            });
                         }
 
                         connection_manager
@@ -133,15 +129,15 @@ pub(super) fn spawn_spot_trade_pipeline(
                         let Some(envelope) = msg else { break; };
                         if ctx_persist.persist_raw_trades && envelope.policy.persist {
                             let stored_trade = StoredTrade::new(
-                                (envelope.trade.price * 100.0) as u64,
+                                (envelope.trade.price * ctx_persist.binance.instrument().price_scale()).round() as u64,
                                 (envelope.trade.quantity * 100000000.0) as u64,
                                 envelope.trade.is_buyer_maker,
                                 envelope.trade.timestamp,
                             );
                             {
                                 let storage = ctx_persist.storage.lock().await;
-                                if let Err(e) = storage.add_trade(stored_trade) {
-                                    error!("Failed to store trade: {}", e);
+                                if let Err(e) = storage.add_trade_async(stored_trade).await {
+                                    error!(symbol = %ctx_persist.binance.symbol, error = %e, "failed to persist spot trade");
                                 }
                             }
                         }
@@ -187,7 +183,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                                 venue: Venue::Binance,
                                 market: MarketKind::Spot,
                                 price: trade.price,
-                                quantity_btc: trade.quantity,
+                                quantity_base: trade.quantity,
                                 is_buy: !trade.is_buyer_maker,
                                 timestamp_ms: trade.timestamp,
                             });
@@ -383,15 +379,15 @@ pub(super) fn spawn_futures_trade_pipeline(
                         let Some(trade) = msg else { break; };
                         if ctx_persist.persist_raw_trades {
                             let stored_trade = StoredTrade::new(
-                                (trade.price * 100.0) as u64,
+                                (trade.price * ctx_persist.binance.instrument().price_scale()).round() as u64,
                                 (trade.quantity * 100_000_000.0) as u64,
                                 trade.is_buyer_maker,
                                 trade.timestamp,
                             );
                             {
                                 let storage = ctx_persist.futures_storage.lock().await;
-                                if let Err(error) = storage.add_trade(stored_trade) {
-                                    warn!(%error, "failed to persist BTCUSDT futures trade");
+                                if let Err(error) = storage.add_trade_async(stored_trade).await {
+                                    warn!(symbol = %ctx_persist.binance.symbol, %error, "failed to persist futures trade");
                                 }
                             }
                         }
@@ -423,7 +419,7 @@ pub(super) fn spawn_futures_trade_pipeline(
                             venue: Venue::Binance,
                             market: MarketKind::Perpetual,
                             price: trade.price,
-                            quantity_btc: trade.quantity,
+                            quantity_base: trade.quantity,
                             is_buy: !trade.is_buyer_maker,
                             timestamp_ms: trade.timestamp,
                         });

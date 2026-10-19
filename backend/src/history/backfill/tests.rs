@@ -18,7 +18,7 @@ fn trade(id: i64, time: u64, price: &str, maker: bool) -> Row {
     ])
 }
 fn parse(rows: Vec<Row>) -> Result<FileSummary> {
-    summarize(rows.into_iter().map(Ok), 0, TIME, 1.0)
+    summarize(Instrument::Bitcoin, rows.into_iter().map(Ok), 0, TIME, 1.0)
 }
 fn row(time: u64) -> TotalData {
     TotalData {
@@ -47,7 +47,7 @@ fn row(time: u64) -> TotalData {
 }
 
 #[test]
-fn unavailable_liquidations_do_not_stop_older_trade_backfill() {
+fn failed_liquidations_do_not_stop_older_trade_backfill() {
     let sources = sources();
     let mut failures = SourceFailures::new(sources.len());
     let mut attempts = vec![0; sources.len()];
@@ -113,7 +113,14 @@ fn timestamp_units_and_okx_contract_conversion() {
         .iter()
         .position(|s| s.venue == 2 && !s.spot && s.kind == Kind::Trades)
         .unwrap();
-    let summary = summarize(vec![Ok(Row::new(columns))].into_iter(), index, TIME, 0.01).unwrap();
+    let summary = summarize(
+        Instrument::Bitcoin,
+        vec![Ok(Row::new(columns))].into_iter(),
+        index,
+        TIME,
+        0.01,
+    )
+    .unwrap();
     assert_eq!(summary.minutes[&TIME].delta, 2.0);
     let sample = Row::new(vec![
         ("ns".into(), Field::Long((TIME * 1_000_000) as i64)),
@@ -530,6 +537,56 @@ fn funding_normalizes_only_observed_settlement_transitions_and_oi_expires() {
     assert!(history[1].derivatives.funding_rate.is_none());
 }
 
+#[test]
+fn ethena_archives_validate_the_correct_symbol_and_large_base_unit_oi() {
+    let mut ena_trade = trade(1, TIME, "0.18735", false);
+    let mut fields: Vec<_> = ena_trade
+        .get_column_iter()
+        .map(|(name, field)| (name.clone(), field.clone()))
+        .collect();
+    fields[0].1 = Field::Str("ENAUSDT".into());
+    ena_trade = Row::new(fields);
+    let summary = summarize(
+        Instrument::Ethena,
+        vec![Ok(ena_trade.clone())].into_iter(),
+        0,
+        TIME,
+        1.0,
+    )
+    .unwrap();
+    assert!((summary.minutes[&TIME].volume - 0.37470).abs() < 1e-12);
+    assert!(summarize(
+        Instrument::Bitcoin,
+        vec![Ok(ena_trade)].into_iter(),
+        0,
+        TIME,
+        1.0
+    )
+    .is_err());
+    let source = sources()
+        .iter()
+        .position(|s| s.venue == 2 && s.kind == Kind::Oi)
+        .unwrap();
+    let oi = Row::new(vec![
+        ("symbol".into(), Field::Str("ENA-USDT-SWAP".into())),
+        (
+            "received_time".into(),
+            Field::Long((TIME * 1_000_000) as i64),
+        ),
+        ("timestamp".into(), Field::Long(TIME as i64)),
+        ("sum_open_interest".into(), Field::Double(20_000_000.0)),
+    ]);
+    let summary = summarize(
+        Instrument::Ethena,
+        vec![Ok(oi)].into_iter(),
+        source,
+        TIME,
+        10.0,
+    )
+    .unwrap();
+    assert_eq!(summary.minutes[&TIME].oi.unwrap().value, 200_000_000.0);
+}
+
 /// Opt-in integration probe: downloads one real hour from every supported archive feed,
 /// validates Binance's archived volume against its official klines, and reconstructs indicators.
 #[tokio::test]
@@ -544,29 +601,38 @@ async fn live_archive_smoke() {
         .timeout(Duration::from_secs(60))
         .build()
         .unwrap();
-    let unit = contract_size(&client).await.unwrap();
+    let instrument = std::env::var("BACKFILL_SMOKE_SYMBOL")
+        .ok()
+        .and_then(|s| Instrument::from_symbol(&s))
+        .unwrap_or(Instrument::Bitcoin);
+    let mut config = crate::config::Config::default().binance;
+    config.symbol = instrument.symbol().into();
+    let unit = contract_size(instrument, &client).await.unwrap();
     let mut files = BTreeMap::new();
     for (index, source) in sources().iter().enumerate() {
-        let file = download(
-            &client,
-            index,
-            hour,
-            source.unit(unit),
-            &crate::config::Config::default().binance,
-        )
-        .await;
+        let file = download(&client, index, hour, source.unit(unit), &config).await;
         eprintln!(
             "{} {}: {:?}",
             source.exchange(),
             source.name(),
-            file.as_ref().map(|f| f.observations)
+            file.as_ref().map(|f| f.as_ref().map(|f| f.observations))
         );
-        files.insert((hour, index), file.unwrap());
+        match file.unwrap() {
+            Some(file) => {
+                files.insert((hour, index), file);
+            }
+            None if source.kind == Kind::Liquidations => {}
+            None => panic!(
+                "smoke hour is missing {} {}",
+                source.exchange(),
+                source.name()
+            ),
+        }
     }
     let candles: Vec<Vec<serde_json::Value>> = client
         .get("https://fapi.binance.com/fapi/v1/klines")
         .query(&[
-            ("symbol", "BTCUSDT".to_owned()),
+            ("symbol", instrument.symbol().to_owned()),
             ("interval", "1m".to_owned()),
             ("startTime", hour.to_string()),
             ("endTime", (hour + HOUR - 1).to_string()),
@@ -616,7 +682,16 @@ async fn live_archive_smoke() {
         "minutes: CVD={cvd}, OI={oi}, funding={funding}, band/profile moments={}",
         moments.len()
     );
-    assert!(cvd >= 55, "CVD validation rejected too many real minutes");
+    // ENA's spot feeds can trade sparsely: absent observations must remain gaps.
+    let minimum_cvd = if instrument == Instrument::Bitcoin {
+        55
+    } else {
+        1
+    };
+    assert!(
+        cvd >= minimum_cvd,
+        "CVD validation rejected too many real minutes"
+    );
     assert!(oi >= 45, "insufficient OI coverage");
     assert!(funding >= 45);
     assert!(moments.len() >= 40);

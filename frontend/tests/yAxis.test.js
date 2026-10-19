@@ -71,3 +71,14 @@ test('last-price line is only drawn when its indicator is enabled', () => {
 	const highDpi = renderLineDashes(true, 2);
 	assert.equal(highDpi.strokeWidths[0], 0.5);
 });
+
+test('ENA prices retain five decimals while Bitcoin retains two', () => {
+	const axis = new YAxis({ priceDecimals: 5 });
+	assert.equal(axis.formatValue(0.18735, { isPrice: true }), '0.18735');
+	assert.notEqual(
+		axis.formatValue(0.18735, { isPrice: true }),
+		axis.formatValue(0.18736, { isPrice: true })
+	);
+	axis.priceDecimals = 2;
+	assert.equal(axis.formatValue(67234.56, { isPrice: true }), '67,234.56');
+});

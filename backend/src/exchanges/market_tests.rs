@@ -1,0 +1,78 @@
+use super::*;
+use crate::domain::{Instrument, MarketKind};
+use serde_json::json;
+
+#[test]
+fn ethena_adapters_accept_only_the_selected_market_and_normalize_units() {
+    let ena = Instrument::Ethena;
+    let trades = json!({"topic":"publicTrade.ENAUSDT","data":[
+        {"s":"ENAUSDT","p":"0.18735","v":"12","S":"Buy","T":1234},
+        {"s":"BTCUSDT","p":"65000","v":"10","S":"Buy","T":1234}
+    ]});
+    for kind in [MarketKind::Spot, MarketKind::Perpetual] {
+        let parsed = bybit::parse_bybit(ena, &trades, kind);
+        assert_eq!(parsed.trades.len(), 1);
+        assert_eq!(parsed.trades[0].quantity_base, 12.0);
+        assert!(bybit::parse_bybit(Instrument::Bitcoin, &trades, kind)
+            .trades
+            .is_empty());
+    }
+    let trades = json!({"arg":{"channel":"trades","instId":"ENA-USDT-SWAP"},"data":[{"instId":"ENA-USDT-SWAP","px":"0.18735","sz":"5","side":"buy","ts":"1234"}]});
+    assert_eq!(
+        okx::parse_okx(ena, &trades, 10.0).trades[0].quantity_base,
+        50.0
+    );
+    assert!(okx::parse_okx(Instrument::Bitcoin, &trades, 10.0)
+        .trades
+        .is_empty());
+    let metadata = json!({"tokens":[{"name":"USDC","index":0},{"name":"HYENA","index":168},{"name":"UENA","index":338}],"universe":[{"name":"@127","tokens":[168,0]},{"name":"@206","tokens":[338,0]}]});
+    assert_eq!(
+        hyperliquid::hyperliquid_spot_coin(ena, &metadata).as_deref(),
+        Some("@206")
+    );
+    assert!(hyperliquid::hyperliquid_spot_coin(Instrument::Bitcoin, &metadata).is_none());
+    let trades = json!({"channel":"trades","data":[
+        {"coin":"ENA","px":"0.18735","sz":"5","side":"B","time":1234},
+        {"coin":"@206","px":"0.18735","sz":"7","side":"B","time":1234},
+        {"coin":"BTC","px":"65000","sz":"999","side":"B","time":1234},
+        {"coin":"HYENA","px":"0.1","sz":"999","side":"B","time":1234}
+    ]});
+    let parsed = hyperliquid::parse_hyperliquid(ena, &trades, "@206");
+    assert_eq!(parsed.trades.len(), 2);
+    assert_eq!(parsed.trades[0].market, MarketKind::Perpetual);
+    assert_eq!(parsed.trades[1].market, MarketKind::Spot);
+}
+
+#[test]
+fn ethena_funding_and_liquidations_use_ethena_symbols_and_intervals() {
+    let ena = Instrument::Ethena;
+    let rate = json!({"symbol":"ENAUSDT","lastFundingRate":"0.0001"});
+    let info = json!([{"symbol":"BTCUSDT","fundingIntervalHours":8},{"symbol":"ENAUSDT","fundingIntervalHours":4}]);
+    assert_eq!(
+        binance::derivatives::parse_funding(ena, &rate, &info, 1234)
+            .unwrap()
+            .rate_8h,
+        0.0002
+    );
+    assert!(binance::derivatives::parse_funding(Instrument::Bitcoin, &rate, &info, 1234).is_none());
+    let rate = json!({"result":{"list":[{"symbol":"ENAUSDT","fundingRate":"0.0001","fundingIntervalHour":"4"}]}});
+    assert_eq!(
+        bybit::parse_funding(ena, &rate, &json!(null), 1234)
+            .unwrap()
+            .rate_8h,
+        0.0002
+    );
+    let rate = json!([{"universe":[{"name":"BTC"},{"name":"ENA"}]},[{"funding":"1"},{"funding":"0.0001"}]]);
+    assert_eq!(
+        hyperliquid::parse_funding(ena, &rate, &json!(null), 1234)
+            .unwrap()
+            .rate_8h,
+        0.0008
+    );
+    let event = json!({"arg":{"channel":"liquidation-orders"},"data":[{"instId":"ENA-USDT-SWAP","details":[{"posSide":"long","ts":"1234","bkPx":"0.2","sz":"5"}]}]});
+    assert_eq!(
+        okx::parse_liquidations(ena, &event, Some(10.0))[0].notional,
+        10.0
+    );
+    assert!(okx::parse_liquidations(Instrument::Bitcoin, &event, Some(10.0)).is_empty());
+}

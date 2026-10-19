@@ -368,3 +368,29 @@ This release starts fresh aggregate CVD/band checkpoints and minute history to e
 exchange set and volume-based weighting. Funding and aggregate price/bands now use each
 minute's fresh exchange open interest; CVD, liquidations, and total OI remain sums. Older files remain on the SSD, and Binance price history remains available. New
 aggregate observations persist across subsequent restarts.
+
+## Run locally on your computer
+
+Run these commands **on your computer** in a local terminal. The examples use
+`/mnt/vrdata/trading-app`; replace it if your checkout is elsewhere. You need Rust 1.88+,
+Node.js 22.13+ or 24+, and npm installed. The combined launcher requires Linux with Bash and
+`setsid`. Connect your VPN before starting if needed for exchange access.
+
+Install frontend dependencies once, and again after dependency updates:
+
+```bash
+cd /mnt/vrdata/trading-app/frontend
+npm ci
+```
+
+Start both the backend and frontend in one terminal:
+
+```bash
+cd /mnt/vrdata/trading-app
+./scripts/dev.sh
+```
+
+Open **http://127.0.0.1:5173/**. The first launch compiles the release backend and may take a
+while. Press `Ctrl+C` to stop both services. Local data is saved in the checkout's `trade_data/`
+directory and preserved between launches.
+

@@ -1,7 +1,12 @@
 use super::{json::*, ParsedUpdates};
+use crate::domain::Instrument;
 use crate::domain::{MarketKind, Venue};
 use serde_json::Value;
-pub(crate) fn parse_okx(value: &Value, contract_btc: f64) -> ParsedUpdates {
+pub(crate) fn parse_okx(
+    instrument: Instrument,
+    value: &Value,
+    contract_base: f64,
+) -> ParsedUpdates {
     let mut updates = ParsedUpdates::default();
     let channel = value
         .pointer("/arg/channel")
@@ -11,7 +16,7 @@ pub(crate) fn parse_okx(value: &Value, contract_btc: f64) -> ParsedUpdates {
         .pointer("/arg/instId")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !matches!(inst_id, "BTC-USDT" | "BTC-USDT-SWAP") {
+    if inst_id != instrument.okx_spot() && inst_id != instrument.okx_perp() {
         return updates;
     }
     let Some(items) = value.get("data").and_then(Value::as_array) else {
@@ -29,7 +34,7 @@ pub(crate) fn parse_okx(value: &Value, contract_btc: f64) -> ParsedUpdates {
             };
             let quantity = field_f64(item, "sz").map(|size| {
                 if matches!(market, MarketKind::Perpetual) {
-                    size * contract_btc
+                    size * contract_base
                 } else {
                     size
                 }
@@ -55,10 +60,15 @@ pub(crate) fn parse_okx(value: &Value, contract_btc: f64) -> ParsedUpdates {
 
 use crate::domain::derivatives::{FundingObservation, LiquidatedSide, Liquidation};
 use crate::exchanges::http::{first, number, symbol, timestamp};
-pub(crate) fn parse_funding(rate: &Value, _info: &Value, now: u64) -> Option<FundingObservation> {
+pub(crate) fn parse_funding(
+    instrument: Instrument,
+    rate: &Value,
+    _info: &Value,
+    now: u64,
+) -> Option<FundingObservation> {
     let (rate, hours) = {
         let rate = first(rate)?;
-        if !symbol(rate, "instId", "BTC-USDT-SWAP") {
+        if !symbol(rate, "instId", instrument.okx_perp()) {
             return None;
         }
         let hours = timestamp(rate, "nextFundingTime")?
@@ -69,7 +79,11 @@ pub(crate) fn parse_funding(rate: &Value, _info: &Value, now: u64) -> Option<Fun
     FundingObservation::new(rate, hours, now)
 }
 
-pub(crate) fn parse_liquidations(value: &Value, contract_btc: Option<f64>) -> Vec<Liquidation> {
+pub(crate) fn parse_liquidations(
+    instrument: Instrument,
+    value: &Value,
+    contract_base: Option<f64>,
+) -> Vec<Liquidation> {
     let mut events = Vec::new();
     let mut add =
         |item: &Value, time_key: &str, notional: Option<f64>, side: Option<LiquidatedSide>| {
@@ -94,7 +108,7 @@ pub(crate) fn parse_liquidations(value: &Value, contract_btc: Option<f64>) -> Ve
         .into_iter()
         .flatten()
     {
-        if !symbol(item, "instId", "BTC-USDT-SWAP") {
+        if !symbol(item, "instId", instrument.okx_perp()) {
             continue;
         }
         for detail in item
@@ -108,7 +122,7 @@ pub(crate) fn parse_liquidations(value: &Value, contract_btc: Option<f64>) -> Ve
                 "ts",
                 number(detail, "bkPx")
                     .zip(number(detail, "sz"))
-                    .zip(contract_btc)
+                    .zip(contract_base)
                     .map(|((p, q), size)| p * q * size),
                 match detail.get("posSide").and_then(Value::as_str) {
                     Some("long") => Some(LiquidatedSide::Long),
@@ -127,9 +141,15 @@ pub(crate) fn parse_liquidations(value: &Value, contract_btc: Option<f64>) -> Ve
     events
 }
 
-pub(crate) async fn contract_size(client: &reqwest::Client) -> Result<f64, String> {
+pub(crate) async fn contract_size(
+    instrument: Instrument,
+    client: &reqwest::Client,
+) -> Result<f64, String> {
     let data: serde_json::Value = client
-        .get("https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=BTC-USDT-SWAP")
+        .get(format!(
+            "https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId={}",
+            instrument.okx_perp()
+        ))
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -138,15 +158,17 @@ pub(crate) async fn contract_size(client: &reqwest::Client) -> Result<f64, Strin
         .json()
         .await
         .map_err(|e| e.to_string())?;
-    contract_size_from_metadata(&data)
+    contract_size_from_metadata(instrument, &data)
 }
 
-fn contract_size_from_metadata(data: &Value) -> Result<f64, String> {
+fn contract_size_from_metadata(instrument: Instrument, data: &Value) -> Result<f64, String> {
     crate::exchanges::http::check_response(data)?;
     let item = data
         .pointer("/data/0")
         .ok_or("missing OKX contract metadata")?;
-    if item["instId"] != "BTC-USDT-SWAP" || item["ctValCcy"] != "BTC" || item["ctType"] != "linear"
+    if item["instId"] != instrument.okx_perp()
+        || item["ctValCcy"] != instrument.base()
+        || item["ctType"] != "linear"
     {
         return Err("unexpected OKX contract units".into());
     }
@@ -159,24 +181,30 @@ fn contract_size_from_metadata(data: &Value) -> Result<f64, String> {
         .and_then(|v| v.parse::<f64>().ok())
         .ok_or("invalid OKX multiplier")?;
     let size = value * multiplier;
-    if size.is_finite() && size > 0.0 && size <= 1.0 {
+    if size.is_finite() && size > 0.0 && size <= instrument.max_open_interest() {
         Ok(size)
     } else {
-        Err("invalid BTC contract size".into())
+        Err("invalid base-asset contract size".into())
     }
 }
 
-pub(crate) async fn fetch_funding(client: &reqwest::Client) -> Result<FundingObservation, String> {
+pub(crate) async fn fetch_funding(
+    instrument: Instrument,
+    client: &reqwest::Client,
+) -> Result<FundingObservation, String> {
     let now = crate::domain::time::current_unix_time();
     let observation = {
         let rate = get(
             client,
-            "https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP",
+            format!(
+                "https://www.okx.com/api/v5/public/funding-rate?instId={}",
+                instrument.okx_perp()
+            ),
         )
         .await?;
-        parse_funding(&rate, &Value::Null, now)
+        parse_funding(instrument, &rate, &Value::Null, now)
     };
-    observation.ok_or_else(|| "missing or invalid BTC funding rate or interval".to_string())
+    observation.ok_or_else(|| "missing or invalid market funding rate or interval".to_string())
 }
 use crate::exchanges::http::get;
 
@@ -184,16 +212,26 @@ use crate::exchanges::http::get;
 mod metadata_tests {
     use super::*;
     #[test]
+    fn ethena_contract_metadata_allows_ten_base_units_and_rejects_bitcoin() {
+        let data = serde_json::json!({"code":"0","data":[{"instId":"ENA-USDT-SWAP","ctValCcy":"ENA","ctType":"linear","ctVal":"10","ctMult":"1"}]});
+        assert_eq!(
+            contract_size_from_metadata(Instrument::Ethena, &data).unwrap(),
+            10.0
+        );
+        assert!(contract_size_from_metadata(Instrument::Bitcoin, &data).is_err());
+    }
+    #[test]
     fn metadata_controls_contract_conversion_and_rejects_other_units() {
         let mut data = serde_json::json!({"code":"0","data":[{"instId":"BTC-USDT-SWAP","ctValCcy":"BTC","ctType":"linear","ctVal":"0.01","ctMult":"2"}]});
-        let unit = contract_size_from_metadata(&data).unwrap();
+        let unit = contract_size_from_metadata(Instrument::Bitcoin, &data).unwrap();
         assert_eq!(unit, 0.02);
         let trades = parse_okx(
+            Instrument::Bitcoin,
             &serde_json::json!({"arg":{"channel":"trades","instId":"BTC-USDT-SWAP"},"data":[{"instId":"BTC-USDT-SWAP","px":"100","sz":"5","side":"buy","ts":"1234"}]}),
             unit,
         );
-        assert_eq!(trades.trades[0].quantity_btc, 0.1);
+        assert_eq!(trades.trades[0].quantity_base, 0.1);
         data["data"][0]["ctValCcy"] = serde_json::json!("USD");
-        assert!(contract_size_from_metadata(&data).is_err());
+        assert!(contract_size_from_metadata(Instrument::Bitcoin, &data).is_err());
     }
 }

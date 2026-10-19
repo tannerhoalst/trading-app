@@ -3,6 +3,8 @@ use super::*;
 // === Types ===
 #[derive(Debug, Deserialize)]
 pub(super) struct SpotTrade {
+    #[serde(rename = "t")]
+    pub(super) trade_id: u64,
     #[serde(rename = "p")]
     pub(super) price: String,
     #[serde(rename = "q")]
@@ -106,6 +108,7 @@ pub(super) enum TradeInput {
 }
 
 pub(super) struct TradeEnvelope {
+    pub(super) trade_id: Option<u64>,
     pub(super) trade: Trade,
     pub(super) policy: TradeIngestPolicy,
 }
@@ -116,11 +119,11 @@ pub(super) struct TradePipeline {
 }
 
 impl TradePipeline {
-    pub(super) fn try_send_raw(
+    pub(super) async fn send_raw(
         &self,
         value: Value,
-    ) -> std::result::Result<(), mpsc::error::TrySendError<TradeInput>> {
-        self.tx.try_send(TradeInput::Raw(value))
+    ) -> std::result::Result<(), mpsc::error::SendError<TradeInput>> {
+        self.tx.send(TradeInput::Raw(value)).await
     }
 
     pub(super) async fn send_prepared(
@@ -183,5 +186,53 @@ impl TryFrom<PerpTrade> for Trade {
             is_buyer_maker: pt.is_buyer_maker,
             timestamp: pt.trade_time,
         })
+    }
+}
+
+/// Track the raw spot trade sequence independently of REST backfills and market activity.
+#[derive(Default)]
+pub(super) struct SpotTradeSequence {
+    last: Option<(u64, u64)>,
+}
+
+impl SpotTradeSequence {
+    pub(super) fn observe(&mut self, id: u64, timestamp: u64) -> Option<(u64, u64)> {
+        let previous = self.last;
+        if previous.is_some_and(|(last_id, _)| id <= last_id) {
+            return None;
+        }
+        self.last = Some((id, timestamp));
+        previous.and_then(|(last_id, last_timestamp)| {
+            (id.saturating_sub(last_id) > 1).then_some((last_timestamp.min(timestamp), timestamp))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spot_sequence_distinguishes_quiet_markets_from_missing_trades() {
+        let mut sequence = SpotTradeSequence::default();
+        assert_eq!(sequence.observe(100, 1_000), None);
+        // No trades occurred during a long quiet period.
+        assert_eq!(sequence.observe(101, 61_000), None);
+        // A missing trade is detected even within a single millisecond.
+        assert_eq!(sequence.observe(103, 61_000), Some((61_000, 61_000)));
+        // Duplicates or late messages must not move the sequence backwards.
+        assert_eq!(sequence.observe(101, 1_000), None);
+        assert_eq!(sequence.observe(104, 61_001), None);
+        assert_eq!(sequence.observe(107, 61_002), Some((61_001, 61_002)));
+    }
+
+    #[test]
+    fn spot_payload_keeps_the_exchange_trade_id() {
+        let raw: SpotTrade = serde_json::from_value(json!({
+            "t": 123, "p": "0.18735", "q": "12", "m": false, "T": 1000
+        }))
+        .unwrap();
+        assert_eq!(raw.trade_id, 123);
+        assert!(Trade::try_from(raw).unwrap().is_valid());
     }
 }

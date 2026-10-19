@@ -4,7 +4,8 @@ use crate::indicators::open_interest_profile::OpenInterestProfile;
 use crate::storage::minute_buffer::RollingWeeklyData;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
-    extract::State,
+    extract::{Query, State},
+    http::StatusCode,
     response::IntoResponse,
     routing::get,
     Router,
@@ -27,14 +28,27 @@ pub struct AppState {
 
 const CLIENT_SEND_TIMEOUT_MS: u64 = 500;
 
-pub async fn run_ws_server(state: AppState, host: String, port: u16, tls: Option<TlsPaths>) {
-    let app = Router::new()
-        .route("/ws", get(handle_ws))
-        .with_state(state.clone());
+#[derive(Clone)]
+pub struct MarketStates {
+    pub default_symbol: String,
+    pub markets: Arc<std::collections::BTreeMap<String, AppState>>,
+}
+
+#[derive(serde::Deserialize)]
+struct MarketQuery {
+    symbol: Option<String>,
+}
+
+fn market_router(state: MarketStates) -> Router {
+    Router::new().route("/ws", get(handle_ws)).with_state(state)
+}
+
+pub async fn run_ws_server(state: MarketStates, host: String, port: u16, tls: Option<TlsPaths>) {
+    let app = market_router(state.clone());
     let addr = format!("{host}:{port}")
         .parse()
         .expect("Invalid WebSocket bind address");
-    let mut shutdown_rx = state.shutdown_rx.clone();
+    let mut shutdown_rx = state.markets[&state.default_symbol].shutdown_rx.clone();
     let handle = Handle::new();
     let shutdown_handle = handle.clone();
     let shutdown_task = tokio::spawn(async move {
@@ -67,11 +81,21 @@ pub async fn run_ws_server(state: AppState, host: String, port: u16, tls: Option
     let _ = shutdown_task.await;
 }
 
-async fn handle_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(|socket| handle_connection(socket, state))
+async fn handle_ws(
+    ws: WebSocketUpgrade,
+    State(states): State<MarketStates>,
+    Query(query): Query<MarketQuery>,
+) -> axum::response::Response {
+    let symbol = query.symbol.as_deref().unwrap_or(&states.default_symbol);
+    let Some(state) = states.markets.get(symbol).cloned() else {
+        return (StatusCode::BAD_REQUEST, "unsupported market symbol").into_response();
+    };
+    let available_symbols = states.markets.keys().cloned().collect();
+    ws.on_upgrade(|socket| handle_connection(socket, state, available_symbols))
+        .into_response()
 }
 
-async fn handle_connection(mut socket: WebSocket, state: AppState) {
+async fn handle_connection(mut socket: WebSocket, state: AppState, available_symbols: Vec<String>) {
     let mut rx = state.tx.subscribe();
     let mut shutdown_rx = state.shutdown_rx.clone();
     let mut lag_events = 0u32;
@@ -79,7 +103,10 @@ async fn handle_connection(mut socket: WebSocket, state: AppState) {
         "schema_version": WS_SCHEMA_VERSION,
         "type": "protocol",
         "symbol": state.symbol,
-        "timestamp_unit": "milliseconds"
+        "available_symbols": available_symbols,
+        "timestamp_unit": "milliseconds",
+        "base_asset": crate::domain::Instrument::from_symbol(&state.symbol).map(|market| market.base()),
+        "price_decimals": crate::domain::Instrument::from_symbol(&state.symbol).map(|market| market.price_decimals())
     });
     if socket
         .send(Message::Text(protocol.to_string().into()))
@@ -167,6 +194,70 @@ async fn send_with_timeout(socket: &mut WebSocket, message: String) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn websocket_market_selection_isolates_channels_and_rejects_unknown_symbols() {
+        use futures_util::StreamExt;
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let mut markets = std::collections::BTreeMap::new();
+        for instrument in crate::domain::Instrument::ALL {
+            let (tx, _) = broadcast::channel(16);
+            markets.insert(
+                instrument.symbol().to_owned(),
+                AppState {
+                    symbol: instrument.symbol().into(),
+                    buffer: Arc::new(Mutex::new(RollingWeeklyData::new())),
+                    tx,
+                    open_interest_profile: Arc::new(Mutex::new(OpenInterestProfile::new(
+                        instrument.profile_bin_size(),
+                        70.0,
+                        chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap(),
+                    ))),
+                    shutdown_rx: shutdown_rx.clone(),
+                    max_lag_events: 3,
+                },
+            );
+        }
+        let markets = Arc::new(markets);
+        let app = market_router(MarketStates {
+            default_symbol: "BTCUSDT".into(),
+            markets: markets.clone(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut btc, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
+            .await
+            .unwrap();
+        let (mut ena, _) =
+            tokio_tungstenite::connect_async(format!("ws://{address}/ws?symbol=ENAUSDT"))
+                .await
+                .unwrap();
+        for (socket, expected) in [(&mut btc, "BTCUSDT"), (&mut ena, "ENAUSDT")] {
+            let frame = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(frame["symbol"], expected);
+        }
+        markets["BTCUSDT"].tx.send("bitcoin-only".into()).unwrap();
+        markets["ENAUSDT"].tx.send("ethena-only".into()).unwrap();
+        assert_eq!(
+            btc.next().await.unwrap().unwrap().into_text().unwrap(),
+            "bitcoin-only"
+        );
+        assert_eq!(
+            ena.next().await.unwrap().unwrap().into_text().unwrap(),
+            "ethena-only"
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(30), ena.next())
+            .await
+            .is_err());
+        let unknown = tokio_tungstenite::connect_async(format!("ws://{address}/ws?symbol=UNKNOWN"))
+            .await
+            .unwrap_err();
+        assert!(unknown.to_string().contains("400"));
+        shutdown.send(true).unwrap();
+        server.abort();
+    }
 
     #[test]
     fn cvd_message_uses_the_clean_schema() {

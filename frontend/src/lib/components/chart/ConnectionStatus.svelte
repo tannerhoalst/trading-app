@@ -1,6 +1,7 @@
 <script>
 	import { getWebSocketUrl } from '$lib/market/config.js';
 
+	export let symbol = 'BTCUSDT';
 	export let status = 'disconnected';
 	export let reconnectAttempts = 0;
 	export let maxReconnectAttempts = Number.POSITIVE_INFINITY;
@@ -28,7 +29,7 @@
 		}[status] || 'Unknown';
 
 	let showMenu = false;
-	const currentSource = getWebSocketUrl();
+	$: currentSource = getWebSocketUrl(symbol);
 </script>
 
 <div class="relative">
@@ -54,7 +55,7 @@
 		>
 			<div class="p-3">
 				<div class="mb-3 flex items-center gap-2">
-					<img src="/bitcoin-btc-logo.png" alt="Bitcoin" class="h-5 w-5" />
+					<span class="text-sm text-gray-200">{symbol}</span>
 					<span class="text-sm font-medium text-gray-200">Aggregate market data</span>
 				</div>
 				<p class="mb-2 text-xs text-gray-400">Binance · Bybit · OKX · Hyperliquid</p>

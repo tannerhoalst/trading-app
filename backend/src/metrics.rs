@@ -114,8 +114,8 @@ pub fn init_metrics() {
         "Number of fresh exchange venues contributing to an aggregate market leg"
     );
     describe_gauge!(
-        "aggregate_open_interest_btc",
-        "Latest BTC-normalized open interest by venue and in aggregate"
+        "aggregate_open_interest_base",
+        "Latest base-asset-normalized open interest by venue and in aggregate"
     );
     describe_gauge!(
         "aggregate_open_interest_age_seconds",

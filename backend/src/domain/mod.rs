@@ -1,3 +1,5 @@
+pub mod instrument;
+pub use instrument::Instrument;
 pub mod time;
 use serde::{Deserialize, Serialize};
 
@@ -103,7 +105,7 @@ pub struct DerivativeMetrics {
     pub liquidation_partial: bool,
 }
 
-/// OHLC of observed aggregate BTC open interest within a minute.
+/// OHLC of observed aggregate base-asset open interest within a minute.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 pub struct OpenInterestOhlc {
     /// Every included sample had fresh OI from all configured venues. Legacy candles are unverified.
@@ -215,7 +217,7 @@ pub struct NormalizedTrade {
     pub venue: Venue,
     pub market: MarketKind,
     pub price: f64,
-    pub quantity_btc: f64,
+    pub quantity_base: f64,
     pub is_buy: bool,
     pub timestamp_ms: u64,
 }
@@ -224,9 +226,9 @@ impl NormalizedTrade {
     #[must_use]
     pub fn is_valid(self) -> bool {
         self.price.is_finite()
-            && self.quantity_btc.is_finite()
+            && self.quantity_base.is_finite()
             && self.price > 0.0
-            && self.quantity_btc > 0.0
+            && self.quantity_base > 0.0
             && self.timestamp_ms > 0
     }
 }
@@ -236,9 +238,9 @@ pub struct AggregateSnapshot {
     pub oi_weighted_perp_price: f64,
     /// OI-weighted mean squared venue price for deviation-band moments.
     pub perp_price_second_moment: f64,
-    pub open_interest_btc: f64,
+    pub open_interest_base: f64,
     /// OI represented by venues that also have a fresh perpetual price for profile placement.
-    pub profile_open_interest_btc: f64,
+    pub profile_open_interest_base: f64,
     pub perp_venue_count: usize,
     pub open_interest_venue_count: usize,
     pub open_interest_venue_mask: u8,
@@ -249,7 +251,7 @@ pub struct AggregateSnapshot {
 #[derive(Debug, Clone, Copy)]
 pub struct VenueOpenInterestSnapshot {
     pub venue: Venue,
-    pub value_btc: f64,
+    pub value_base: f64,
     pub age_ms: Option<u64>,
     pub fresh: bool,
 }

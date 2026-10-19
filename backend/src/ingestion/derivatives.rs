@@ -3,6 +3,7 @@
 //! are observed quote notionals, not an estimate of events omitted by public feeds.
 use crate::domain::derivatives::{FundingObservation, LiquidatedSide, Liquidation};
 use crate::domain::DerivativeMetrics;
+use crate::domain::Instrument;
 use crate::exchanges::http::check_response;
 use crate::{
     api::protocol::WebSocketMessage,
@@ -53,15 +54,15 @@ impl DerivativesState {
                 continue;
             };
             if !oi.fresh
-                || !oi.value_btc.is_finite()
-                || oi.value_btc <= 0.0
+                || !oi.value_base.is_finite()
+                || oi.value_base <= 0.0
                 || observation.time > now
                 || now - observation.time > FUNDING_MAX_AGE_MS
             {
                 continue;
             }
-            weighted += observation.rate_8h * oi.value_btc;
-            weight += oi.value_btc;
+            weighted += observation.rate_8h * oi.value_base;
+            weight += oi.value_base;
             mask |= oi.venue.bit();
         }
         let rate = weighted / weight;
@@ -249,12 +250,14 @@ async fn publish(ctx: Arc<MarketContext>, state: Arc<Mutex<DerivativesState>>) {
             );
         }
         let (rate, mask) = state.funding_snapshot(now, &open_interest);
-        metrics::gauge!("aggregate_funding_venue_count").set(mask.count_ones() as f64);
+        metrics::gauge!("aggregate_funding_venue_count", "symbol" => ctx.binance.symbol.clone())
+            .set(mask.count_ones() as f64);
         if let Some(rate) = rate {
-            metrics::gauge!("aggregate_funding_rate_8h").set(rate);
+            metrics::gauge!("aggregate_funding_rate_8h", "symbol" => ctx.binance.symbol.clone())
+                .set(rate);
         }
         for venue in LIQUIDATION_VENUES {
-            metrics::gauge!("liquidation_feed_connected", "venue" => venue.as_str()).set(
+            metrics::gauge!("liquidation_feed_connected", "symbol" => ctx.binance.symbol.clone(), "venue" => venue.as_str()).set(
                 if state.connections.contains_key(&venue) {
                     1.0
                 } else {
@@ -334,19 +337,19 @@ async fn liquidation_connection(
     client: &reqwest::Client,
     venue: Venue,
 ) -> Result<(), String> {
-    let contract_btc = if venue == Venue::Okx {
-        Some(crate::exchanges::okx::contract_size(client).await?)
+    let contract_base = if venue == Venue::Okx {
+        Some(crate::exchanges::okx::contract_size(ctx.binance.instrument(), client).await?)
     } else {
         None
     };
     let (url, subscription) = match venue {
         Venue::Binance => (
             "wss://fstream.binance.com/market/ws",
-            json!({"method":"SUBSCRIBE","params":["btcusdt@forceOrder"],"id":1}),
+            json!({"method":"SUBSCRIBE","params":[format!("{}@forceOrder", ctx.binance.symbol.to_ascii_lowercase())],"id":1}),
         ),
         Venue::Bybit => (
             ctx.aggregation.bybit_perp_ws_url.as_str(),
-            json!({"op":"subscribe","args":["allLiquidation.BTCUSDT"]}),
+            json!({"op":"subscribe","args":[format!("allLiquidation.{}", ctx.binance.symbol)]}),
         ),
         Venue::Okx => (
             ctx.aggregation.okx_ws_url.as_str(),
@@ -402,9 +405,9 @@ async fn liquidation_connection(
                             tracing::info!(venue = venue.as_str(), "liquidation feed subscribed");
                         }
                         state.sample(now);
-                        for event in parse_liquidations(venue, &value, contract_btc) {
+                        for event in parse_liquidations(ctx.binance.instrument(), venue, &value, contract_base) {
                             let accepted = state.record(venue, event, now);
-                            metrics::counter!("liquidation_events_total", "venue" => venue.as_str(), "status" => if accepted { "accepted" } else { "ignored" }).increment(1);
+                            metrics::counter!("liquidation_events_total", "symbol" => ctx.binance.symbol.clone(), "venue" => venue.as_str(), "status" => if accepted { "accepted" } else { "ignored" }).increment(1);
                         }
                     }
                     _ => {}
@@ -417,17 +420,33 @@ async fn liquidation_connection(
 #[cfg(test)]
 fn parse_funding(venue: Venue, rate: &Value, info: &Value, now: u64) -> Option<FundingObservation> {
     match venue {
-        Venue::Binance => crate::exchanges::binance::derivatives::parse_funding(rate, info, now),
-        Venue::Bybit => crate::exchanges::bybit::parse_funding(rate, info, now),
-        Venue::Okx => crate::exchanges::okx::parse_funding(rate, info, now),
-        Venue::Hyperliquid => crate::exchanges::hyperliquid::parse_funding(rate, info, now),
+        Venue::Binance => crate::exchanges::binance::derivatives::parse_funding(
+            Instrument::Bitcoin,
+            rate,
+            info,
+            now,
+        ),
+        Venue::Bybit => {
+            crate::exchanges::bybit::parse_funding(Instrument::Bitcoin, rate, info, now)
+        }
+        Venue::Okx => crate::exchanges::okx::parse_funding(Instrument::Bitcoin, rate, info, now),
+        Venue::Hyperliquid => {
+            crate::exchanges::hyperliquid::parse_funding(Instrument::Bitcoin, rate, info, now)
+        }
     }
 }
-fn parse_liquidations(venue: Venue, value: &Value, unit: Option<f64>) -> Vec<Liquidation> {
+fn parse_liquidations(
+    instrument: Instrument,
+    venue: Venue,
+    value: &Value,
+    unit: Option<f64>,
+) -> Vec<Liquidation> {
     match venue {
-        Venue::Binance => crate::exchanges::binance::derivatives::parse_liquidations(value, unit),
-        Venue::Bybit => crate::exchanges::bybit::parse_liquidations(value, unit),
-        Venue::Okx => crate::exchanges::okx::parse_liquidations(value, unit),
+        Venue::Binance => {
+            crate::exchanges::binance::derivatives::parse_liquidations(instrument, value, unit)
+        }
+        Venue::Bybit => crate::exchanges::bybit::parse_liquidations(instrument, value, unit),
+        Venue::Okx => crate::exchanges::okx::parse_liquidations(instrument, value, unit),
         Venue::Hyperliquid => Vec::new(),
     }
 }
@@ -439,13 +458,20 @@ async fn fetch_funding(
 ) -> Result<FundingObservation, String> {
     match venue {
         Venue::Binance => {
-            crate::exchanges::binance::derivatives::fetch_funding(client, &ctx.binance.api_base_url)
-                .await
+            crate::exchanges::binance::derivatives::fetch_funding(
+                ctx.binance.instrument(),
+                client,
+                &ctx.binance.api_base_url,
+            )
+            .await
         }
-        Venue::Bybit => crate::exchanges::bybit::fetch_funding(client).await,
-        Venue::Okx => crate::exchanges::okx::fetch_funding(client).await,
+        Venue::Bybit => {
+            crate::exchanges::bybit::fetch_funding(ctx.binance.instrument(), client).await
+        }
+        Venue::Okx => crate::exchanges::okx::fetch_funding(ctx.binance.instrument(), client).await,
         Venue::Hyperliquid => {
             crate::exchanges::hyperliquid::fetch_funding(
+                ctx.binance.instrument(),
                 client,
                 &ctx.aggregation.hyperliquid_api_url,
             )
@@ -458,10 +484,10 @@ async fn fetch_funding(
 mod tests {
     use super::*;
 
-    fn oi(venue: Venue, value_btc: f64, fresh: bool) -> VenueOpenInterestSnapshot {
+    fn oi(venue: Venue, value_base: f64, fresh: bool) -> VenueOpenInterestSnapshot {
         VenueOpenInterestSnapshot {
             venue,
-            value_btc,
+            value_base,
             fresh,
             age_ms: Some(0),
         }
@@ -631,11 +657,11 @@ mod tests {
             ),
         ];
         for (venue, message, expected) in cases {
-            let events = parse_liquidations(venue, &message, None);
+            let events = parse_liquidations(Instrument::Bitcoin, venue, &message, None);
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].side, expected);
             assert!(state.record(venue, events.into_iter().next().unwrap(), 180_000));
-            let replay = parse_liquidations(venue, &message, None).remove(0);
+            let replay = parse_liquidations(Instrument::Bitcoin, venue, &message, None).remove(0);
             assert!(!state.record(venue, replay, 180_000));
         }
         let minute = state.minutes[&120_000].metrics;
@@ -651,7 +677,7 @@ mod tests {
             ("unknown", "buy", None),
         ] {
             let message = json!({"arg":{"channel":"liquidation-orders"},"data":[{"instId":"BTC-USDT-SWAP","details":[{"posSide":position,"side":order,"ts":"120001","bkPx":"100","sz":"200"}]}]});
-            let events = parse_liquidations(Venue::Okx, &message, Some(0.01));
+            let events = parse_liquidations(Instrument::Bitcoin, Venue::Okx, &message, Some(0.01));
             assert_eq!(events.first().map(|event| event.side), expected);
         }
         for venue in [Venue::Binance, Venue::Bybit] {
@@ -660,7 +686,7 @@ mod tests {
             } else {
                 json!({"topic":"allLiquidation.BTCUSDT","data":[{"s":"BTCUSDT","S":"unknown","T":120001,"p":"100","v":"2"}]})
             };
-            assert!(parse_liquidations(venue, &message, None).is_empty());
+            assert!(parse_liquidations(Instrument::Bitcoin, venue, &message, None).is_empty());
         }
     }
 
@@ -696,17 +722,21 @@ mod tests {
     fn coin_margined_liquidations_are_excluded() {
         for instrument in ["BTCUSD_PERP", "BTCUSD_260925"] {
             let message = json!({"e":"forceOrder","o":{"s":instrument,"S":"SELL","T":120000,"ap":"100","z":"2"}});
-            assert!(parse_liquidations(Venue::Binance, &message, None).is_empty());
+            assert!(
+                parse_liquidations(Instrument::Bitcoin, Venue::Binance, &message, None).is_empty()
+            );
         }
         for topic in ["allLiquidation.BTCUSD", "allLiquidation.BTCUSDT"] {
             let message = json!({"topic":topic,"data":[{"s":"BTCUSD","S":"Buy","T":120000,"p":"100","v":"3"}]});
-            assert!(parse_liquidations(Venue::Bybit, &message, None).is_empty());
+            assert!(
+                parse_liquidations(Instrument::Bitcoin, Venue::Bybit, &message, None).is_empty()
+            );
         }
         let message = json!({"arg":{"channel":"liquidation-orders"},"data":[
             {"instId":"BTC-USD-SWAP","details":[{"posSide":"long","ts":"120000","bkPx":"100","sz":"999"}]},
             {"instId":"BTC-USDT-SWAP","details":[{"posSide":"short","ts":"120000","bkPx":"100","sz":"200"}]}
         ]});
-        let events = parse_liquidations(Venue::Okx, &message, Some(0.01));
+        let events = parse_liquidations(Instrument::Bitcoin, Venue::Okx, &message, Some(0.01));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].notional, 200.0);
         assert_eq!(events[0].side, LiquidatedSide::Short);
@@ -716,17 +746,17 @@ mod tests {
     fn liquidation_adapters_convert_units_and_reject_other_symbols() {
         let binance = json!({"e":"forceOrder","o":{"s":"BTCUSDT","S":"SELL","T":120000,"ap":"100","q":"999","z":"2"}});
         assert_eq!(
-            parse_liquidations(Venue::Binance, &binance, None)[0].notional,
+            parse_liquidations(Instrument::Bitcoin, Venue::Binance, &binance, None)[0].notional,
             200.0
         );
         let bybit = json!({"topic":"allLiquidation.BTCUSDT","data":[{"s":"BTCUSDT","S":"Buy","T":120000,"p":"100","v":"3"},{"s":"ETHUSDT","T":120000,"p":"100","v":"999"}]});
-        let events = parse_liquidations(Venue::Bybit, &bybit, None);
+        let events = parse_liquidations(Instrument::Bitcoin, Venue::Bybit, &bybit, None);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].notional, 300.0);
         let okx = json!({"arg":{"channel":"liquidation-orders"},"data":[{"instId":"BTC-USDT-SWAP","details":[{"posSide":"long","side":"sell","ts":"120000","bkPx":"100","sz":"200"}]},{"instId":"ETH-USDT-SWAP","details":[{"posSide":"long","side":"sell","ts":"120000","bkPx":"100","sz":"999"}]}]});
-        let events = parse_liquidations(Venue::Okx, &okx, Some(0.01));
+        let events = parse_liquidations(Instrument::Bitcoin, Venue::Okx, &okx, Some(0.01));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].notional, 200.0);
-        assert!(parse_liquidations(Venue::Okx, &okx, None).is_empty());
+        assert!(parse_liquidations(Instrument::Bitcoin, Venue::Okx, &okx, None).is_empty());
     }
 }

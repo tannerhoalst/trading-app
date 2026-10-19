@@ -63,3 +63,13 @@ OI candle samples require fresh OI from all four venues. `ohlc.coverage_complete
 that every included sample used that complete venue set; samples during incomplete coverage are
 omitted. It does not certify continuous coverage. Minutes without any complete sample are unavailable.
 Legacy OI without this marker is hidden on load without rewriting the saved files.
+
+
+### Market selection
+
+`/ws?symbol=BTCUSDT` and `/ws?symbol=ENAUSDT` select an isolated market snapshot and live channel.
+Omitting the query selects `binance.symbol`; unsupported or disabled symbols return HTTP 400.
+The initial protocol message includes `symbol`, `base_asset`, `price_decimals`, and `available_symbols`. Candle and
+indicator payloads retain schema v14 and belong to that connection's market. Open-interest profile
+`source` is `aggregate_base_open_interest_and_oi_weighted_perp_price`; OI quantities are in the
+selected base asset. Consumers must discard the previous market's state when switching.

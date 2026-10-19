@@ -23,7 +23,10 @@ export function parseMarketMessage(raw) {
 	return payload;
 }
 
-const PROFILE_SOURCE = 'aggregate_btc_open_interest_and_oi_weighted_perp_price';
+const PROFILE_SOURCES = new Set([
+	'aggregate_btc_open_interest_and_oi_weighted_perp_price',
+	'aggregate_base_open_interest_and_oi_weighted_perp_price'
+]);
 
 export function openInterestProfileMessageToState(payload) {
 	if (payload?.type !== 'open_interest_profile') return null;
@@ -32,9 +35,9 @@ export function openInterestProfileMessageToState(payload) {
 		'exchange_backfilled_and_live',
 		'archive_sampled_and_locally_observed'
 	]);
-	if (payload.source !== PROFILE_SOURCE || !acceptedCoverage.has(payload.coverage)) {
+	if (!PROFILE_SOURCES.has(payload.source) || !acceptedCoverage.has(payload.coverage)) {
 		throw new Error(
-			'Open interest profile must contain aggregate BTC OI and OI-weighted perp prices'
+			'Open interest profile must contain aggregate base-asset OI and OI-weighted perp prices'
 		);
 	}
 	const binSize = Number(payload.bin_size);

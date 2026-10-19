@@ -180,10 +180,12 @@ pub(super) fn start(app: &AppContext, lifecycle: &TaskSupervisor) {
         });
         lifecycle.register("application service", handle);
     }
+}
 
+/// One process-wide RSS monitor, regardless of the number of markets.
+pub(super) fn start_process_memory_monitor(memory_limit_mb: usize, lifecycle: &TaskSupervisor) {
     // Monitor process memory without discarding authoritative market history.
     {
-        let memory_limit_mb = app.config.performance.memory_limit_mb;
         let mut shutdown_rx = lifecycle.subscribe();
         let handle = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));

@@ -12,3 +12,6 @@ pub(crate) struct ParsedUpdates {
 }
 
 pub(crate) mod http;
+
+#[cfg(test)]
+mod market_tests;

@@ -223,8 +223,8 @@ impl EnhancedCandlestickBuilder {
         true
     }
 
-    fn record_cvd(&mut self, price: f64, quantity_btc: f64, is_buy: bool, trade_type: TradeType) {
-        let signed_notional = if is_buy { 1.0 } else { -1.0 } * price * quantity_btc;
+    fn record_cvd(&mut self, price: f64, quantity_base: f64, is_buy: bool, trade_type: TradeType) {
+        let signed_notional = if is_buy { 1.0 } else { -1.0 } * price * quantity_base;
         // Independent of the legacy weekly cumulative counters, including at the anchor.
         if let Some(time) = self.cvd_current_interval {
             let complete = self
@@ -281,18 +281,18 @@ impl EnhancedCandlestickBuilder {
     pub fn process_supplemental_trade(
         &mut self,
         price: f64,
-        quantity_btc: f64,
+        quantity_base: f64,
         is_buy: bool,
         trade_time_ms: u64,
         trade_type: TradeType,
     ) -> bool {
-        if !valid_trade(price, quantity_btc, trade_time_ms)
+        if !valid_trade(price, quantity_base, trade_time_ms)
             || !self.ensure_session(trade_time_ms)
             || !self.advance_cvd_interval(trade_time_ms)
         {
             return false;
         }
-        self.record_cvd(price, quantity_btc, is_buy, trade_type);
+        self.record_cvd(price, quantity_base, is_buy, trade_type);
         true
     }
 
@@ -301,14 +301,14 @@ impl EnhancedCandlestickBuilder {
         &mut self,
         price: f64,
         price_second_moment: f64,
-        open_interest_btc: f64,
+        open_interest_base: f64,
         sample_time_ms: u64,
     ) -> bool {
         if !self.aggregate_deviation_bands
-            || !valid_trade(price, open_interest_btc, sample_time_ms)
+            || !valid_trade(price, open_interest_base, sample_time_ms)
             || !price_second_moment.is_finite()
             || price_second_moment < price * price * (1.0 - 1e-12)
-            || !(price_second_moment * open_interest_btc).is_finite()
+            || !(price_second_moment * open_interest_base).is_finite()
             || !self.ensure_session(sample_time_ms)
         {
             return false;
@@ -330,9 +330,9 @@ impl EnhancedCandlestickBuilder {
             }
             Some(_) => return false,
         }
-        self.band_current_weight = open_interest_btc;
-        self.band_current_weighted_price = price * open_interest_btc;
-        self.band_current_weighted_squared = price_second_moment * open_interest_btc;
+        self.band_current_weight = open_interest_base;
+        self.band_current_weighted_price = price * open_interest_base;
+        self.band_current_weighted_squared = price_second_moment * open_interest_base;
         self.band_moments.insert(
             interval_start,
             BandMoment {
@@ -353,18 +353,18 @@ impl EnhancedCandlestickBuilder {
     pub fn process_trade(
         &mut self,
         price: f64,
-        quantity_btc: f64,
+        quantity_base: f64,
         is_buy: bool,
         trade_time_ms: u64,
         trade_type: TradeType,
     ) -> Option<TotalData> {
-        if !valid_trade(price, quantity_btc, trade_time_ms)
+        if !valid_trade(price, quantity_base, trade_time_ms)
             || !self.ensure_session(trade_time_ms)
             || !self.advance_cvd_interval(trade_time_ms)
         {
             return None;
         }
-        self.record_cvd(price, quantity_btc, is_buy, trade_type);
+        self.record_cvd(price, quantity_base, is_buy, trade_type);
         if matches!(trade_type, TradeType::Spot) {
             return None;
         }
@@ -377,7 +377,7 @@ impl EnhancedCandlestickBuilder {
                     candle.high = candle.high.max(price);
                     candle.low = candle.low.min(price);
                     candle.close = price;
-                    candle.volume += price * quantity_btc;
+                    candle.volume += price * quantity_base;
                 }
                 None
             }
@@ -388,12 +388,12 @@ impl EnhancedCandlestickBuilder {
                     self.previous_candles.remove(0);
                 }
                 let row = self.row(current, finalized);
-                self.start_candle(interval_start, price, quantity_btc);
+                self.start_candle(interval_start, price, quantity_base);
                 Some(row)
             }
             Some(_) => None,
             None => {
-                self.start_candle(interval_start, price, quantity_btc);
+                self.start_candle(interval_start, price, quantity_base);
                 None
             }
         }
@@ -404,14 +404,14 @@ impl EnhancedCandlestickBuilder {
         Some(self.row(self.current_interval_time?, self.current_candle.clone()?))
     }
 
-    fn start_candle(&mut self, interval_start: u64, price: f64, quantity_btc: f64) {
+    fn start_candle(&mut self, interval_start: u64, price: f64, quantity_base: f64) {
         self.current_interval_time = Some(interval_start);
         self.current_candle = Some(Candle {
             open: price,
             high: price,
             low: price,
             close: price,
-            volume: price * quantity_btc,
+            volume: price * quantity_base,
         });
     }
 
@@ -588,11 +588,11 @@ impl EnhancedCandlestickBuilder {
     }
 }
 
-fn valid_trade(price: f64, quantity_btc: f64, timestamp_ms: u64) -> bool {
+fn valid_trade(price: f64, quantity_base: f64, timestamp_ms: u64) -> bool {
     price.is_finite()
-        && quantity_btc.is_finite()
+        && quantity_base.is_finite()
         && price > 0.0
-        && quantity_btc > 0.0
+        && quantity_base > 0.0
         && timestamp_ms > 0
 }
 

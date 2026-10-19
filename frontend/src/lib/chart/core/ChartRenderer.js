@@ -310,6 +310,16 @@ export class ChartRenderer {
 	/**
 	 * Clear all chart data
 	 */
+	resetMarket(priceDecimals) {
+		this.openInterestProfileRenderer.setProfile(null);
+		this.bandsRenderer.sessionAnchor = undefined;
+		this.usSessionRangeRenderer.clear();
+		this.yAxis.priceDecimals = priceDecimals;
+		this.yAxis.setCurrentValue(null);
+		this.priceScale.updatePriceRange(0, 1);
+		this.clearData();
+	}
+
 	clearData() {
 		debug('[ChartRenderer] Clearing all data');
 		this.dataSeries.clear();

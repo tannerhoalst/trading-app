@@ -226,7 +226,7 @@ impl OpenInterestProfile {
             value_area_high: value_area
                 .as_ref()
                 .map(|(_, _, high)| self.bin_center(*high) + self.bin_size / 2.0),
-            source: "aggregate_btc_open_interest_and_oi_weighted_perp_price".to_string(),
+            source: "aggregate_base_open_interest_and_oi_weighted_perp_price".to_string(),
             coverage: if self.historical_backfill_complete {
                 "exchange_backfilled_and_live"
             } else {

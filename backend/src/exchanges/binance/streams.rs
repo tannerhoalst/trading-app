@@ -124,14 +124,13 @@ pub(super) async fn start_enhanced_spot_stream(
                             // Parse the stream message to determine event type
                             if let Ok(stream_msg) = serde_json::from_str::<StreamMessage>(&text) {
                                 if stream_msg.stream.contains("@trade") {
-                                    match trade_pipeline.try_send_raw(stream_msg.data) {
-                                        Ok(()) => {}
-                                        Err(mpsc::error::TrySendError::Full(_)) => {
-                                            counter!("ingest_pipeline_drops_total", "stream" => "spot", "stage" => "ingest").increment(1);
-                                        }
-                                        Err(mpsc::error::TrySendError::Closed(_)) => {
-                                            report_pipeline_closed(&ctx, "spot_trade");
-                                            break;
+                                    tokio::select! {
+                                        _ = shutdown_rx.changed() => break,
+                                        result = trade_pipeline.send_raw(stream_msg.data) => {
+                                            if result.is_err() {
+                                                report_pipeline_closed(&ctx, "spot_trade");
+                                                break;
+                                            }
                                         }
                                     }
                                 }
@@ -410,14 +409,13 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                                 );
                                                 continue;
                                             }
-                                            match trade_tx.try_send(data_field.clone()) {
-                                                Ok(()) => {}
-                                                Err(mpsc::error::TrySendError::Full(_)) => {
-                                                    counter!("ingest_pipeline_drops_total", "stream" => "futures", "stage" => "ingest").increment(1);
-                                                }
-                                                Err(mpsc::error::TrySendError::Closed(_)) => {
-                                                    report_pipeline_closed(&ctx, "futures_trade");
-                                                    break;
+                                            tokio::select! {
+                                                _ = shutdown_rx.changed() => break,
+                                                result = trade_tx.send(data_field.clone()) => {
+                                                    if result.is_err() {
+                                                        report_pipeline_closed(&ctx, "futures_trade");
+                                                        break;
+                                                    }
                                                 }
                                             }
                                         }
