@@ -54,6 +54,10 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			for (const field of CLOSING_FIELDS) aggregate[field] = candle[field] ?? null;
 			for (const field of TRADE_DELTA_FIELDS) aggregate[field] = candle[field] ?? null;
 			aggregate.deltaComplete = candle.deltaComplete === true && candle.time === time;
+			if (candle.time !== time) {
+				aggregate.perpVolume = null;
+				aggregate.spotVolume = null;
+			}
 			aggregate.openInterestOhlc = openInterestCandle(candle);
 			aggregate.openInterest = aggregate.openInterestOhlc?.close ?? null;
 			aggregate.fundingRate = candle.fundingRate ?? null;
@@ -74,6 +78,15 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		}
 		current.deltaComplete &&= candle.deltaComplete === true && candle.time === current.deltaEndTime;
 		current.deltaEndTime = candle.deltaEndTime;
+		// A pressure denominator must cover exactly the same minutes as its delta.
+		for (const field of ['perpVolume', 'spotVolume']) {
+			current[field] =
+				Number.isFinite(current[field]) &&
+				Number.isFinite(candle[field]) &&
+				candle.time === current.lastMinute + 60_000
+					? current[field] + candle[field]
+					: null;
+		}
 		for (const field of ['perpDelta', 'spotDelta', 'tradeCount']) {
 			if (Number.isFinite(candle[field])) current[field] = (current[field] ?? 0) + candle[field];
 		}
@@ -122,6 +135,8 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		) {
 			aggregate.bandInputPartial = true;
 			aggregate.deltaComplete = false;
+			aggregate.perpVolume = null;
+			aggregate.spotVolume = null;
 		}
 		delete aggregate.lastMinute;
 	}

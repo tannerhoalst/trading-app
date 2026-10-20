@@ -274,6 +274,7 @@ test('hidden CVD context warms every displayed 5m score, survives corrections an
 		const series = new DataSeries();
 		series.loadBars(store.bars);
 		const renderer = new OpenInterestCvdRenderer();
+		renderer.backgroundMode = 'original';
 		renderer.setDataSeries(series);
 		renderer.updateScores();
 		assert.deepEqual(renderer.results, expected());

@@ -17,6 +17,8 @@ function historical(price = 100, minutes = 1000) {
 			trade_delta: {
 				perp: i % 3 ? 2 : -1,
 				spot: 1,
+				perp_volume: 10,
+				spot_volume: 10,
 				complete: true,
 				trade_count: 100 + (i % 10) * 20
 			},
@@ -53,6 +55,28 @@ async function setup(page) {
 	return { connections, errors };
 }
 const image = (page) => page.locator('.chart-canvas').evaluate((canvas) => canvas.toDataURL());
+
+test('flow background defaults to exhaustion and can be compared with original CVD', async ({
+	page
+}) => {
+	const { errors } = await setup(page);
+	const strategy = page.getByRole('combobox', { name: 'Open interest background strategy' });
+	await expect(strategy).toHaveValue('exhaustion');
+	await expect(page.getByText('Cyan: oversold setup')).toBeVisible();
+	const exhaustion = await image(page);
+	await strategy.selectOption('original');
+	await expect(page.getByText('1,440-candle cumulative perp − spot range')).toBeVisible();
+	await expect.poll(() => image(page)).not.toBe(exhaustion);
+	await strategy.selectOption('exhaustion');
+	await expect(page.getByText('▲ / ▼ confirmed turns')).toBeVisible();
+	await expect.poll(() => image(page)).toBe(exhaustion);
+	await page.setViewportSize({ width: 375, height: 800 });
+	await expect(strategy).toBeVisible();
+	expect(await page.locator('.flow-legend').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(
+		true
+	);
+	expect(errors).toEqual([]);
+});
 
 test('compact header fixes candle style and fits the full session bar when resized', async ({
 	page
@@ -291,6 +315,9 @@ test('black axes, signed funding fill and deviation percentages render together'
 
 test('CVD background uses subdued red and cyan with near-black weak scores', async ({ page }) => {
 	const { connections, errors } = await setup(page);
+	await page
+		.getByRole('combobox', { name: 'Open interest background strategy' })
+		.selectOption('original');
 	const payload = historical();
 	let previous = 0;
 	for (const [i, row] of payload.data.entries()) {

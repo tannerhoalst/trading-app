@@ -17,6 +17,8 @@ export interface OpenInterestOhlc {
 }
 
 export interface MarketBar extends Candle {
+	flowExhaustion?:
+		ReturnType<typeof import('../indicators/flowExhaustion.js').flowExhaustion>[number] | null;
 	rollingCvd?: ReturnType<typeof import('../indicators/rollingCvd.js').rollingCvd>[number] | null;
 	rollingBands?: {
 		vwap: number | null;
@@ -43,6 +45,8 @@ export interface MarketBar extends Candle {
 	openInterestOhlc?: OpenInterestOhlc | null;
 	perpDelta?: number | null;
 	spotDelta?: number | null;
+	perpVolume?: number | null;
+	spotVolume?: number | null;
 	tradeCount?: number | null;
 	deltaComplete?: boolean;
 	deltaEndTime?: number;

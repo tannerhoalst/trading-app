@@ -315,10 +315,12 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
         if matches!(
             row.provenance.candle,
             MetricSource::LiveStream | MetricSource::PersistedLive
-        ) && row
-            .trade_delta
-            .is_some_and(|d| d.complete && d.trade_count.is_some())
-            && row.provenance.open_interest.is_available()
+        ) && row.trade_delta.is_some_and(|d| {
+            d.complete
+                && d.trade_count.is_some()
+                && d.perp_volume.is_some()
+                && d.spot_volume.is_some()
+        }) && row.provenance.open_interest.is_available()
             && row.provenance.bands.is_available()
             && row.band_moment.is_some()
             && row.derivatives.funding_rate.is_some()

@@ -130,3 +130,34 @@ The `/health/detailed` response includes per-venue market freshness, funding fre
 subscription availability, indicator persistence, and archive-backfill status. Archive gaps remain
 visible in health and provenance without changing the frontend's immediate-display behavior.
 This restructure keeps existing configuration, saved-file schemas, and WebSocket schema 14.
+
+## Experimental flow background
+
+The Open Interest pane defaults to **Flow exhaustion**. The selector above the chart
+also offers **Original CVD** for visual comparison. Cyan marks an oversold setup, red
+an overbought setup, and black means no setup (or unavailable history, indicated in
+the legend). Triangles mark subsequent price/flow confirmation on closed candles;
+the current candle's background remains provisional.
+
+On a 5-minute chart, the detector divides the last hour's signed quote delta by
+the corresponding total quote volume separately for spot and perpetual markets.
+It compares the pressure spread with the preceding three days (minimum 12 hours
+of observations, standard-deviation floor 0.03). A setup requires a spread excursion
+of at least one standard deviation, an absolute spread of at least 0.03, and price
+at least one deviation from a six-hour Binance volume-weighted mean. The price
+deviation is floored by average true range. Perp pressure must have the expected
+sign, and spot must be neutral/supportive or improving against the move.
+
+A setup can confirm within 30 minutes when price closes beyond the preceding
+three candles' high/low and the spread improves by at least 0.03. There is a one-hour
+confirmation cooldown. On coarse timeframes, minimum candle counts expand these
+windows. Defaults are in `frontend/src/lib/indicators/flowExhaustion.js`.
+
+Optional `trade_delta.perp_volume` and `spot_volume` fields preserve matching
+denominators through live collection, persistence and archive reconstruction.
+Legacy records remain readable. Archive enrichment replaces a legacy delta/volume
+bundle together; new-format live observations retain precedence. Missing flow
+history stays unavailable until the one-hour observation window is populated;
+no volume is inferred from price candles. Cached archive volumes can restore older
+history without another download. After upgrading, restart the backend to expose
+these fields. This is a visual research indicator, not a performance-validated strategy.

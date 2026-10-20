@@ -160,6 +160,8 @@ mod tests {
             perp: -125.0,
             spot: 50.0,
             trade_count: Some(12),
+            perp_volume: Some(200.0),
+            spot_volume: Some(100.0),
             complete: true,
         });
         append(&path, session, session + 60_000, &saved).unwrap();
@@ -167,8 +169,21 @@ mod tests {
         assert_eq!(delta.perp, -125.0);
         assert_eq!(delta.spot, 50.0);
         assert_eq!(delta.trade_count, Some(12));
+        assert_eq!(delta.perp_volume, Some(200.0));
+        assert_eq!(delta.spot_volume, Some(100.0));
         assert!(delta.complete);
         let mut legacy = serde_json::to_value(saved).unwrap();
+        legacy["trade_delta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("perp_volume");
+        legacy["trade_delta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("spot_volume");
+        let restored: TotalData = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(restored.trade_delta.unwrap().perp_volume, None);
+        assert_eq!(restored.trade_delta.unwrap().spot_volume, None);
         legacy["trade_delta"]
             .as_object_mut()
             .unwrap()

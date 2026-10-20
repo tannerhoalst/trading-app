@@ -190,6 +190,8 @@ fn gaps_are_not_zero_future_samples_are_not_used_and_volume_mismatch_is_rejected
     let full = evaluate(&files);
     assert_eq!(full.trade_delta.unwrap().perp, 800.0);
     assert_eq!(full.trade_delta.unwrap().spot, -800.0);
+    assert_eq!(full.trade_delta.unwrap().perp_volume, Some(800.0));
+    assert_eq!(full.trade_delta.unwrap().spot_volume, Some(800.0));
     assert_eq!(full.open_interest, 40.0);
     assert_eq!(full.derivatives.funding_venues, 8); // Unknown funding intervals are not guessed.
     files.remove(&(TIME, 1));
@@ -289,6 +291,8 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
         perp: 123.0,
         spot: 456.0,
         trade_count: None,
+        perp_volume: Some(500.0),
+        spot_volume: Some(500.0),
         complete: true,
     });
     live.derivatives.liquidations = Some(0.0);
@@ -334,6 +338,8 @@ fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
     live.provenance.spot_cvd = MetricSource::PersistedLive;
     live.trade_delta = Some(TradeDelta {
         trade_count: Some(7),
+        perp_volume: Some(10.0),
+        spot_volume: Some(10.0),
         ..Default::default()
     });
     let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
@@ -344,6 +350,49 @@ fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
         buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
         Some(7)
     );
+}
+
+#[test]
+fn flow_volume_upgrade_replaces_legacy_ratios_atomically_and_preserves_new_live_observations() {
+    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
+    let archive = reconstruct(
+        &[row(TIME)],
+        &complete_files(),
+        settings,
+        2.5,
+        TIME,
+        TIME + HOUR,
+    )
+    .0
+    .remove(0);
+    let mut legacy = row(TIME);
+    legacy.provenance.perp_cvd = MetricSource::PersistedLive;
+    legacy.provenance.spot_cvd = MetricSource::PersistedLive;
+    legacy.trade_delta = Some(TradeDelta {
+        perp: 123.0,
+        spot: -45.0,
+        trade_count: Some(7),
+        complete: true,
+        ..Default::default()
+    });
+    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    buffer.push(legacy.clone());
+    buffer.merge_archive(vec![archive.clone()]);
+    let upgraded = buffer.get_all_data()[0].trade_delta.unwrap();
+    assert_eq!(upgraded.perp, 800.0);
+    assert_eq!(upgraded.spot, -800.0);
+    assert_eq!(upgraded.perp_volume, Some(800.0));
+    assert_eq!(upgraded.spot_volume, Some(800.0));
+    assert!(!upgraded.complete);
+    legacy.trade_delta.as_mut().unwrap().perp_volume = Some(200.0);
+    legacy.trade_delta.as_mut().unwrap().spot_volume = Some(100.0);
+    buffer.push(legacy);
+    buffer.merge_archive(vec![archive]);
+    let live = buffer.get_all_data()[0].trade_delta.unwrap();
+    assert_eq!(live.perp, 123.0);
+    assert_eq!(live.perp_volume, Some(200.0));
+    assert_eq!(live.spot_volume, Some(100.0));
+    assert_eq!(live.trade_count, Some(7));
 }
 
 #[test]
@@ -378,6 +427,13 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
             weighted_squared: 10_000.0,
             multiplier: 2.5,
         });
+    }
+    // Legacy denominators must be backfilled before an hour can be skipped.
+    assert_ne!(complete_local_hours(&rows).get(&TIME), Some(&60));
+    for row in &mut rows {
+        let delta = row.trade_delta.as_mut().unwrap();
+        delta.perp_volume = Some(0.0);
+        delta.spot_volume = Some(0.0);
     }
     // An observed zero is valid. Complete new-format hours retain the optimization.
     assert_eq!(complete_local_hours(&rows).get(&TIME), Some(&60));

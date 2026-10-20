@@ -689,6 +689,11 @@ export class ChartRenderer {
 		this.renderPanelSeparator(ctx, panel.y + panel.height);
 	}
 
+	setFlowBackgroundMode(mode) {
+		this.indicators.cvd.backgroundMode = mode === 'original' ? 'original' : 'exhaustion';
+		this.render();
+	}
+
 	/**
 	 * Render a quiet, persistent pane title above the indicator artwork.
 	 */

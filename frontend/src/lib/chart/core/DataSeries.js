@@ -17,6 +17,7 @@ const INDICATOR_FIELDS = [
 	'bandPartial',
 	'rollingBands',
 	'rollingCvd',
+	'flowExhaustion',
 	'upperBand',
 	'lowerBand',
 	'innerUpperBand',

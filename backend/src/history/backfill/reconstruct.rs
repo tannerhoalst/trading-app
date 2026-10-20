@@ -98,6 +98,7 @@ pub(super) fn reconstruct(
         row.provenance.bands = MetricSource::Unavailable;
         let mut trade_mask = 0u8;
         let (mut perp, mut spot) = (0.0, 0.0);
+        let (mut perp_volume, mut spot_volume) = (0.0, 0.0);
         let mut trade_count = Some(0u64);
         let mut liquidation_mask = 0u8;
         for (index, spec) in specs.iter().enumerate() {
@@ -132,8 +133,10 @@ pub(super) fn reconstruct(
                     });
                     if spec.spot {
                         spot += delta;
+                        spot_volume += sample.map_or(0.0, |s| s.volume);
                     } else {
                         perp += delta;
+                        perp_volume += sample.map_or(0.0, |s| s.volume);
                         if let Some(price) = sample.and_then(|s| s.price) {
                             newest(&mut prices[spec.venue], price);
                         }
@@ -159,6 +162,8 @@ pub(super) fn reconstruct(
             row.trade_delta = Some(TradeDelta {
                 perp,
                 spot,
+                perp_volume: Some(perp_volume),
+                spot_volume: Some(spot_volume),
                 trade_count,
                 complete: false,
             });

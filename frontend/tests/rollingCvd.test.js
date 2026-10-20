@@ -196,6 +196,7 @@ test('gradient background fills the panel height before the thin OI line', () =>
 		{ ...candle(2 * DAY, -10), openInterest: 105 }
 	]);
 	const indicator = new OpenInterestCvdRenderer();
+	indicator.backgroundMode = 'original';
 	indicator.setDataSeries(series);
 	let visible = { data: series.bars, fromIndex: 0 };
 	indicator.setTimeScale({

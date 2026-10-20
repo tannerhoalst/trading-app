@@ -140,6 +140,12 @@ impl OpenInterestOhlc {
 pub struct TradeDelta {
     pub perp: f64,
     pub spot: f64,
+    /// Total traded quote notional for the same venues/minute as each delta.
+    /// None means an older record did not retain the denominator.
+    #[serde(default)]
+    pub perp_volume: Option<f64>,
+    #[serde(default)]
+    pub spot_volume: Option<f64>,
     /// Combined spot/perpetual trade count. None for legacy rows without counts.
     #[serde(default)]
     pub trade_count: Option<u64>,

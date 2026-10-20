@@ -233,12 +233,20 @@ impl EnhancedCandlestickBuilder {
                 .is_some_and(|(&last, _)| time == last || time == last + self.interval.as_secs());
             let delta = self.trade_deltas.entry(time).or_insert(TradeDelta {
                 complete,
+                perp_volume: Some(0.0),
+                spot_volume: Some(0.0),
                 ..TradeDelta::default()
             });
             delta.trade_count = Some(delta.trade_count.unwrap_or(0).saturating_add(1));
             match trade_type {
-                TradeType::Perp => delta.perp += signed_notional,
-                TradeType::Spot => delta.spot += signed_notional,
+                TradeType::Perp => {
+                    delta.perp += signed_notional;
+                    *delta.perp_volume.get_or_insert(0.0) += price * quantity_base;
+                }
+                TradeType::Spot => {
+                    delta.spot += signed_notional;
+                    *delta.spot_volume.get_or_insert(0.0) += price * quantity_base;
+                }
             }
             while self.trade_deltas.len() > 3 {
                 self.trade_deltas.pop_first();
@@ -632,6 +640,17 @@ mod tests {
             .process_trade(100.0, 1.0, true, start + 60_000, TradeType::Perp)
             .unwrap();
         assert_eq!(closed.trade_delta.unwrap().trade_count, Some(4));
+        assert_eq!(closed.trade_delta.unwrap().perp_volume, Some(400.0));
+        assert_eq!(closed.trade_delta.unwrap().spot_volume, Some(600.0));
+        assert_eq!(closed.trade_delta.unwrap().perp, 400.0);
+        assert_eq!(closed.trade_delta.unwrap().spot, -600.0);
+        let next = builder
+            .get_current_candle_data()
+            .unwrap()
+            .trade_delta
+            .unwrap();
+        assert_eq!(next.perp_volume, Some(100.0));
+        assert_eq!(next.spot_volume, Some(0.0));
         assert_eq!(
             builder
                 .get_current_candle_data()

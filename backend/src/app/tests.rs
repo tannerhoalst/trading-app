@@ -34,6 +34,8 @@ fn row(time_ms: u64) -> TotalData {
             spot: 2.0,
             perp: 5.0,
             trade_count: Some(7),
+            perp_volume: Some(10.0),
+            spot_volume: Some(10.0),
             complete: true,
         }),
         cumulative_perp_volume_delta: 5.0,

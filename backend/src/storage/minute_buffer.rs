@@ -140,6 +140,17 @@ impl RollingWeeklyData {
                 if target_delta.trade_count.is_none() {
                     target_delta.trade_count = source_delta.trade_count;
                 }
+                // Recover the normalized-flow inputs as one coherent observation.
+                // Mixing an archived denominator with a live (possibly partial)
+                // numerator would manufacture a buy/sell pressure ratio.
+                if (target_delta.perp_volume.is_none() || target_delta.spot_volume.is_none())
+                    && source_delta.perp_volume.is_some()
+                    && source_delta.spot_volume.is_some()
+                {
+                    *target_delta = source_delta;
+                    target.provenance.perp_cvd = source.provenance.perp_cvd;
+                    target.provenance.spot_cvd = source.provenance.spot_cvd;
+                }
             }
             if replace(target.provenance.open_interest) {
                 target.open_interest = source.open_interest;
