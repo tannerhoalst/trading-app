@@ -2,14 +2,12 @@
 //! Archive data never enters the live collectors or their cumulative trade counters.
 use crate::domain::HistoricalMoment;
 use crate::domain::Instrument;
+use crate::history::scheduler::{HistoryPass, HistoryScheduler};
 
 use crate::{
     api::publish::broadcast_historical_snapshot,
     app::market::MarketContext,
-    domain::{
-        Candle, DataProvenance, DeviationBand, MetricSource, OpenInterestOhlc, TotalData,
-        TradeDelta,
-    },
+    domain::{Candle, DataProvenance, MetricSource, OpenInterestOhlc, TotalData, TradeDelta},
     storage::minute_buffer::PRICE_HISTORY_MINUTES,
 };
 use bytes::Bytes;
@@ -47,7 +45,7 @@ const HOUR: u64 = 60 * MINUTE;
 const BACKFILL_WINDOW: u64 = 14 * 24 * HOUR;
 const TRADE_BACKFILL_WINDOW: u64 = PRICE_HISTORY_MINUTES as u64 * MINUTE;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-const CACHE_VERSION: u8 = 2;
+const CACHE_VERSION: u8 = 4;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -152,6 +150,12 @@ struct Funding {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Minute {
     #[serde(default)]
+    premium_samples: BTreeMap<u8, crate::domain::premium::PremiumObservation>,
+    #[serde(default)]
+    oi_samples: BTreeMap<u8, Timed>,
+    #[serde(default)]
+    premium: Option<crate::domain::premium::PremiumObservation>,
+    #[serde(default)]
     trade_count: Option<u64>,
     #[serde(default)]
     candle: Option<Candle>,
@@ -205,8 +209,6 @@ async fn publish(
                     candle_open_time: time / 1_000,
                     current_time: time + MINUTE - 1,
                     candle: candle.clone(),
-                    bands: Default::default(),
-                    band_moment: None,
                     open_interest: 0.0,
                     open_interest_ohlc: None,
                     trade_delta: None,
@@ -222,8 +224,7 @@ async fn publish(
         }
     }
     let rows: Vec<_> = by_time.into_values().collect();
-    let (session_time, multiplier) = ctx.builder.lock().await.historical_band_settings();
-    let (enriched, moments) = reconstruct(&rows, files, session_time, multiplier, start, end);
+    let (enriched, moments) = reconstruct(&rows, files, start, end);
     let count = enriched.iter().filter(|r| r.trade_delta.is_some()).count();
     let (published_cvd_minutes, missing_cvd_minutes) = {
         let mut buffer = ctx.buffer.lock().await;
@@ -241,24 +242,6 @@ async fn publish(
             })
     };
     let now = Utc::now().timestamp_millis() as u64;
-    let missing_moments: Vec<_> = moments
-        .iter()
-        .copied()
-        .filter(|m| {
-            rows.binary_search_by_key(&(m.time / 1_000), |r| r.candle_open_time)
-                .ok()
-                .is_some_and(|i| {
-                    !matches!(
-                        rows[i].provenance.candle,
-                        MetricSource::LiveStream | MetricSource::PersistedLive
-                    )
-                })
-        })
-        .collect();
-    ctx.builder
-        .lock()
-        .await
-        .replace_historical_band_prefix(&missing_moments, now);
     let profile = {
         let mut profile = ctx.open_interest_profile.lock().await;
         profile.replace_historical_minutes(&moments, now);
@@ -293,19 +276,28 @@ async fn publish(
     );
 }
 
-pub(crate) async fn run(ctx: Arc<MarketContext>) {
-    ctx.health.update_component(
-        "indicator_backfill",
-        crate::health::HealthStatus::Degraded,
-        Some("restoring archive history".into()),
-    );
+pub(crate) async fn run(ctx: Arc<MarketContext>, scheduler: HistoryScheduler) {
+    let pass = scheduler.begin(ctx.binance.instrument());
+    tracing::info!(symbol = %ctx.binance.symbol, "historical fill waiting for this chart to be selected");
+    if ctx.daily_reconciliation_settings.indicator_backfill_enabled {
+        ctx.health.update_component(
+            "indicator_backfill",
+            crate::health::HealthStatus::Degraded,
+            Some("history paused until this chart is selected".into()),
+        );
+    }
     let mut shutdown = ctx.shutdown_rx.clone();
     if *shutdown.borrow() {
         return;
     }
     tokio::select! {
         _ = shutdown.changed() => {},
-        _ = worker(ctx) => {},
+        _ = async {
+            crate::history::bootstrap::fetch_remote(ctx.clone(), &pass).await;
+            if ctx.daily_reconciliation_settings.indicator_backfill_enabled {
+                worker(ctx, pass).await;
+            }
+        } => {},
     }
 }
 
@@ -321,9 +313,8 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
                 && d.perp_volume.is_some()
                 && d.spot_volume.is_some()
         }) && row.provenance.open_interest.is_available()
-            && row.provenance.bands.is_available()
-            && row.band_moment.is_some()
-            && row.derivatives.funding_rate.is_some()
+            && row.derivatives.premium_index.is_some()
+            && row.derivatives.premium_samples > 0
             && row.derivatives.liquidations.is_some()
         {
             *local_hours
@@ -356,7 +347,7 @@ impl SourceFailures {
     }
 }
 
-async fn worker(ctx: Arc<MarketContext>) {
+async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
     let directory = ctx
         .storage
         .lock()
@@ -379,6 +370,7 @@ async fn worker(ctx: Arc<MarketContext>) {
     };
     let mut files = BTreeMap::new();
     loop {
+        let slot = pass.acquire().await;
         let now = Utc::now().timestamp_millis() as u64;
         let unit = match contract_size(ctx.binance.instrument(), &client).await {
             Ok(size) => size,
@@ -395,6 +387,7 @@ async fn worker(ctx: Arc<MarketContext>) {
                     size
                 } else {
                     tracing::warn!(%error, "indicator backfill waiting for verified OKX units");
+                    drop(slot);
                     tokio::time::sleep(Duration::from_secs(300)).await;
                     continue;
                 }
@@ -425,6 +418,7 @@ async fn worker(ctx: Arc<MarketContext>) {
         let mut failures = SourceFailures::new(sources.len());
         let mut failed_requests = 0;
         let mut missing_archives = 0;
+        drop(slot);
         for offset in (0..((end - start) / HOUR)).rev() {
             let hour = start + offset * HOUR;
             let mut changed = false;
@@ -442,6 +436,7 @@ async fn worker(ctx: Arc<MarketContext>) {
                 if files.contains_key(&(hour, index)) || !failures.can_attempt(index) {
                     continue;
                 }
+                let _slot = pass.acquire().await;
                 match download(&client, index, hour, spec.unit(unit), &ctx.binance).await {
                     Ok(Some(summary)) => {
                         failures.record(index, true);
@@ -500,6 +495,7 @@ async fn worker(ctx: Arc<MarketContext>) {
                 }
             }
             if changed {
+                let _slot = pass.acquire().await;
                 publish(&ctx, &files, start, end).await;
                 tracing::info!(
                     symbol = %ctx.binance.symbol,

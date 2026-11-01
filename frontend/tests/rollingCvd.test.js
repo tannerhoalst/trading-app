@@ -188,20 +188,32 @@ test('wire deltas survive history, live merges, storage, and timeframe aggregati
 	assert.equal(aggregateCandles([first, second], '5m')[0].deltaComplete, false);
 });
 
-test('gradient background fills the panel height before the thin OI line', () => {
+test('gradient background fills the panel height before OI candles', () => {
 	const series = new DataSeries();
 	series.loadBars([
-		{ ...candle(0, 10), openInterest: 100 },
-		{ ...candle(DAY, 5), openInterest: 110 },
-		{ ...candle(2 * DAY, -10), openInterest: 105 }
+		{
+			...candle(0, 10),
+			openInterest: 100,
+			openInterestOhlc: { open: 95, high: 105, low: 90, close: 100, coverage_complete: true }
+		},
+		{
+			...candle(DAY, 5),
+			openInterest: 110,
+			openInterestOhlc: { open: 100, high: 115, low: 95, close: 110, coverage_complete: true }
+		},
+		{
+			...candle(2 * DAY, -10),
+			openInterest: 105,
+			openInterestOhlc: { open: 110, high: 115, low: 100, close: 105, coverage_complete: true }
+		}
 	]);
 	const indicator = new OpenInterestCvdRenderer();
-	indicator.backgroundMode = 'original';
 	indicator.setDataSeries(series);
 	let visible = { data: series.bars, fromIndex: 0 };
 	indicator.setTimeScale({
 		getVisibleData: () => visible,
 		getBarTotalWidth: () => 20,
+		getBarWidth: () => 18,
 		indexToX: (i) => 10 + i * 20
 	});
 	indicator.updateRange();
@@ -215,6 +227,7 @@ test('gradient background fills the panel height before the thin OI line', () =>
 		moveTo() {},
 		lineTo() {},
 		setLineDash() {},
+		strokeRect() {},
 		createLinearGradient() {
 			return { addColorStop() {} };
 		},
@@ -231,7 +244,21 @@ test('gradient background fills the panel height before the thin OI line', () =>
 		{ kind: 'fill', x: 0, y: 50, width: 60, height: 100, color: 'gradient' }
 	);
 	assert.equal(typeof draws[0].color.addColorStop, 'function');
-	assert.deepEqual(draws.slice(1), [{ kind: 'line', color: '#ffffff', width: 1 }]);
+	assert.deepEqual(
+		draws.slice(1).filter((draw) => draw.kind === 'line'),
+		[
+			{ kind: 'line', color: '#ffffff', width: 1 },
+			{ kind: 'line', color: '#ffffff', width: 1 },
+			{ kind: 'line', color: '#808080', width: 1 }
+		]
+	);
+	assert.deepEqual(
+		draws
+			.slice(1)
+			.filter((draw) => draw.kind === 'fill')
+			.map((draw) => draw.color),
+		['#ffffff', '#ffffff', '#808080']
+	);
 
 	const scores = indicator.results;
 	visible = { data: [series.bars[1]], fromIndex: 1 };

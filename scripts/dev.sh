@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
+# Keep background jobs in our group until setsid creates their service group.
+# This guarantees that $! is also the service's process-group ID.
+set +m
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
@@ -120,36 +123,20 @@ if [[ "$DISPLAY_HOST" == "0.0.0.0" || "$DISPLAY_HOST" == "::" ]]; then
 fi
 
 child_pids=()
-child_pgids=()
-pgid_files=()
 shutting_down=false
 LAST_PID=""
-LAST_PGID=""
-RUNTIME_DIR="$(mktemp -d "${TMPDIR:-/tmp}/market-observatory.XXXXXX")"
 
 launch_service() {
   local label="$1"
   shift
-  local pgid_file="$RUNTIME_DIR/$label.pgid"
-
-  setsid --wait bash -c '
-    pgid_file="$1"
+  setsid bash -c '
+    label="$1"
     shift
-    printf "%s\n" "$$" > "$pgid_file"
-    exec "$@"
-  ' launcher "$pgid_file" "$@" > >(sed -u "s/^/[$label] /") 2>&1 &
+    # Keep the log reader in the service group, alive until its writer closes.
+    exec "$@" > >(trap "" INT TERM HUP; exec sed -u "s/^/[$label] /") 2>&1
+  ' launcher "$label" "$@" &
   LAST_PID=$!
   child_pids+=("$LAST_PID")
-  pgid_files+=("$pgid_file")
-
-  for _ in {1..100}; do
-    [[ -s "$pgid_file" ]] && break
-    kill -0 "$LAST_PID" >/dev/null 2>&1 || fail "$label failed before initialization."
-    sleep 0.01
-  done
-  [[ -s "$pgid_file" ]] || fail "Timed out while starting $label."
-  LAST_PGID="$(<"$pgid_file")"
-  child_pgids+=("$LAST_PGID")
 }
 
 stop_services() {
@@ -157,24 +144,25 @@ stop_services() {
     return
   fi
   shutting_down=true
+  # A second Ctrl+C or terminal hangup must not interrupt cleanup. A closed
+  # output pipe must not prevent us from releasing the service ports either.
+  trap '' INT TERM HUP PIPE
 
   if [[ ${#child_pids[@]} -gt 0 ]]; then
-    printf '\n[launcher] Stopping services...\n'
+    printf '\n[launcher] Stopping services...\n' || true
   fi
-  for pgid in "${child_pgids[@]}"; do
-    if kill -0 "$pgid" >/dev/null 2>&1; then
-      # Mirror the user's Ctrl+C so the backend takes its checkpoint-and-flush shutdown path.
-      kill -INT "$pgid" >/dev/null 2>&1 || true
-    fi
-    if kill -0 -- "-$pgid" >/dev/null 2>&1; then
-      kill -INT -- "-$pgid" >/dev/null 2>&1 || true
-    fi
+  for pid in "${child_pids[@]}"; do
+    # Background shells can inherit SIGINT ignored. SIGTERM also invokes the
+    # backend's checkpoint-and-flush path and reliably reaches npm/build tools.
+    # The PID fallback covers shutdown before setsid has created the group.
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
   done
 
-  for _ in {1..50}; do
+  for _ in {1..100}; do
     local running=false
     for pid in "${child_pids[@]}"; do
-      if kill -0 "$pid" >/dev/null 2>&1; then
+      # Descendants can keep listening after their parent (npm/setsid) exits.
+      if kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; then
         running=true
         break
       fi
@@ -184,29 +172,21 @@ stop_services() {
   done
 
   for pid in "${child_pids[@]}"; do
-    if kill -0 "$pid" >/dev/null 2>&1; then
-      local index
-      for index in "${!child_pids[@]}"; do
-        if [[ "${child_pids[$index]}" == "$pid" ]]; then
-          kill -KILL -- "-${child_pgids[$index]}" >/dev/null 2>&1 || true
-          break
-        fi
-      done
+    if kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; then
+      printf '[launcher] Forcing remaining processes in service group %s to stop.\n' "$pid" || true
+      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
     fi
     wait "$pid" >/dev/null 2>&1 || true
   done
-  if [[ ${#pgid_files[@]} -gt 0 ]]; then
-    rm -f -- "${pgid_files[@]}"
-  fi
-  rmdir -- "$RUNTIME_DIR" >/dev/null 2>&1 || true
   if [[ ${#child_pids[@]} -gt 0 ]]; then
-    printf '[launcher] Services stopped.\n'
+    printf '[launcher] Services stopped.\n' || true
   fi
 }
 
 trap stop_services EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 printf '\nBitcoin Market Observatory\n'
 printf '%-12s %s\n' 'Dashboard' "http://$DISPLAY_HOST:$FRONTEND_PORT/"
@@ -218,7 +198,7 @@ fi
 printf '%-12s %s\n' 'Data' "$TRADING_DATA_DIR"
 printf '%-12s %s\n\n' 'Shutdown' 'Press Ctrl+C'
 
-launch_service backend bash -c '
+launch_service backend bash -e -c '
   project_root="$1"
   backend_binary="$2"
   shift 2

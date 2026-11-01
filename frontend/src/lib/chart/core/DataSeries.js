@@ -9,19 +9,8 @@ const INDICATOR_FIELDS = [
 	'openInterestOhlc',
 	'perpCvd',
 	'spotCvd',
-	'vwap',
-	'bandStd',
-	'bandTime',
-	'bandSessionStart',
-	'bandObservedFrom',
-	'bandPartial',
 	'rollingBands',
-	'rollingCvd',
-	'flowExhaustion',
-	'upperBand',
-	'lowerBand',
-	'innerUpperBand',
-	'innerLowerBand'
+	'rollingCvd'
 ];
 
 function timeOf(bar) {

@@ -1,6 +1,6 @@
 import { resolveCandleColors } from '../../indicators/candleColors.js';
 
-export function renderCandles(ctx, visible, panel, chart) {
+export function renderCandles(ctx, visible, panel, chart, getCandle = (bar) => bar) {
 	const barWidth = chart.timeScale.getBarWidth();
 	const barSpacing = chart.timeScale.barSpacing || 0.5;
 	const effectiveBarWidth = Math.max(1, barWidth - barSpacing);
@@ -9,8 +9,9 @@ export function renderCandles(ctx, visible, panel, chart) {
 
 	// Iterate through visible data
 	for (let i = 0; i < visible.data.length; i++) {
-		const bar = visible.data[i];
-		const dataIndex = visible.fromIndex + i;
+		const bar = getCandle(visible.data[i]);
+		if (!bar) continue;
+		const dataIndex = (visible.fromIndex ?? 0) + i;
 
 		// Get X position for this bar - this should be the center of where the candle goes
 		const x = chart.timeScale.indexToX(dataIndex);

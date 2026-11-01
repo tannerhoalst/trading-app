@@ -36,7 +36,7 @@ Prefer stationary changes, ratios, and trailing ranks over raw cumulative levels
 
 - 1-, 5-, 15-, and 60-minute log returns;
 - realized volatility and high-low range over multiple windows;
-- distance from weekly VWAP in band standard deviations;
+- distance from rolling VWAP in band standard deviations;
 - distance from session high/low, POC, and value-area edges;
 - breakout, rejection, and time-since-crossing state;
 - day-of-week and market-session phase.

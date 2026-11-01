@@ -4,10 +4,8 @@ import { historicalRowToBar, liveMessageToPatch } from './protocol.js';
 import { mergeHistoricalAndLiveBars } from './history.js';
 import { toEpochMilliseconds } from '../shared/timestamp.js';
 import { CHART_HISTORY_MINUTES, PRICE_HISTORY_MINUTES } from './retention.js';
-import { CalendarBands } from '../indicators/calendarBands.js';
 import { RollingBands } from '../indicators/rollingBands.js';
 import { rollingCvd } from '../indicators/rollingCvd.js';
-import { flowExhaustion } from '../indicators/flowExhaustion.js';
 
 /**
  * Canonical minute data. History is replaceable; live patches contain only fields
@@ -35,9 +33,7 @@ export class MarketDataStore {
 		/** @type {Map<number, import('./types').MarketBar>} */
 		this.aggregates = new Map();
 		this.latestTime = -Infinity;
-		this.calendarBands = null;
 		this.rollingBands = null;
-		this.bandSessionAnchor = undefined;
 		/** @type {Map<number, import('./types').MarketBar>} */
 		this.cvdHistory = new Map();
 	}
@@ -63,34 +59,22 @@ export class MarketDataStore {
 		return this.rebuild();
 	}
 
-	setBandSessionAnchor(sessionAnchor) {
-		if (!Number.isFinite(sessionAnchor) || this.bandSessionAnchor === sessionAnchor) return null;
-		this.bandSessionAnchor = sessionAnchor;
-		return this.timeframe === '5m' ? this.rebuild() : null;
-	}
-
 	/** @returns {import('./types').ChartChange} */
 	rebuild() {
 		const minutes = [...this.minutes.values()].sort((a, b) => a.time - b.time);
-		this.calendarBands = new CalendarBands(this.timeframe, {
-			sessionAnchor: this.bandSessionAnchor
-		});
 		this.rollingBands = new RollingBands();
 		this.aggregates = new Map();
 		const history = aggregateCandles(minutes, this.timeframe);
 		this.cvdHistory = new Map(history.map((bar) => [bar.time, bar]));
 		const cvd = rollingCvd(history);
-		const exhaustion = flowExhaustion(history, TIMEFRAMES[this.timeframe] * 1000);
 		for (const [index, bar] of history.entries()) {
 			// Warm both rolling indicators before exposing any chart candles.
 			const rollingBands = this.rollingBands.update(bar);
 			if (bar.time < this.displayStart) continue;
 			this.aggregates.set(bar.time, {
 				...bar,
-				...this.calendarBands.update(bar),
 				rollingBands,
-				rollingCvd: cvd[index],
-				flowExhaustion: exhaustion[index]
+				rollingCvd: cvd[index]
 			});
 		}
 		return { kind: 'replace', bars: this.bars };
@@ -187,11 +171,9 @@ export class MarketDataStore {
 		// Price/volume and CVD corrections affect subsequent rolling results. Other
 		// indicators can retain their cached band and CVD snapshots.
 		if (
-			!this.calendarBands ||
-			(start < this.calendarBands.lastTime &&
-				(message.type === 'candle' ||
-					message.type === 'cvd' ||
-					!this.calendarBands.values.has(start)))
+			!this.rollingBands ||
+			(start < this.rollingBands.lastTime &&
+				(message.type === 'candle' || message.type === 'cvd' || !this.aggregates.has(start)))
 		)
 			return this.rebuild();
 		const end = start + TIMEFRAMES[this.timeframe] * 1000;
@@ -202,12 +184,6 @@ export class MarketDataStore {
 		}
 		const bar = aggregateCandles(bucket, this.timeframe)[0];
 		if (!bar) return null;
-		Object.assign(
-			bar,
-			start >= this.calendarBands.lastTime
-				? this.calendarBands.update(bar)
-				: this.calendarBands.values.get(start)
-		);
 		bar.rollingBands =
 			start >= this.rollingBands.lastTime
 				? this.rollingBands.update(bar)
@@ -218,10 +194,6 @@ export class MarketDataStore {
 			message.type === 'cvd' || message.type === 'candle' || !this.aggregates.has(start)
 				? rollingCvd([...this.cvdHistory.values()]).at(-1)
 				: this.aggregates.get(start).rollingCvd;
-		bar.flowExhaustion =
-			message.type === 'cvd' || message.type === 'candle' || !this.aggregates.has(start)
-				? flowExhaustion([...this.cvdHistory.values()], TIMEFRAMES[this.timeframe] * 1000).at(-1)
-				: this.aggregates.get(start).flowExhaustion;
 		this.aggregates.set(start, bar);
 		return { kind: 'update', bars: [bar] };
 	}

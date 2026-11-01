@@ -67,7 +67,7 @@ impl Default for AggregationConfig {
             reconnect_reset_after_secs: 300,
             bybit_spot_ws_url: "wss://stream.bybit.com/v5/public/spot".to_string(),
             bybit_perp_ws_url: "wss://stream.bybit.com/v5/public/linear".to_string(),
-            okx_ws_url: "wss://ws.okx.com:8443/ws/v5/public".to_string(),
+            okx_ws_url: "wss://ws.okx.com/ws/v5/public".to_string(),
             hyperliquid_ws_url: "wss://api.hyperliquid.xyz/ws".to_string(),
             hyperliquid_api_url: "https://api.hyperliquid.xyz/info".to_string(),
             hyperliquid_btc_spot_coin: "@142".to_string(),
@@ -141,6 +141,7 @@ pub struct StorageConfig {
 #[serde(deny_unknown_fields)]
 pub struct PerformanceConfig {
     pub channel_buffer_size: usize,
+    /// Whole-process RSS warning threshold in MiB; does not cap or reserve RAM.
     pub memory_limit_mb: usize,
 }
 
@@ -187,7 +188,6 @@ impl SecurityConfig {
 pub struct TradingConfig {
     pub candle_interval_secs: u64,
     pub vwap_session_start_utc: String,
-    pub deviation_band_multiplier: f64,
     pub open_interest_profile_bin_size: f64,
     pub open_interest_profile_value_area_pct: f64,
 }
@@ -245,14 +245,14 @@ impl Default for Config {
             aggregation: AggregationConfig::default(),
             storage: StorageConfig {
                 data_dir: PathBuf::from("trade_data"),
-                buffer_size: 1000,
-                flush_interval_secs: 30,
+                buffer_size: 8192,
+                flush_interval_secs: 5,
                 fsync_on_flush: false,
                 persist_raw_trades: true,
             },
             performance: PerformanceConfig {
-                channel_buffer_size: 1000,
-                memory_limit_mb: 1024, // Soft process-RSS alert threshold for all markets combined
+                channel_buffer_size: 8192,
+                memory_limit_mb: 8192, // Desktop process-RSS warning threshold, in MiB
             },
             monitoring: MonitoringConfig {
                 metrics_enabled: true,
@@ -271,7 +271,6 @@ impl Default for Config {
             trading: TradingConfig {
                 candle_interval_secs: 60,
                 vwap_session_start_utc: "13:30".to_string(), // NY opening
-                deviation_band_multiplier: 2.5,
                 open_interest_profile_bin_size: 50.0,
                 open_interest_profile_value_area_pct: 70.0,
             },
@@ -587,13 +586,6 @@ impl Config {
         if self.trading.candle_interval_secs == 0 {
             return Err(TradingError::ConfigError(
                 "Candle interval must be greater than 0".to_string(),
-            ));
-        }
-        if !self.trading.deviation_band_multiplier.is_finite()
-            || self.trading.deviation_band_multiplier <= 0.0
-        {
-            return Err(TradingError::ConfigError(
-                "trading.deviation_band_multiplier must be positive".to_string(),
             ));
         }
         let _ = NaiveTime::parse_from_str(&self.trading.vwap_session_start_utc, "%H:%M").map_err(

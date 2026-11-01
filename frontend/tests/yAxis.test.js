@@ -57,19 +57,19 @@ function renderLineDashes(showCurrentLine, devicePixelRatio = 1) {
 test('last-price line is only drawn when its indicator is enabled', () => {
 	const disabled = renderLineDashes(false);
 	assert.equal(
-		disabled.lineDashes.some((dashes) => dashes.join(',') === '4,4'),
+		disabled.lineDashes.some((dashes) => dashes.join(',') === '2,2'),
 		false
 	);
 
 	const enabled = renderLineDashes(true);
-	assert.ok(enabled.lineDashes.some((dashes) => dashes.join(',') === '4,4'));
+	assert.ok(enabled.lineDashes.some((dashes) => dashes.join(',') === '2,2'));
 	assert.deepEqual(enabled.rectangles[0], [0, 0, 500, 400]);
 	assert.ok(enabled.moves.some((move) => move[0] === 'moveTo' && move[1] === 0));
 	assert.ok(enabled.moves.some((move) => move[0] === 'lineTo' && move[1] === 500));
 	assert.equal(enabled.strokeWidths[0], 1);
 
 	const highDpi = renderLineDashes(true, 2);
-	assert.equal(highDpi.strokeWidths[0], 0.5);
+	assert.equal(highDpi.strokeWidths[0], 1);
 });
 
 test('ENA prices retain five decimals while Bitcoin retains two', () => {

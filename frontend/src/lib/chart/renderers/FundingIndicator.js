@@ -120,7 +120,7 @@ export class FundingIndicator extends IndicatorRenderer {
 		ctx.beginPath();
 		ctx.rect(x, y, chartWidth, height);
 		ctx.clip();
-		// One physical pixel, matching the tape-speed trace.
+		// One physical pixel at any display density.
 		ctx.lineWidth = 1 / (ctx.getTransform?.().a || 1);
 		ctx.lineJoin = 'round';
 		ctx.strokeStyle = this.color;

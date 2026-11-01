@@ -1,4 +1,4 @@
-import { redPriceSource, tealPriceSource } from './independentAnchoredVwap.js';
+import { redPriceSource, tealPriceSource } from './vwapPriceSources.js';
 import { isRollingBandReady } from './rollingBands.js';
 
 export const MIN_VISIBLE_VWAP_CANDLES = 72;

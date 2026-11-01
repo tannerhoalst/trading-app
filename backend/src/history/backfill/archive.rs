@@ -47,6 +47,15 @@ pub(super) fn newest(slot: &mut Option<Timed>, value: Timed) {
     }
 }
 
+pub(super) fn remember_oi(minute: &mut Minute, sample: Timed) {
+    newest(&mut minute.oi, sample);
+    let slot = crate::domain::premium::sample_slot(sample.time) as u8;
+    let entry = minute.oi_samples.entry(slot).or_insert(sample);
+    if sample.time >= entry.time {
+        *entry = sample;
+    }
+}
+
 pub(super) fn decode(
     instrument: Instrument,
     bytes: Bytes,
@@ -158,8 +167,8 @@ pub(super) fn summarize(
                     return Err("invalid OI sample".into());
                 }
                 let minute = summary.minutes.entry(time / MINUTE * MINUTE).or_default();
-                newest(
-                    &mut minute.oi,
+                remember_oi(
+                    minute,
                     Timed {
                         time,
                         value: value * unit,
@@ -168,6 +177,37 @@ pub(super) fn summarize(
                 summary.observations += 1;
             }
             Kind::Funding => {
+                // Price pairs are independent of funding. In particular, do not
+                // discard a valid mark/index row merely because funding is null.
+                if let (Some(mark), Some(index), Some(time)) = (
+                    number(&row, "mark_price"),
+                    number(&row, "index_price"),
+                    timestamp(&row, "event_time"),
+                ) {
+                    if time <= received
+                        && received - time <= crate::domain::premium::MAX_PRICE_AGE_MS
+                    {
+                        if let Some(pair) =
+                            crate::domain::premium::PremiumObservation::new(mark, index, time, time)
+                        {
+                            let minute = summary
+                                .minutes
+                                .entry(received / MINUTE * MINUTE)
+                                .or_default();
+                            let slot = crate::domain::premium::sample_slot(received) as u8;
+                            let entry = minute.premium_samples.entry(slot).or_insert(pair);
+                            if pair.mark_time >= entry.mark_time {
+                                *entry = pair;
+                            }
+                            if minute
+                                .premium
+                                .is_none_or(|old| pair.mark_time >= old.mark_time)
+                            {
+                                minute.premium = Some(pair);
+                            }
+                        }
+                    }
+                }
                 let Some(rate) = number(&row, "funding_rate") else {
                     continue;
                 };

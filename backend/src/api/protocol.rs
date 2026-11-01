@@ -54,17 +54,6 @@ pub enum WebSocketMessage {
         #[serde(flatten)]
         metrics: crate::domain::DerivativeMetrics,
     },
-    #[serde(rename = "bands")]
-    BandsUpdate {
-        time: u64,
-        band_moment: Option<crate::domain::BandMoment>,
-        vwap: f64,
-        std: f64,
-        outer_upper: f64,
-        outer_lower: f64,
-        inner_upper: f64,
-        inner_lower: f64,
-    },
     #[serde(rename = "open_interest_profile")]
     OpenInterestProfileUpdate {
         #[serde(flatten)]

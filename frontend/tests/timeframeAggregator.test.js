@@ -52,14 +52,3 @@ test('aggregation uses closing aggregate indicator observations', () => {
 	assert.equal(result.perpDelta, null);
 	assert.equal(result.deltaComplete, false);
 });
-
-test('aggregation retains the closing deviation-band state', () => {
-	const result = aggregateCandles(
-		[
-			{ time: 0, open: 100, high: 101, low: 99, close: 100, volume: 1, bandStd: 2 },
-			{ time: 60_000, open: 100, high: 102, low: 100, close: 101, volume: 2, bandStd: 3 }
-		],
-		'5m'
-	)[0];
-	assert.equal(result.bandStd, 3);
-});

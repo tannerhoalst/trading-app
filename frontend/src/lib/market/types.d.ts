@@ -17,8 +17,6 @@ export interface OpenInterestOhlc {
 }
 
 export interface MarketBar extends Candle {
-	flowExhaustion?:
-		ReturnType<typeof import('../indicators/flowExhaustion.js').flowExhaustion>[number] | null;
 	rollingCvd?: ReturnType<typeof import('../indicators/rollingCvd.js').rollingCvd>[number] | null;
 	rollingBands?: {
 		vwap: number | null;
@@ -31,16 +29,6 @@ export interface MarketBar extends Candle {
 		sampleCount: number;
 		partial: boolean;
 	} | null;
-	bandMoment?: {
-		weight: number;
-		weighted_price: number;
-		weighted_squared: number;
-		multiplier: number;
-	} | null;
-	bandSessionStart?: number | null;
-	bandObservedFrom?: number | null;
-	bandPartial?: boolean | null;
-	bandTime?: number | null;
 	openInterest?: number | null;
 	openInterestOhlc?: OpenInterestOhlc | null;
 	perpDelta?: number | null;
@@ -54,17 +42,25 @@ export interface MarketBar extends Candle {
 	spotCvd?: number | null;
 	fundingRate?: number | null;
 	fundingVenues?: number;
+	premiumIndex?: number | null;
+	premiumSamples?: number;
+	premiumVenues?: number;
+	premiumComponents?: Array<{
+		mark_price: number;
+		index_price: number;
+		mark_time: number;
+		index_time: number;
+		open_interest: number;
+		open_interest_time: number;
+		premium: number;
+	} | null>;
+	premiumCoverageChanged?: boolean;
+	premiumIntervalMs?: number;
 	liquidations?: number | null;
 	longLiquidations?: number | null;
 	shortLiquidations?: number | null;
 	liquidationVenues?: number;
 	liquidationPartial?: boolean;
-	vwap?: number | null;
-	bandStd?: number | null;
-	upperBand?: number | null;
-	lowerBand?: number | null;
-	innerUpperBand?: number | null;
-	innerLowerBand?: number | null;
 }
 
 export type LivePatch = Partial<MarketBar> & Pick<MarketBar, 'time'>;

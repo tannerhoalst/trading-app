@@ -67,7 +67,6 @@ allow_insecure_http = true
 [trading]
 candle_interval_secs = 60
 vwap_session_start_utc = "13:30"
-deviation_band_multiplier = 2.5
 open_interest_profile_bin_size = 50.0
 open_interest_profile_value_area_pct = 70.0
 

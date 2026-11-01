@@ -3,7 +3,7 @@ use crate::{
     api::publish::broadcast_historical_snapshot,
     app::market::MarketContext,
     domain::time::{current_unix_time, wire_time},
-    domain::{DataProvenance, DeviationBand, HistoricalMinute, MetricSource, TotalData},
+    domain::{DataProvenance, HistoricalMinute, MetricSource, TotalData},
     error::Result,
     storage::{minute_buffer::PRICE_HISTORY_MINUTES, minutes},
 };
@@ -44,7 +44,9 @@ pub(crate) async fn restore_local(ctx: &MarketContext) -> Result<usize> {
     Ok(count)
 }
 
-pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>) {
+pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>, pass: &super::scheduler::HistoryPass) {
+    // Resolve the range when first viewed, not when the backend started.
+    drop(pass.acquire().await);
     let now = current_unix_time();
     let end = now / MINUTE * MINUTE;
     let start = price_history_start(end);
@@ -52,6 +54,7 @@ pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>) {
         &ctx,
         start,
         end.saturating_sub(1),
+        pass,
     )
     .await
     {
@@ -84,8 +87,6 @@ fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalDa
             candle_open_time: minute.open_time_ms / 1_000,
             current_time: minute.open_time_ms.saturating_add(59_999),
             candle: minute.candle.clone(),
-            bands: DeviationBand::default(),
-            band_moment: None,
             open_interest: 0.0,
             open_interest_ohlc: None,
             trade_delta: None,

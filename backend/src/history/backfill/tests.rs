@@ -1,7 +1,146 @@
 use super::*;
-use crate::domain::{BandMoment, Candle, DataProvenance};
+use crate::domain::{Candle, DataProvenance};
 
 const TIME: u64 = 1_790_812_800_000; // 2026-10-01 00:00 UTC
+
+#[test]
+fn historical_average_uses_contemporaneous_weights_without_closing_oi_lookahead() {
+    use crate::domain::premium::PremiumObservation;
+    let mut files = complete_files();
+    for (&(_, index), file) in &mut files {
+        let spec = sources()[index];
+        let minute = file.minutes.get_mut(&TIME).unwrap();
+        minute.oi_samples.clear();
+        if spec.venue > 1 {
+            continue;
+        }
+        if spec.kind == Kind::Oi {
+            for slot in [0u8, 6] {
+                let value = if spec.venue == 0 {
+                    if slot == 0 {
+                        100.0
+                    } else {
+                        300.0
+                    }
+                } else {
+                    200.0
+                };
+                archive::remember_oi(
+                    minute,
+                    Timed {
+                        time: TIME + u64::from(slot) * 5_000,
+                        value,
+                    },
+                );
+            }
+        }
+        if spec.kind == Kind::Funding {
+            let mark = if spec.venue == 0 { 102.0 } else { 98.0 };
+            minute
+                .premium_samples
+                .insert(0, PremiumObservation::new(mark, 100.0, TIME, TIME).unwrap());
+        }
+    }
+    let (rows, _) = reconstruct(&[row(TIME)], &files, TIME, TIME + MINUTE);
+    // First half: equal single-sided OI, mean 0. Second half: 3:1 OI, mean .01.
+    assert!((rows[0].derivatives.premium_index.unwrap() - 0.005).abs() < 1e-12);
+    assert_eq!(rows[0].derivatives.premium_samples, 12);
+    assert_eq!(rows[0].derivatives.premium_venues, 3);
+    let mut saved = row(TIME);
+    saved.provenance.candle = MetricSource::PersistedLive;
+    saved.derivatives.premium_index = Some(0.9); // Legacy last value, no count.
+    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    buffer.push(saved);
+    buffer.merge_archive(rows.clone());
+    assert_eq!(
+        buffer.get_all_data()[0].derivatives.premium_index,
+        rows[0].derivatives.premium_index
+    );
+    let mut different = rows;
+    different[0].derivatives.premium_index = Some(0.5);
+    buffer.merge_archive(different);
+    assert!((buffer.get_all_data()[0].derivatives.premium_index.unwrap() - 0.005).abs() < 1e-12);
+}
+
+#[test]
+fn premium_archives_need_real_pairs_but_do_not_need_funding() {
+    let source = sources()
+        .iter()
+        .position(|s| s.venue == 0 && s.kind == Kind::Funding)
+        .unwrap();
+    let sample = |mark: &str, index: &str, time| {
+        Row::new(vec![
+            ("symbol".into(), Field::Str("BTCUSDT".into())),
+            (
+                "received_time".into(),
+                Field::Long(((TIME + 59_000) * 1_000_000) as i64),
+            ),
+            ("event_time".into(), Field::Long(time as i64)),
+            ("mark_price".into(), Field::Str(mark.into())),
+            ("index_price".into(), Field::Str(index.into())),
+        ])
+    };
+    let parse = |row| {
+        summarize(
+            Instrument::Bitcoin,
+            std::iter::once(Ok(row)),
+            source,
+            TIME,
+            1.0,
+        )
+        .unwrap()
+    };
+    let valid = parse(sample("101", "100", TIME + 58_000));
+    assert!(valid.minutes[&TIME].premium.is_some());
+    assert!(valid.minutes[&TIME].funding.is_none());
+    for row in [
+        sample("101", "0", TIME + 58_000),
+        sample("101", "100", TIME - 2 * MINUTE),
+        sample("101", "100", TIME + MINUTE),
+    ] {
+        assert!(parse(row).minutes.values().all(|m| m.premium.is_none()));
+    }
+    let mut files = complete_files();
+    files.insert((TIME, source), valid);
+    let (rows, _) = reconstruct(
+        &[row(TIME), row(TIME + MINUTE), row(TIME + 2 * MINUTE)],
+        &files,
+        TIME,
+        TIME + HOUR,
+    );
+    assert!((rows[0].derivatives.premium_index.unwrap() - 0.01).abs() < 1e-12);
+    assert_eq!(rows[0].derivatives.premium_venues, 1);
+    assert_eq!(
+        rows[0].derivatives.premium_components[0]
+            .unwrap()
+            .open_interest,
+        10.0
+    );
+    assert_eq!(rows[0].derivatives.premium_samples, 1);
+    assert_eq!(rows[1].derivatives.premium_samples, 11);
+    assert!(rows[2].derivatives.premium_index.is_none());
+    // Existing funding estimates cannot supply the new premium.
+    let (rows, _) = reconstruct(&[row(TIME)], &complete_files(), TIME, TIME + HOUR);
+    assert!(rows[0].derivatives.premium_index.is_none());
+}
+
+#[test]
+fn v2_caches_upgrade_intraminute_price_and_oi_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    for ((hour, source), mut summary) in complete_files() {
+        summary.version = 2;
+        let path = cache_path(dir.path(), hour, source);
+        save_cache(&path, &summary).unwrap();
+        let spec = sources()[source];
+        assert_eq!(
+            read_cache(&path, hour, source, 1.0).is_some(),
+            spec.kind != Kind::Oi && (spec.kind != Kind::Funding || spec.venue == 2)
+        );
+        summary.version = CACHE_VERSION;
+        save_cache(&path, &summary).unwrap();
+        assert!(read_cache(&path, hour, source, 1.0).is_some());
+    }
+}
 
 fn trade(id: i64, time: u64, price: &str, maker: bool) -> Row {
     Row::new(vec![
@@ -31,8 +170,6 @@ fn row(time: u64) -> TotalData {
             close: 100.0,
             volume: 200.0,
         },
-        bands: Default::default(),
-        band_moment: None,
         open_interest: 0.0,
         open_interest_ohlc: None,
         trade_delta: None,
@@ -157,12 +294,13 @@ fn complete_files() -> BTreeMap<(u64, usize), FileSummary> {
                         value: 100.0,
                     });
                 }
-                Kind::Oi => {
-                    minute.oi = Some(Timed {
+                Kind::Oi => archive::remember_oi(
+                    &mut minute,
+                    Timed {
                         time: TIME + 59_000,
                         value: 10.0,
-                    })
-                }
+                    },
+                ),
                 Kind::Funding => {
                     minute.funding = Some(Funding {
                         time: TIME,
@@ -181,9 +319,8 @@ fn complete_files() -> BTreeMap<(u64, usize), FileSummary> {
 #[test]
 fn gaps_are_not_zero_future_samples_are_not_used_and_volume_mismatch_is_rejected() {
     let mut files = complete_files();
-    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
     let evaluate = |files: &BTreeMap<_, _>| {
-        reconstruct(&[row(TIME)], files, settings, 2.5, TIME, TIME + HOUR)
+        reconstruct(&[row(TIME)], files, TIME, TIME + HOUR)
             .0
             .remove(0)
     };
@@ -268,16 +405,7 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
         cached_contract_size(dir.path(), TIME + BACKFILL_WINDOW + 2 * HOUR),
         None
     );
-    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
-    let historical = reconstruct(
-        &[row(TIME)],
-        &complete_files(),
-        settings,
-        2.5,
-        TIME,
-        TIME + HOUR,
-    )
-    .0;
+    let historical = reconstruct(&[row(TIME)], &complete_files(), TIME, TIME + HOUR).0;
     let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
     buffer.push(row(TIME));
     buffer.merge_archive(historical.clone());
@@ -307,7 +435,7 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
 }
 
 #[test]
-fn old_trade_caches_refresh_but_non_trade_caches_remain_reusable() {
+fn old_caches_refresh_only_sources_with_new_fields() {
     let dir = tempfile::tempdir().unwrap();
     for ((hour, source), mut summary) in complete_files() {
         summary.version = 1;
@@ -316,16 +444,17 @@ fn old_trade_caches_refresh_but_non_trade_caches_remain_reusable() {
         assert_eq!(
             read_cache(&path, hour, source, 1.0).is_some(),
             sources()[source].kind != Kind::Trades
+                && sources()[source].kind != Kind::Oi
+                && (sources()[source].kind != Kind::Funding || sources()[source].venue == 2)
         );
     }
 }
 
 #[test]
 fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
-    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
     let mut files = complete_files();
     let evaluate = |files: &BTreeMap<_, _>| {
-        reconstruct(&[row(TIME)], files, settings, 2.5, TIME, TIME + HOUR)
+        reconstruct(&[row(TIME)], files, TIME, TIME + HOUR)
             .0
             .remove(0)
     };
@@ -354,17 +483,9 @@ fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
 
 #[test]
 fn flow_volume_upgrade_replaces_legacy_ratios_atomically_and_preserves_new_live_observations() {
-    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
-    let archive = reconstruct(
-        &[row(TIME)],
-        &complete_files(),
-        settings,
-        2.5,
-        TIME,
-        TIME + HOUR,
-    )
-    .0
-    .remove(0);
+    let archive = reconstruct(&[row(TIME)], &complete_files(), TIME, TIME + HOUR)
+        .0
+        .remove(0);
     let mut legacy = row(TIME);
     legacy.provenance.perp_cvd = MetricSource::PersistedLive;
     legacy.provenance.spot_cvd = MetricSource::PersistedLive;
@@ -402,13 +523,14 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
             let mut saved = row(TIME + minute * MINUTE);
             saved.provenance.candle = MetricSource::PersistedLive;
             saved.provenance.open_interest = MetricSource::PersistedLive;
-            saved.provenance.bands = MetricSource::PersistedLive;
             saved.trade_delta = Some(TradeDelta {
                 complete: true,
                 trade_count: None,
                 ..Default::default()
             });
             saved.derivatives.funding_rate = Some(0.0);
+            saved.derivatives.premium_index = Some(0.0);
+            saved.derivatives.premium_samples = 12;
             saved.derivatives.liquidations = Some(0.0);
             saved
         })
@@ -417,16 +539,6 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
     assert_ne!(complete_local_hours(&rows).get(&TIME), Some(&60));
     for row in &mut rows {
         row.trade_delta.as_mut().unwrap().trade_count = Some(0);
-    }
-    // Complete tape counts alone cannot skip hours that predate raw band moments.
-    assert_ne!(complete_local_hours(&rows).get(&TIME), Some(&60));
-    for row in &mut rows {
-        row.band_moment = Some(BandMoment {
-            weight: 1.0,
-            weighted_price: 100.0,
-            weighted_squared: 10_000.0,
-            multiplier: 2.5,
-        });
     }
     // Legacy denominators must be backfilled before an hour can be skipped.
     assert_ne!(complete_local_hours(&rows).get(&TIME), Some(&60));
@@ -459,23 +571,13 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
     assert_eq!(restored[0].provenance.perp_cvd, MetricSource::PersistedLive);
     assert!(restored[0].trade_delta.is_none());
 
-    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
-    let historical = reconstruct(
-        &restored,
-        &complete_files(),
-        settings,
-        2.5,
-        TIME,
-        TIME + HOUR,
-    )
-    .0;
+    let historical = reconstruct(&restored, &complete_files(), TIME, TIME + HOUR).0;
     assert_eq!(historical[0].trade_delta.unwrap().perp, 800.0);
     let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
     buffer.replace_all(restored);
     buffer.merge_archive(historical.clone());
     buffer.merge_archive(historical);
     let merged = buffer.get_all_data().remove(0);
-    assert!(merged.band_moment.is_some());
     assert_eq!(merged.trade_delta.unwrap().perp, 800.0);
     assert_eq!(merged.trade_delta.unwrap().spot, -800.0);
     assert_eq!(merged.provenance.perp_cvd, MetricSource::HistoricalArchive);
@@ -487,18 +589,13 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
 
     // A later unavailable archive response must not erase already restored deltas.
     buffer.merge_archive(vec![row(TIME)]);
-    assert!(buffer.get_all_data()[0].band_moment.is_some());
     assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 800.0);
 }
 
 #[test]
-fn band_prefix_is_idempotent_across_checkpoint_restore_and_profile_does_not_bridge_gaps() {
-    use crate::indicators::{
-        candles::{EnhancedCandlestickBuilder, IndicatorConfig},
-        open_interest_profile::OpenInterestProfile,
-    };
+fn historical_profile_is_idempotent_and_does_not_bridge_gaps() {
+    use crate::indicators::{candles::IndicatorConfig, open_interest_profile::OpenInterestProfile};
     let settings = IndicatorConfig {
-        aggregate_deviation_bands: true,
         ..Default::default()
     };
     let moments = [
@@ -506,32 +603,13 @@ fn band_prefix_is_idempotent_across_checkpoint_restore_and_profile_does_not_brid
             time: TIME,
             weight: 10.0,
             weighted_price: 1_000.0,
-            weighted_squared: 100_000.0,
         },
         HistoricalMoment {
             time: TIME + MINUTE,
             weight: 20.0,
             weighted_price: 2_000.0,
-            weighted_squared: 200_000.0,
         },
     ];
-    let mut builder = EnhancedCandlestickBuilder::with_config(60, &settings);
-    builder.process_aggregate_deviation_sample(200.0, 40_000.0, 10.0, TIME + 3 * MINUTE);
-    builder.process_aggregate_deviation_sample(200.0, 40_000.0, 10.0, TIME + 4 * MINUTE);
-    builder.replace_historical_band_prefix(&moments, TIME + 4 * MINUTE);
-    builder.replace_historical_band_prefix(&moments, TIME + 4 * MINUTE);
-    let checkpoint = builder.indicator_checkpoint(TIME + 4 * MINUTE);
-    assert_eq!(checkpoint.band_completed_weight, 40.0);
-    assert_eq!(checkpoint.band_completed_weighted_price, 5_000.0);
-    let mut restored = EnhancedCandlestickBuilder::with_config(60, &settings);
-    assert!(restored.restore_indicators(&checkpoint, TIME + 4 * MINUTE));
-    restored.replace_historical_band_prefix(&moments, TIME + 4 * MINUTE);
-    assert_eq!(
-        restored
-            .indicator_checkpoint(TIME + 4 * MINUTE)
-            .band_completed_weight,
-        40.0
-    );
     let mut profile = OpenInterestProfile::new(50.0, 70.0, settings.weekly_session_start_utc);
     profile.observe(100.0, 100.0, TIME + 5 * MINUTE);
     profile.observe(100.0, 110.0, TIME + 6 * MINUTE);
@@ -584,9 +662,8 @@ fn funding_normalizes_only_observed_settlement_transitions_and_oi_expires() {
         assert!(spec.venue < 4);
     }
     files.extend(later);
-    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
     let rows = [row(later_time), row(later_time + 6 * MINUTE)];
-    let (history, _) = reconstruct(&rows, &files, settings, 2.5, later_time, later_time + HOUR);
+    let (history, _) = reconstruct(&rows, &files, later_time, later_time + HOUR);
     assert_eq!(history[0].derivatives.funding_venues, 15);
     assert!((history[0].derivatives.funding_rate.unwrap() - 0.000275).abs() < 1e-12);
     assert!(history[1].open_interest_ohlc.is_none());
@@ -717,14 +794,7 @@ async fn live_archive_smoke() {
             r
         })
         .collect();
-    let (history, moments) = reconstruct(
-        &rows,
-        &files,
-        chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap(),
-        2.5,
-        hour,
-        hour + HOUR,
-    );
+    let (history, moments) = reconstruct(&rows, &files, hour, hour + HOUR);
     let cvd = history.iter().filter(|r| r.trade_delta.is_some()).count();
     let oi = history
         .iter()
@@ -735,7 +805,7 @@ async fn live_archive_smoke() {
         .filter(|r| r.derivatives.funding_rate.is_some())
         .count();
     eprintln!(
-        "minutes: CVD={cvd}, OI={oi}, funding={funding}, band/profile moments={}",
+        "minutes: CVD={cvd}, OI={oi}, funding={funding}, profile moments={}",
         moments.len()
     );
     // ENA's spot feeds can trade sparsely: absent observations must remain gaps.
@@ -784,8 +854,7 @@ fn hidden_cvd_archives_survive_cache_reload_and_reconstruct_without_oi_or_fundin
     let start = source_start(now, Kind::Trades);
     let files = cache::read_available(dir.path(), start, now, 1.0, &BTreeSet::new());
     assert_eq!(files.len(), 8);
-    let settings = chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap();
-    let (rows, _) = reconstruct(&[row(TIME)], &files, settings, 2.5, start, now);
+    let (rows, _) = reconstruct(&[row(TIME)], &files, start, now);
     let delta = rows[0].trade_delta.unwrap();
     assert_eq!(delta.perp, 800.0);
     assert_eq!(delta.spot, -800.0);

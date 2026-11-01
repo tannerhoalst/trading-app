@@ -119,7 +119,7 @@ fn valid_row(row: &TotalData) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Candle, DataProvenance, DeviationBand, MetricSource};
+    use crate::domain::{Candle, DataProvenance, MetricSource};
 
     fn row(time: u64, close: f64) -> TotalData {
         TotalData {
@@ -132,8 +132,6 @@ mod tests {
                 close,
                 volume: 1.0,
             },
-            bands: DeviationBand::default(),
-            band_moment: None,
             open_interest: 1.0,
             open_interest_ohlc: None,
             trade_delta: None,
@@ -145,9 +143,36 @@ mod tests {
                 open_interest: MetricSource::LiveStream,
                 perp_cvd: MetricSource::LiveStream,
                 spot_cvd: MetricSource::LiveStream,
-                ..DataProvenance::default()
             },
         }
+    }
+
+    #[test]
+    fn retired_band_fields_do_not_prevent_restoring_saved_minutes() {
+        let directory = tempfile::tempdir().unwrap();
+        let session = 1_704_117_600_000;
+        let path = minute_rows_path(directory.path(), session);
+        let mut legacy = serde_json::to_value(row(session / 1_000, 100.0)).unwrap();
+        legacy["bands"] = serde_json::json!({"vwap": 99.0, "std": 2.0});
+        legacy["band_moment"] = serde_json::json!({
+            "weight": 10.0, "weighted_price": 990.0,
+            "weighted_squared": 98_010.0, "multiplier": 2.5
+        });
+        legacy["provenance"]["bands"] = serde_json::json!("live_stream");
+        let envelope = serde_json::json!({
+            "schema_version": MINUTE_ROW_SCHEMA_VERSION,
+            "session_start_ms": session, "saved_at_ms": session + 60_000, "row": legacy
+        });
+        fs::write(&path, format!("{envelope}\n")).unwrap();
+        let restored = load(&path, session).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].candle.close, 100.0);
+        assert_eq!(restored[0].cumulative_perp_volume_delta, 2.0);
+        assert_eq!(restored[0].provenance.candle, MetricSource::PersistedLive);
+        let encoded = serde_json::to_value(&restored[0]).unwrap();
+        assert!(encoded.get("bands").is_none());
+        assert!(encoded.get("band_moment").is_none());
+        assert!(encoded["provenance"].get("bands").is_none());
     }
 
     #[test]
@@ -272,6 +297,8 @@ mod tests {
         assert!(serialized.get("premium").is_none());
         assert!(serialized["provenance"].get("premium").is_none());
         assert_eq!(decoded.derivatives.funding_rate, None);
+        assert_eq!(decoded.derivatives.premium_index, None);
+        assert_eq!(decoded.derivatives.premium_components, [None; 4]);
         assert_eq!(decoded.derivatives.liquidations, None);
         assert_eq!(decoded.open_interest_ohlc, None);
         append(&path, session, session + 1, &live).unwrap();
@@ -284,6 +311,19 @@ mod tests {
         });
         live.derivatives.funding_rate = Some(-0.0001);
         live.derivatives.funding_venues = 3;
+        live.derivatives.premium_index = Some(-0.001);
+        live.derivatives.premium_samples = 12;
+        live.derivatives.premium_venues = 1;
+        live.derivatives.premium_coverage_changed = true;
+        live.derivatives.premium_components[0] = Some(crate::domain::premium::PremiumComponent {
+            observation: crate::domain::premium::PremiumObservation::new(
+                99.9, 100.0, session, session,
+            )
+            .unwrap(),
+            open_interest: 100.0,
+            open_interest_time: session,
+            premium: -0.001,
+        });
         live.derivatives.liquidations = Some(250.0);
         live.derivatives.long_liquidations = Some(100.0);
         live.derivatives.short_liquidations = Some(150.0);

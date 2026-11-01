@@ -38,7 +38,7 @@ The current application already supplies much of the observation layer:
 - one-minute perpetual OHLCV;
 - aggregate spot and perpetual CVD;
 - aggregate open interest;
-- weekly anchored VWAP and deviation bands;
+- rolling VWAP and deviation bands;
 - weekly open-interest-change-at-price profile;
 - provenance and stale-data behavior for active indicators;
 - persisted raw trades and completed live minute rows.

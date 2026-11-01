@@ -1,4 +1,4 @@
-use backend::domain::{Candle, DataProvenance, DeviationBand, TotalData};
+use backend::domain::{Candle, DataProvenance, TotalData};
 use backend::storage::minute_buffer::RollingWeeklyData;
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
@@ -15,15 +15,6 @@ fn make_total_data(timestamp: u64) -> TotalData {
             close: 100.5,
             volume: 1.0,
         },
-        bands: DeviationBand {
-            vwap: 100.0,
-            std: 0.0,
-            outer_upper: 0.0,
-            outer_lower: 0.0,
-            inner_upper: 0.0,
-            inner_lower: 0.0,
-        },
-        band_moment: None,
         open_interest: 0.0,
         open_interest_ohlc: None,
         derivatives: Default::default(),

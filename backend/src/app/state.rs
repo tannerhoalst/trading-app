@@ -57,8 +57,6 @@ fn create_indicator_builder(config: &Config) -> Result<EnhancedCandlestickBuilde
         )?;
     let indicator_config = IndicatorConfig {
         weekly_session_start_utc,
-        deviation_band_multiplier: config.trading.deviation_band_multiplier,
-        aggregate_deviation_bands: true,
     };
     let mut builder = EnhancedCandlestickBuilder::with_config(
         config.trading.candle_interval_secs,

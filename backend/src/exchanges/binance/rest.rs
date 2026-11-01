@@ -184,6 +184,7 @@ pub(crate) async fn fetch_futures_price_klines(
     ctx: &MarketContext,
     start_time: u64,
     end_time: u64,
+    pass: &crate::history::scheduler::HistoryPass,
 ) -> Result<Vec<HistoricalMinute>> {
     const ENDPOINT: &str = "/fapi/v1/klines";
     const MINUTE_MS: u64 = 60_000;
@@ -200,6 +201,8 @@ pub(crate) async fn fetch_futures_price_klines(
             end_time
         );
         ctx.rate_limiter.acquire(ENDPOINT).await?;
+        // Recheck selection before each page; an in-flight page may finish after a switch.
+        let slot = pass.acquire().await;
         let batch = ctx
             .api_breaker
             .call(|| async {
@@ -235,6 +238,7 @@ pub(crate) async fn fetch_futures_price_klines(
                     .map_err(|e| TradingError::ApiError(format!("Request failed: {}", e)))
             })
             .await?;
+        drop(slot);
 
         if batch.is_empty() {
             break;

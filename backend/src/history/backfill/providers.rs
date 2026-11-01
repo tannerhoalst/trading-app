@@ -261,7 +261,7 @@ async fn binance_open_interest(
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0 && *v < config.instrument().max_open_interest())
             .ok_or("invalid Binance OI value")?;
-        file.minutes.entry(time).or_default().oi = Some(Timed { time, value });
+        super::archive::remember_oi(file.minutes.entry(time).or_default(), Timed { time, value });
         file.observations += 1;
     }
     if file.minutes.len() != 12 {

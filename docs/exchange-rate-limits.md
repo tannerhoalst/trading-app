@@ -16,7 +16,10 @@ These policies were checked against the exchanges' official public API documenta
 | OKX | At most 3 connection requests/s/IP and 480 subscribe/unsubscribe/login requests/hour/connection; ping must be sent before 30s of inactivity. | Two connections (trades/OI and liquidations), one subscription message on each, 20s heartbeat, reconnect floor 1s plus exponential backoff. |
 | Hyperliquid | 10 active WebSocket connections, 30 new connections/min/IP, 1000 subscriptions, and 2000 client messages/min across connections; REST has 1200 weight/min/IP. | One connection, three subscriptions, application ping every 30s, 2.5s reconnect floor (24/min maximum before exponential backoff). Spot metadata is fetched once per process rather than on every reconnect. |
 
-Funding collectors poll once per 60 seconds per venue: two Binance REST requests, one Bybit,
+Premium collectors poll every five seconds per venue/market: one Binance, one Bybit, two concurrent
+OKX, and one Hyperliquid metadata/context request. Requests time out after ten seconds,
+missed timer ticks are skipped, and price pairs expire after 60 seconds. OI weights reuse existing
+collectors. Legacy internal funding collectors poll once per 60 seconds per venue: two Binance REST requests, one Bybit,
 one OKX, and one Hyperliquid metadata/context request. Each poll has a 10-second request timeout;
 failed polls do not trigger rapid retries, and estimates expire after three minutes. Liquidation
 connections use 20-second heartbeats and exponential reconnect delays from 1 to 60 seconds.

@@ -26,7 +26,6 @@ impl MetricSource {
 #[derive(Debug, Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DataProvenance {
     pub candle: MetricSource,
-    pub bands: MetricSource,
     pub open_interest: MetricSource,
     pub perp_cvd: MetricSource,
     pub spot_cvd: MetricSource,
@@ -36,7 +35,6 @@ impl DataProvenance {
     pub fn mark_persisted(&mut self) {
         for source in [
             &mut self.candle,
-            &mut self.bands,
             &mut self.open_interest,
             &mut self.perp_cvd,
             &mut self.spot_cvd,
@@ -64,33 +62,19 @@ pub struct Candle {
     pub volume: f64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct DeviationBand {
-    #[serde(serialize_with = "serialize_finite_f64")]
-    pub vwap: f64,
-    #[serde(serialize_with = "serialize_finite_f64")]
-    pub std: f64,
-    #[serde(serialize_with = "serialize_finite_f64")]
-    pub outer_upper: f64,
-    #[serde(serialize_with = "serialize_finite_f64")]
-    pub outer_lower: f64,
-    #[serde(serialize_with = "serialize_finite_f64")]
-    pub inner_upper: f64,
-    #[serde(serialize_with = "serialize_finite_f64")]
-    pub inner_lower: f64,
-}
-
-fn serialize_finite_f64<S>(value: &f64, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    serializer.serialize_f64(if value.is_finite() { *value } else { 0.0 })
-}
-
 /// Derivative observations. Missing history remains unavailable, never fabricated as zero.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct DerivativeMetrics {
+    /// Mean of sampled OI-weighted (mark / index - 1) within this minute.
+    pub premium_index: Option<f64>,
+    /// Number of valid five-second samples; zero identifies legacy closing-only data.
+    pub premium_samples: u32,
+    pub premium_venues: u8,
+    /// Inputs of the last valid sample, in Venue order; not the candle average's inputs.
+    pub premium_components: [Option<premium::PremiumComponent>; 4],
+    /// A contributor change within this minute breaks chart continuity.
+    pub premium_coverage_changed: bool,
     /// Open-interest-weighted decimal funding rate normalized to eight hours.
     pub funding_rate: Option<f64>,
     pub funding_venues: u8,
@@ -153,24 +137,12 @@ pub struct TradeDelta {
     pub complete: bool,
 }
 
-/// Raw closing-minute moments, reusable across calendar band periods.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
-pub struct BandMoment {
-    pub weight: f64,
-    pub weighted_price: f64,
-    pub weighted_squared: f64,
-    pub multiplier: f64,
-}
-
 /// One-minute state consumed by the current chart and its indicator panes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
     pub candle_open_time: u64,
     pub current_time: u64,
     pub candle: Candle,
-    pub bands: DeviationBand,
-    #[serde(default)]
-    pub band_moment: Option<BandMoment>,
     pub open_interest: f64,
     #[serde(default)]
     pub open_interest_ohlc: Option<OpenInterestOhlc>,
@@ -242,8 +214,6 @@ impl NormalizedTrade {
 #[derive(Debug, Clone, Copy)]
 pub struct AggregateSnapshot {
     pub oi_weighted_perp_price: f64,
-    /// OI-weighted mean squared venue price for deviation-band moments.
-    pub perp_price_second_moment: f64,
     pub open_interest_base: f64,
     /// OI represented by venues that also have a fresh perpetual price for profile placement.
     pub profile_open_interest_base: f64,
@@ -268,10 +238,10 @@ pub(crate) struct HistoricalMoment {
     pub time: u64,
     pub weight: f64,
     pub weighted_price: f64,
-    pub weighted_squared: f64,
 }
 
 pub(crate) mod derivatives;
+pub mod premium;
 
 /// Independent feed availability, even when no aggregate can be calculated.
 #[derive(Debug, serde::Serialize)]

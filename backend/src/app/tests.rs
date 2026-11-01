@@ -26,8 +26,6 @@ fn row(time_ms: u64) -> TotalData {
             close: 100.0,
             volume: 1.0,
         },
-        bands: Default::default(),
-        band_moment: None,
         open_interest: 0.0,
         open_interest_ohlc: None,
         trade_delta: Some(crate::domain::TradeDelta {
@@ -225,4 +223,102 @@ async fn bitcoin_and_ethena_history_restore_from_separate_storage() {
             }
         );
     }
+}
+
+#[tokio::test]
+async fn price_download_waits_for_selection_and_pauses_between_pages() {
+    use crate::{
+        app::{lifecycle::TaskSupervisor, state::AppContext},
+        config::Config,
+        domain::Instrument,
+        history::scheduler::HistoryScheduler,
+        metrics::MetricsCollector,
+    };
+    use axum::{extract::Query, routing::get, Json, Router};
+    use std::{collections::HashMap, time::Duration};
+    let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let finish_first = Arc::new(tokio::sync::Notify::new());
+    let release = finish_first.clone();
+    const MINUTE: u64 = 60_000;
+    let first_time = 1_800_000_000_000u64;
+    let app = Router::new().route(
+        "/fapi/v1/klines",
+        get(move |Query(query): Query<HashMap<String, String>>| {
+            let requests = requests.clone();
+            let release = release.clone();
+            async move {
+                let time: u64 = query["startTime"].parse().unwrap();
+                requests.send(time).unwrap();
+                if time == first_time {
+                    release.notified().await;
+                }
+                Json(serde_json::json!([[
+                    time,
+                    "100",
+                    "101",
+                    "99",
+                    "100",
+                    "1",
+                    time + 59_999,
+                    "100"
+                ]]))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.storage.data_dir = directory.path().into();
+    config.binance.api_base_url = format!("http://{address}");
+    let app = AppContext::new(config, Arc::new(MetricsCollector::new())).unwrap();
+    let market = app.market_context(&TaskSupervisor::new());
+    let scheduler = HistoryScheduler::new();
+    let pass = scheduler.begin(Instrument::Bitcoin);
+    let fetch = tokio::spawn(async move {
+        crate::exchanges::binance::rest::fetch_futures_price_klines(
+            &market,
+            first_time,
+            first_time + MINUTE,
+            &pass,
+        )
+        .await
+        .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), received.recv())
+            .await
+            .is_err()
+    );
+    let btc = scheduler.select(Instrument::Bitcoin);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .unwrap(),
+        Some(first_time)
+    );
+    let ena = scheduler.select(Instrument::Ethena);
+    drop(btc);
+    finish_first.notify_one();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), received.recv())
+            .await
+            .is_err()
+    );
+    assert!(!fetch.is_finished());
+    let _btc = scheduler.select(Instrument::Bitcoin);
+    drop(ena);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .unwrap(),
+        Some(first_time + MINUTE)
+    );
+    let candles = tokio::time::timeout(Duration::from_secs(2), fetch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(candles.len(), 2);
+    server.abort();
 }

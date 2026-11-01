@@ -27,7 +27,6 @@ function fixture() {
 		endTimeMs: 1
 	});
 	chart.render = () => {};
-	chart.independentVwapRenderer = { cacheKey: null };
 	chart.sequentialVwapRenderer = { cacheKey: null };
 	chart.usSessionRangeRenderer = { clear() {} };
 	chart.addData(Array.from({ length: 200 }, (_, i) => row(i)));
@@ -115,13 +114,15 @@ test('enabled outer bands fit with padding and follow the visible window and liv
 	chart.addData(
 		Array.from({ length: 200 }, (_, i) => ({
 			...row(i),
-			vwap: i < 100 ? 100 : 1000,
-			upperBand: i < 100 ? 120 : 1200,
-			lowerBand: i < 100 ? 80 : 800
+			rollingBands: {
+				vwap: i < 100 ? 100 : 1000,
+				upperBand: i < 100 ? 120 : 1200,
+				lowerBand: i < 100 ? 80 : 800
+			}
 		}))
 	);
 	chart.timeScale.setLogicalRange(120, 150);
-	chart.setBandsEnabled(true);
+	chart.setRollingBandsEnabled(true);
 	assert.equal(chart.priceScale.minPrice, 800);
 	assert.equal(chart.priceScale.maxPrice, 1200);
 	assert.ok(chart.priceScale.priceToY(1200) > 0);
@@ -129,12 +130,15 @@ test('enabled outer bands fit with padding and follow the visible window and liv
 	chart.panBy(chart.timeScale.getBarTotalWidth() * 100);
 	assert.equal(chart.priceScale.minPrice, 80);
 	assert.equal(chart.priceScale.maxPrice, 120);
-	chart.setBandsEnabled(false);
+	chart.setRollingBandsEnabled(false);
 	assert.equal(chart.priceScale.minPrice, 98);
 	assert.equal(chart.priceScale.maxPrice, 102);
-	chart.setBandsEnabled(true);
+	chart.setRollingBandsEnabled(true);
 	chart.resetView();
-	chart.updateCandle({ ...row(199), vwap: 1000, upperBand: 1500, lowerBand: 700 });
+	chart.updateCandle({
+		...row(199),
+		rollingBands: { vwap: 1000, upperBand: 1500, lowerBand: 700 }
+	});
 	assert.equal(chart.priceScale.minPrice, 700);
 	assert.equal(chart.priceScale.maxPrice, 1500);
 });
@@ -146,38 +150,12 @@ test('unavailable and invalid deviation bands cannot distort the price scale', (
 		invalid
 			.map((value, i) => ({
 				...row(i),
-				vwap: 100,
-				upperBand: value,
-				lowerBand: value
+				rollingBands: { vwap: 100, upperBand: value, lowerBand: value }
 			}))
-			.concat([{ ...row(6), vwap: null, upperBand: 10000, lowerBand: 1 }])
+			.concat([{ ...row(6), rollingBands: { vwap: null, upperBand: 10000, lowerBand: 1 } }])
 	);
 	chart.timeScale.setLogicalRange(0, 7);
-	chart.setBandsEnabled(true);
+	chart.setRollingBandsEnabled(true);
 	assert.equal(chart.priceScale.minPrice, 98);
 	assert.equal(chart.priceScale.maxPrice, 102);
-});
-
-test('rolling and calendar toggles independently include their outer bands in the price scale', () => {
-	const chart = fixture();
-	chart.addData(
-		Array.from({ length: 200 }, (_, i) => ({
-			...row(i),
-			vwap: 1000,
-			upperBand: 1200,
-			lowerBand: 800,
-			rollingBands: { vwap: 1000, upperBand: 1500, lowerBand: 600 }
-		}))
-	);
-	chart.timeScale.setLogicalRange(120, 150);
-	chart.setRollingBandsEnabled(true);
-	assert.equal(chart.priceScale.minPrice, 600);
-	assert.equal(chart.priceScale.maxPrice, 1500);
-	chart.setBandsEnabled(true);
-	chart.setRollingBandsEnabled(false);
-	assert.equal(chart.priceScale.minPrice, 800);
-	assert.equal(chart.priceScale.maxPrice, 1200);
-	chart.setBandsEnabled(false);
-	assert.equal(chart.priceScale.minPrice, 998);
-	assert.equal(chart.priceScale.maxPrice, 1002);
 });

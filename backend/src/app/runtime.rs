@@ -150,12 +150,17 @@ pub async fn run() -> Result<()> {
     // Show startup diagnostics
     tracing::info!("System Diagnostics:");
     tracing::info!(
-        "  - Memory alert threshold: {} MB",
+        "  - Memory alert threshold: {} MiB (warning only; no RAM cap or reservation)",
         config.performance.memory_limit_mb
     );
     tracing::info!(
         "  - Channel buffer size: {}",
         config.performance.channel_buffer_size
+    );
+    tracing::info!(
+        "  - Raw-trade queue/write batch: {}; flush interval: {} seconds",
+        config.storage.buffer_size,
+        config.storage.flush_interval_secs
     );
     tracing::info!(
         "  - Health check interval: {} seconds",
@@ -191,6 +196,7 @@ pub async fn run() -> Result<()> {
 
     let mut running_markets = Vec::new();
     let mut ws_markets = std::collections::BTreeMap::new();
+    let history_scheduler = crate::history::scheduler::HistoryScheduler::new();
     for market_app in &apps {
         let state = AppState {
             symbol: market_app.config.binance.symbol.clone(),
@@ -201,11 +207,20 @@ pub async fn run() -> Result<()> {
             max_lag_events: market_app.config.server.ws_lag_disconnect_threshold,
         };
         let _ = ws_markets.insert(state.symbol.clone(), state);
-        running_markets.push(start_market(market_app, &lifecycle, metrics_handle.clone()).await?);
+        running_markets.push(
+            start_market(
+                market_app,
+                &lifecycle,
+                metrics_handle.clone(),
+                history_scheduler.clone(),
+            )
+            .await?,
+        );
     }
     let app_state = crate::api::websocket::MarketStates {
         default_symbol: config.binance.symbol.clone(),
         markets: Arc::new(ws_markets),
+        history_scheduler,
     };
 
     // Start metrics server if enabled
@@ -345,6 +360,7 @@ async fn start_market(
     app: &AppContext,
     lifecycle: &TaskSupervisor,
     metrics_handle: Option<PrometheusHandle>,
+    history_scheduler: crate::history::scheduler::HistoryScheduler,
 ) -> Result<(
     Arc<super::market::MarketContext>,
     Arc<super::persistence::Persistence>,
@@ -427,18 +443,14 @@ async fn start_market(
     });
     lifecycle.register("aggregate streams", handle);
 
-    lifecycle.spawn(
-        "remote price history",
-        crate::history::bootstrap::fetch_remote(market.clone()),
-    );
+    let history = crate::history::backfill::run(market.clone(), history_scheduler);
     if market
         .daily_reconciliation_settings
         .indicator_backfill_enabled
     {
-        lifecycle.service(
-            "indicator backfill",
-            crate::history::backfill::run(market.clone()),
-        );
+        lifecycle.service("indicator backfill", history);
+    } else {
+        lifecycle.spawn("remote price history", history);
     }
 
     Ok((market, persistence))

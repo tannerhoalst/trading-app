@@ -22,7 +22,7 @@ struct VenueState {
 
 /// Normalized live state shared by all public exchange adapters.
 ///
-/// Perpetual prices are weighted by fresh base-asset open interest for deviation bands and the OI profile.
+/// Perpetual prices are weighted by fresh base-asset open interest for the OI profile.
 pub struct MarketAggregator {
     states: BTreeMap<Venue, VenueState>,
     stale_after_ms: u64,
@@ -146,7 +146,6 @@ impl MarketAggregator {
         let reference_price = median(&mut fresh_perpetual_prices)?;
         let mut total_oi = 0.0;
         let mut weighted_perp = 0.0;
-        let mut weighted_perp_squared = 0.0;
         let mut weighted_perp_oi = 0.0;
         let mut oi_venues = 0usize;
         let mut perp_venues = 0usize;
@@ -171,8 +170,6 @@ impl MarketAggregator {
                 && price_matches_reference(state.perpetual.value, reference_price)
             {
                 weighted_perp += state.perpetual.value * state.open_interest_base.value;
-                weighted_perp_squared +=
-                    state.perpetual.value.powi(2) * state.open_interest_base.value;
                 weighted_perp_oi += state.open_interest_base.value;
                 perp_venues += 1;
                 profile_venue_mask |= venue.bit();
@@ -182,7 +179,7 @@ impl MarketAggregator {
             return None;
         }
         let oi_weighted_perp_price = weighted_perp / weighted_perp_oi;
-        if !oi_weighted_perp_price.is_finite() || !weighted_perp_squared.is_finite() {
+        if !oi_weighted_perp_price.is_finite() {
             return None;
         }
 
@@ -190,7 +187,6 @@ impl MarketAggregator {
 
         Some(AggregateSnapshot {
             oi_weighted_perp_price,
-            perp_price_second_moment: weighted_perp_squared / weighted_perp_oi,
             open_interest_base: total_oi,
             profile_open_interest_base: weighted_perp_oi,
             perp_venue_count: perp_venues,
@@ -431,7 +427,6 @@ mod tests {
         let snapshot = aggregate.snapshot(now).expect("no spot dependency");
         assert_eq!(snapshot.oi_weighted_perp_price, 80_000.0);
         assert_eq!(snapshot.open_interest_base, 100.0);
-        assert_eq!(snapshot.perp_price_second_moment, 80_000.0 * 80_000.0);
     }
 
     #[test]

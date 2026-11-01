@@ -15,12 +15,11 @@ import { DataSeries } from './DataSeries.js';
 import { TimeScale } from './TimeScale.js';
 import { YAxis } from '../renderers/YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
-import { DeviationBands } from '../renderers/DeviationBands.js';
-import { IndependentAnchoredVwapRenderer } from '../renderers/IndependentAnchoredVwap.js';
+import { RollingBandsRenderer } from '../renderers/RollingBandsRenderer.js';
 import { SequentialVwapRenderer } from '../renderers/SequentialVwap.js';
 import { OpenInterestCvdRenderer } from '../renderers/OpenInterestCvdRenderer.js';
+import { PremiumIndicator } from '../renderers/PremiumIndicator.js';
 import { FundingIndicator } from '../renderers/FundingIndicator.js';
-import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
 import { ROLLING_BAND_WINDOW, isRollingBandReady } from '../../indicators/rollingBands.js';
@@ -84,19 +83,11 @@ export class ChartRenderer {
 		this.yAxis = new YAxis({
 			currentPriceBoxColor: config.currentPriceColor,
 			currentPriceTextColor: config.currentPriceTextColor || '#ffffff',
-			currentPriceLineColor: config.lastPriceLineColor || '#e2e8f0'
+			currentPriceLineColor: config.lastPriceLineColor
 		});
 
-		// Deviation bands renderer
-		this.bandsRenderer = new DeviationBands({
-			lineColor: config.bandsLineColor || '#333',
-			lineWidth: config.bandsLineWidth || 1
-		});
-		this.independentVwapRenderer = new IndependentAnchoredVwapRenderer();
 		this.sequentialVwapRenderer = new SequentialVwapRenderer();
-		this.bandsEnabled = config.bandsEnabled || false;
-		this.rollingBandsRenderer = new DeviationBands({
-			rolling: true,
+		this.rollingBandsRenderer = new RollingBandsRenderer({
 			lineColor: '#555',
 			lineDash: [4, 4]
 		});
@@ -114,8 +105,8 @@ export class ChartRenderer {
 		};
 		this.indicators = {
 			cvd: new OpenInterestCvdRenderer(indicatorOptions),
-			tapeSpeed: new TapeSpeedRenderer(indicatorOptions),
-			funding: new FundingIndicator(indicatorOptions)
+			funding: new FundingIndicator(indicatorOptions),
+			premium: new PremiumIndicator(indicatorOptions)
 		};
 
 		// Rendering state
@@ -271,15 +262,6 @@ export class ChartRenderer {
 		this.renderImmediate();
 	}
 
-	/**
-	 * Set bands enabled (compatibility method)
-	 */
-	setBandsEnabled(enabled) {
-		this.bandsEnabled = enabled;
-		this.updatePriceScale();
-		this.render();
-	}
-
 	setRollingBandsEnabled(enabled) {
 		this.rollingBandsEnabled = enabled;
 		this.updatePriceScale();
@@ -288,7 +270,6 @@ export class ChartRenderer {
 
 	setOpenInterestProfile(profile) {
 		this.openInterestProfileRenderer.setProfile(profile);
-		if (profile?.sessionStart > 0) this.bandsRenderer.sessionAnchor = profile.sessionStart;
 		this.render();
 	}
 
@@ -312,7 +293,6 @@ export class ChartRenderer {
 	 */
 	resetMarket(priceDecimals) {
 		this.openInterestProfileRenderer.setProfile(null);
-		this.bandsRenderer.sessionAnchor = undefined;
 		this.usSessionRangeRenderer.clear();
 		this.yAxis.priceDecimals = priceDecimals;
 		this.yAxis.setCurrentValue(null);
@@ -352,7 +332,6 @@ export class ChartRenderer {
 	}
 
 	invalidateCalculations() {
-		this.independentVwapRenderer.cacheKey = null;
 		this.sequentialVwapRenderer.cacheKey = null;
 		this.usSessionRangeRenderer.clear();
 	}
@@ -393,10 +372,7 @@ export class ChartRenderer {
 			if (bar.low < minPrice) minPrice = bar.low;
 			if (bar.high > maxPrice) maxPrice = bar.high;
 			// Fit the outer bands alongside candles, using the same availability rules as drawing.
-			const overlays = [
-				this.bandsEnabled ? bar : null,
-				this.rollingBandsEnabled ? bar.rollingBands : null
-			];
+			const overlays = [this.rollingBandsEnabled ? bar.rollingBands : null];
 			for (const bands of overlays) {
 				if (!bands || !Number.isFinite(bands.vwap) || bands.vwap <= 0) continue;
 				for (const value of [bands.upperBand, bands.lowerBand]) {
@@ -412,15 +388,11 @@ export class ChartRenderer {
 	}
 
 	reserveBandLabelSpace() {
-		if (
-			(!this.bandsEnabled && !this.rollingBandsEnabled) ||
-			!this.timeScale.followingLive ||
-			!this.dataSeries.length
-		)
+		if (!this.rollingBandsEnabled || !this.timeScale.followingLive || !this.dataSeries.length)
 			return;
 		const guideX = this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS);
 		const available = this.timeScale.getChartWidth() - guideX;
-		const labelWidth = this.bandsEnabled && this.rollingBandsEnabled ? 192 : 76;
+		const labelWidth = 76;
 		if (available >= labelWidth) return;
 		const shift = (labelWidth - available) / this.timeScale.getBarTotalWidth();
 		const { from, to } = this.timeScale.logicalRange;
@@ -465,8 +437,8 @@ export class ChartRenderer {
 		// Render each panel
 		this.renderPricePanel(ctx);
 		this.renderIndicatorPanel(ctx, 'cvd');
-		this.renderIndicatorPanel(ctx, 'tapeSpeed');
 		this.renderIndicatorPanel(ctx, 'funding');
+		this.renderIndicatorPanel(ctx, 'premium');
 
 		// Copy to main canvas (atomic operation prevents flicker)
 		this.ctx.clearRect(0, 0, this.width, this.height);
@@ -516,28 +488,8 @@ export class ChartRenderer {
 			// Render candles
 			renderCandles(ctx, visible, panel, this);
 
-			// Render deviation bands if enabled
-			if (this.bandsEnabled) {
-				this.renderDeviationBands(ctx, visible, panel);
-			}
-			if (this.rollingBandsEnabled) this.renderDeviationBands(ctx, visible, panel, true);
-			// Rolling mode owns the sequential VWAPs when both gray overlays are on.
-			if (this.bandsEnabled && !this.rollingBandsEnabled) {
-				this.independentVwapRenderer.render(
-					ctx,
-					this.dataSeries.bars,
-					this.timeScale,
-					this.priceScale,
-					panel,
-					this.width - this.rightMargin,
-					{
-						revision: this.dataSeries.revision,
-						scaleLabel: '',
-						showEntries: false
-					}
-				);
-			}
 			if (this.rollingBandsEnabled) {
+				this.renderRollingBands(ctx, visible, panel);
 				this.sequentialVwapRenderer.render(
 					ctx,
 					this.dataSeries.bars,
@@ -576,15 +528,13 @@ export class ChartRenderer {
 	/**
 	 * Render deviation bands
 	 */
-	renderDeviationBands(ctx, visible, panel, rolling = false) {
-		const renderer = rolling ? this.rollingBandsRenderer : this.bandsRenderer;
+	renderRollingBands(ctx, visible, panel) {
+		const renderer = this.rollingBandsRenderer;
 		// Keep missing observations so paths cannot bridge unavailable band data.
 		const toBand = (bar) => {
-			const values = rolling ? (bar.rollingBands ?? {}) : bar;
+			const values = bar.rollingBands ?? {};
 			return {
 				time: bar.time,
-				bandTime: bar.bandTime ?? bar.time,
-				bandSessionStart: bar.bandSessionStart,
 				vwap: values.vwap,
 				inner_upper: values.innerUpperBand,
 				inner_lower: values.innerLowerBand,
@@ -601,42 +551,37 @@ export class ChartRenderer {
 
 		const latest = this.dataSeries.bars.at(-1);
 		if (!latest) return;
-		const both = this.bandsEnabled && this.rollingBandsEnabled;
 		renderer.renderLabels(
 			ctx,
 			toBand(latest),
-			this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS) +
-				(rolling && both ? 96 : 0),
+			this.timeScale.indexToX(this.dataSeries.length - 1 + BAND_GUIDE_OFFSET_BARS),
 			yMapper,
 			panel,
-			this.width - this.rightMargin,
-			both ? (rolling ? 'R ' : 'A ') : ''
+			this.width - this.rightMargin
 		);
-		if (rolling) {
-			const current = visible.data.at(-1)?.rollingBands;
-			const count = current?.windowCount ?? 0;
-			const partial = current?.partial && count === ROLLING_BAND_WINDOW ? ' · partial' : '';
-			const label = `Rolling Deviation Bands · ${count.toLocaleString('en-US')}/${ROLLING_BAND_WINDOW.toLocaleString('en-US')} candles${partial}`;
-			ctx.save();
-			ctx.font = `11px ${CHART_FONT_FAMILY}`;
-			ctx.textAlign = 'left';
-			ctx.textBaseline = 'top';
-			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
-			ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
-			ctx.fillStyle = '#aaa';
-			ctx.fillText(label, 8, panel.y + 8);
-			const sampleCount = Math.min(current?.sampleCount ?? 0, ROLLING_BAND_WINDOW);
-			const cycleLabel = isRollingBandReady(current)
-				? 'Anchored VWAP · percentage extremes'
-				: sampleCount < ROLLING_BAND_WINDOW
-					? `Anchored VWAP · warming up ${sampleCount.toLocaleString('en-US')}/1,440 candles`
-					: 'Anchored VWAP · waiting for complete history';
-			ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
-			ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
-			ctx.fillStyle = '#aaa';
-			ctx.fillText(cycleLabel, 8, panel.y + 25);
-			ctx.restore();
-		}
+		const current = visible.data.at(-1)?.rollingBands;
+		const count = current?.windowCount ?? 0;
+		const partial = current?.partial && count === ROLLING_BAND_WINDOW ? ' · partial' : '';
+		const label = `Rolling Deviation Bands · ${count.toLocaleString('en-US')}/${ROLLING_BAND_WINDOW.toLocaleString('en-US')} candles${partial}`;
+		ctx.save();
+		ctx.font = `11px ${CHART_FONT_FAMILY}`;
+		ctx.textAlign = 'left';
+		ctx.textBaseline = 'top';
+		ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+		ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
+		ctx.fillStyle = '#aaa';
+		ctx.fillText(label, 8, panel.y + 8);
+		const sampleCount = Math.min(current?.sampleCount ?? 0, ROLLING_BAND_WINDOW);
+		const cycleLabel = isRollingBandReady(current)
+			? 'Anchored VWAP · percentage extremes'
+			: sampleCount < ROLLING_BAND_WINDOW
+				? `Anchored VWAP · warming up ${sampleCount.toLocaleString('en-US')}/1,440 candles`
+				: 'Anchored VWAP · waiting for complete history';
+		ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+		ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
+		ctx.fillStyle = '#aaa';
+		ctx.fillText(cycleLabel, 8, panel.y + 25);
+		ctx.restore();
 	}
 
 	/**
@@ -683,15 +628,14 @@ export class ChartRenderer {
 
 		// Render indicator
 		indicator.render(ctx, 0, panel.y, this.width, panel.height);
-		this.renderIndicatorLabel(ctx, panel, INDICATOR_LABELS[indicatorName]);
+		this.renderIndicatorLabel(
+			ctx,
+			panel,
+			indicator.getLabel?.() ?? INDICATOR_LABELS[indicatorName]
+		);
 
 		// Panel separator
 		this.renderPanelSeparator(ctx, panel.y + panel.height);
-	}
-
-	setFlowBackgroundMode(mode) {
-		this.indicators.cvd.backgroundMode = mode === 'original' ? 'original' : 'exhaustion';
-		this.render();
 	}
 
 	/**
@@ -781,7 +725,6 @@ export class ChartRenderer {
 		this.timeScale = null;
 		this.priceScale = null;
 		this.yAxis = null;
-		this.independentVwapRenderer = null;
 		this.sequentialVwapRenderer = null;
 		this.openInterestProfileRenderer = null;
 		this.usSessionRangeRenderer = null;

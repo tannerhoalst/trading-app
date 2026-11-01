@@ -5,7 +5,6 @@ import {
 	ROLLING_BAND_WINDOW,
 	isRollingBandReady
 } from '../src/lib/indicators/rollingBands.js';
-import { CalendarBands } from '../src/lib/indicators/calendarBands.js';
 import { MarketDataStore } from '../src/lib/market/MarketDataStore.js';
 import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
 
@@ -59,13 +58,10 @@ test('live replacements replace volume and price without advancing or double-cou
 	near(calc.update(bar(2, 300)).vwap, 225);
 	assert.throws(() => calc.update(bar(1, 100)), /rebuilding/);
 });
-test('rolling bands continue across Monday while the calendar version resets', () => {
-	const rolling = new RollingBands(),
-		calendar = new CalendarBands('5m');
+test('rolling bands continue across Monday without resetting', () => {
+	const rolling = new RollingBands();
 	rolling.update(bar(-5, 100));
-	calendar.update(bar(-5, 100));
 	assert.equal(rolling.update(bar(0, 200)).vwap, 150);
-	assert.equal(calendar.update(bar(0, 200)).vwap, 200);
 });
 test('zero-volume and invalid slots cannot create weight and their partial flag expires', () => {
 	const calc = new RollingBands(2);
@@ -101,7 +97,7 @@ test('tiny dispersion at a large price stays numerically stable', () => {
 	near(result.vwap, 1e8, 1e-6);
 	near(result.bandStd, 0.01, 1e-6);
 });
-test('timeframe aggregation precedes rolling calculations and toggling timeframe rebuilds both versions', () => {
+test('timeframe aggregation precedes rolling calculations and toggling timeframe rebuilds the rolling window', () => {
 	const store = new MarketDataStore();
 	const inputs = Array.from({ length: 30 }, (_, i) => bar(i, i < 15 ? 100 : 200, i < 15 ? 1 : 3));
 	store.applyHistory(inputs.map(row));

@@ -32,13 +32,10 @@
 	let maintenanceTimer;
 	let currentTimeframe = DEFAULT_TIMEFRAME;
 	let crosshairEnabled = false;
-	let deviationBandsEnabled = false;
 	let rollingDeviationBandsEnabled = false;
 	let openInterestProfileEnabled = false;
 	let usSessionRangeEnabled = false;
 	let lastPriceEnabled = false;
-	let flowBackgroundMode = 'exhaustion';
-	let flowStatus = 'unavailable';
 
 	function handleSystemEvent(payload) {
 		if (payload.event !== 'daily_backfill') return;
@@ -79,7 +76,6 @@
 			width: Math.max(1, Math.floor(rect.width)),
 			height: Math.max(1, Math.floor(rect.height)),
 			rightMargin: 80,
-			bandsEnabled: deviationBandsEnabled,
 			rollingBandsEnabled: rollingDeviationBandsEnabled,
 			openInterestProfileEnabled,
 			usSessionRangeEnabled,
@@ -112,7 +108,6 @@
 			},
 			onData: () => {
 				loading = false;
-				flowStatus = controller?.store.bars.at(-1)?.flowExhaustion?.status ?? 'unavailable';
 			}
 		});
 		controller.connect();
@@ -148,12 +143,6 @@
 					overlayInstance.setCrosshairEnabled(enabled);
 				}
 			}}
-			bind:deviationBandsEnabled
-			onDeviationBandsToggle={(enabled) => {
-				if (chartInstance) {
-					chartInstance.setBandsEnabled(enabled);
-				}
-			}}
 			bind:openInterestProfileEnabled
 			bind:rollingDeviationBandsEnabled
 			onRollingDeviationBandsToggle={(enabled) => {
@@ -173,39 +162,6 @@
 			onTimeframeChange={handleTimeframeChange}
 		/>
 	</header>
-	<div class="flow-legend">
-		<label>
-			<span>OI background</span>
-			<select
-				aria-label="Open interest background strategy"
-				bind:value={flowBackgroundMode}
-				onchange={() => chartInstance?.setFlowBackgroundMode(flowBackgroundMode)}
-			>
-				<option value="exhaustion">Flow exhaustion</option>
-				<option value="original">Original CVD</option>
-			</select>
-		</label>
-		{#if flowBackgroundMode === 'exhaustion'}
-			<span class="cyan">Cyan: oversold setup</span>
-			<span class="red">Red: overbought setup</span>
-			<span
-				title="Triangles appear after a candle closes through the previous three-candle high or low with improving flow. Setups alone are not entry signals."
-				>▲ / ▼ confirmed turns</span
-			>
-			<span
-				class="flow-note"
-				title="One-hour spot/perp buying and selling pressure, compared with the previous three days; price stretch relative to a six-hour volume-weighted mean. The current candle's shading is provisional."
-			>
-				{flowStatus === 'ready'
-					? 'Live shading provisional'
-					: flowStatus === 'warming'
-						? 'Warming flow history…'
-						: 'Waiting for flow volume history…'}
-			</span>
-		{:else}
-			<span>1,440-candle cumulative perp − spot range</span>
-		{/if}
-	</div>
 	<div class="chart-area" bind:this={chartContainer}>
 		<canvas bind:this={chartCanvas} class="chart-canvas"></canvas>
 		<canvas bind:this={overlayCanvas} class="overlay-canvas"></canvas>
@@ -216,38 +172,6 @@
 </div>
 
 <style>
-	.flow-legend {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 6px 16px;
-		padding: 5px 10px;
-		color: #939aa5;
-		font-size: 10px;
-		border-bottom: 1px solid #22252b;
-	}
-	.flow-legend label {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-	.flow-legend select {
-		background: #11151a;
-		color: #ddd;
-		border: 1px solid #343941;
-		border-radius: 3px;
-		padding: 2px 4px;
-		font: inherit;
-	}
-	.cyan {
-		color: #2596be;
-	}
-	.red {
-		color: #e45c68;
-	}
-	.flow-note {
-		margin-left: auto;
-	}
 	.chart-container {
 		position: relative;
 		width: 100%;

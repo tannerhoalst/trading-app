@@ -7,9 +7,14 @@ pub(super) fn read_cache(path: &Path, hour: u64, source: usize, unit: f64) -> Op
         return None;
     }
     let summary: FileSummary = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    // Only trade summaries need refreshing: v1 did not retain per-minute counts.
+    // v4 retains intraminute price/OI samples for premium averages. Trade and
+    // liquidation summaries remain reusable. OKX mark files have no index prices.
+    let spec = sources().get(source).copied()?;
     let compatible = summary.version == CACHE_VERSION
-        || (summary.version == 1 && sources().get(source)?.kind != Kind::Trades);
+        || ((1..CACHE_VERSION).contains(&summary.version)
+            && (summary.version >= 2 || spec.kind != Kind::Trades)
+            && spec.kind != Kind::Oi
+            && (spec.kind != Kind::Funding || spec.venue == 2));
     (compatible && summary.hour == hour && summary.source == source && summary.unit == unit)
         .then_some(summary)
 }
@@ -56,7 +61,7 @@ pub(super) fn cached_contract_size(directory: &Path, now: u64) -> Option<f64> {
         else {
             continue;
         };
-        if matches!(summary.version, 1 | CACHE_VERSION)
+        if (1..=CACHE_VERSION).contains(&summary.version)
             && summary.hour == hour
             && summary.source == spec_index
             && summary.unit.is_finite()

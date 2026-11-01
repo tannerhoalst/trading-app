@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
+import { PremiumIndicator } from '../src/lib/chart/renderers/PremiumIndicator.js';
 import { FundingIndicator } from '../src/lib/chart/renderers/FundingIndicator.js';
-import { TapeSpeedRenderer } from '../src/lib/chart/renderers/TapeSpeedRenderer.js';
 import { derivativeMetricsToBar, historicalRowToBar } from '../src/lib/market/protocol.js';
 import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
 import { aggregateCandles } from '../src/lib/market/timeframes.js';
@@ -15,12 +15,24 @@ const candle = (time, metrics = {}) => ({
 	low: 99,
 	close: 100,
 	volume: 1,
+	premiumSamples: 12,
 	...metrics
 });
 
-test('combined CVD pane scales and reads raw BTC open interest', () => {
+test('open interest pane scales to candle extrema and reads raw BTC values', () => {
 	const indicator = new OpenInterestCvdRenderer();
-	const data = [{ openInterest: 100_000 }, { openInterest: 120_000 }];
+	const data = [
+		{
+			openInterest: 110_000,
+			openInterestOhlc: {
+				open: 105_000,
+				high: 120_000,
+				low: 100_000,
+				close: 110_000,
+				coverage_complete: true
+			}
+		}
+	];
 	indicator.setTimeScale({ getVisibleData: () => ({ data }) });
 	indicator.updateRange();
 	assert.equal(indicator.currentMin, 100_000);
@@ -28,8 +40,8 @@ test('combined CVD pane scales and reads raw BTC open interest', () => {
 	assert.equal(indicator.getCursorReadout(50, 100).text, '110,000');
 });
 
-test('CVD and tape speed omit background guides', () => {
-	for (const indicator of [new OpenInterestCvdRenderer(), new TapeSpeedRenderer()]) {
+test('CVD omits background guides', () => {
+	for (const indicator of [new OpenInterestCvdRenderer()]) {
 		const guides = [];
 		const ctx = {
 			save() {},
@@ -51,16 +63,21 @@ test('CVD and tape speed omit background guides', () => {
 
 test('derivatives distinguish observed zero from unavailable history', () => {
 	const zero = derivativeMetricsToBar({
-		funding_rate: 0,
-		funding_venues: 3,
+		premium_samples: 12,
+		premium_index: 0,
+		premium_venues: 3,
 		liquidations: 0,
 		liquidation_venues: 7,
 		liquidation_partial: false
 	});
-	assert.equal(zero.fundingRate, 0);
+	assert.equal(zero.premiumIndex, 0);
 	assert.equal(zero.liquidations, 0);
 	assert.equal(zero.liquidationPartial, false);
-	assert.equal(derivativeMetricsToBar({ funding_rate: null, funding_venues: 3 }).fundingRate, null);
+	assert.equal(
+		derivativeMetricsToBar({ premium_samples: 12, premium_index: null, premium_venues: 3 })
+			.premiumIndex,
+		null
+	);
 	assert.equal(
 		derivativeMetricsToBar({ liquidations: -1, liquidation_venues: 7 }).liquidations,
 		null
@@ -70,22 +87,24 @@ test('derivatives distinguish observed zero from unavailable history', () => {
 		candle_open_time: 1,
 		candle: { open: 1, high: 1, low: 1, close: 1 }
 	});
-	assert.equal(historical.fundingRate, null);
+	assert.equal(historical.premiumIndex, null);
 	assert.equal(historical.liquidations, null);
 });
 
-test('coverage accepts four funding venues and only three liquidation feeds', () => {
+test('coverage accepts four premium venues and only three liquidation feeds', () => {
 	const full = derivativeMetricsToBar({
-		funding_rate: 0.0001,
-		funding_venues: 15,
+		premium_samples: 12,
+		premium_index: 0.0001,
+		premium_venues: 15,
 		liquidations: 100,
 		liquidation_venues: 7,
 		liquidation_partial: false
 	});
-	assert.equal(full.fundingVenues, 15);
+	assert.equal(full.premiumVenues, 15);
 	assert.equal(full.liquidationPartial, false);
 	assert.equal(
-		derivativeMetricsToBar({ funding_rate: 0.001, funding_venues: 63 }).fundingRate,
+		derivativeMetricsToBar({ premium_samples: 12, premium_index: 0.001, premium_venues: 63 })
+			.premiumIndex,
 		null
 	);
 	assert.equal(
@@ -99,11 +118,11 @@ test('coverage accepts four funding venues and only three liquidation feeds', ()
 	);
 });
 
-test('larger candles sum liquidations and use closing funding, including zero', () => {
+test('larger candles sum liquidations and average premium, including zero', () => {
 	const rows = [
 		candle(0, {
-			fundingRate: 0.0001,
-			fundingVenues: 3,
+			premiumIndex: 0.0001,
+			premiumVenues: 3,
 			liquidations: 100,
 			liquidationVenues: 7,
 			longLiquidations: 0,
@@ -111,8 +130,8 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			liquidationPartial: false
 		}),
 		candle(60000, {
-			fundingRate: -0.0002,
-			fundingVenues: 7,
+			premiumIndex: -0.0002,
+			premiumVenues: 7,
 			liquidations: 250,
 			liquidationVenues: 7,
 			longLiquidations: 0,
@@ -120,8 +139,8 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			liquidationPartial: false
 		}),
 		candle(120000, {
-			fundingRate: 0,
-			fundingVenues: 7,
+			premiumIndex: 0,
+			premiumVenues: 7,
 			liquidations: 0,
 			liquidationVenues: 7,
 			longLiquidations: 0,
@@ -129,8 +148,8 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			liquidationPartial: false
 		}),
 		candle(300000, {
-			fundingRate: 0.0003,
-			fundingVenues: 7,
+			premiumIndex: 0.0003,
+			premiumVenues: 7,
 			liquidations: 50,
 			liquidationVenues: 7,
 			longLiquidations: 0,
@@ -138,26 +157,29 @@ test('larger candles sum liquidations and use closing funding, including zero', 
 			liquidationPartial: false
 		})
 	];
+	// Include the actual closing minute of the completed five-minute bucket.
+	rows.splice(3, 0, { ...rows[2], time: 180000 }, { ...rows[2], time: 240000 });
 	const bars = aggregateCandles(rows, '5m');
 	assert.equal(bars[0].liquidations, 350);
 	assert.equal(bars[1].liquidations, 50);
-	assert.equal(bars[0].fundingRate, 0);
-	assert.equal(bars[0].fundingVenues, 7);
+	assert.ok(Math.abs(bars[0].premiumIndex - -0.00002) < 1e-12);
+	assert.equal(bars[0].premiumVenues, 7);
 	assert.equal(bars[0].liquidationPartial, false);
 	assert.equal(aggregateCandles(rows, '1m'), rows);
 	rows[1].liquidations = 300;
 	assert.equal(aggregateCandles(rows, '5m')[0].liquidations, 400);
 });
 
-test('missing minutes and stale funding preserve incomplete coverage', () => {
+test('missing minutes and stale premium preserve incomplete coverage', () => {
 	const bars = aggregateCandles(
 		[
-			candle(0, { fundingRate: 0.01, liquidations: 10, liquidationPartial: false }),
-			candle(120000, { fundingRate: null, liquidations: 20, liquidationPartial: false })
+			candle(0, { premiumIndex: 0.01, liquidations: 10, liquidationPartial: false }),
+			candle(120000, { premiumIndex: null, liquidations: 20, liquidationPartial: false })
 		],
 		'5m'
 	);
-	assert.equal(bars[0].fundingRate, null);
+	assert.equal(bars[0].premiumIndex, 0.01);
+	assert.equal(bars[0].premiumCoverageChanged, true);
 	assert.equal(bars[0].liquidations, 30);
 	assert.equal(bars[0].liquidationPartial, true);
 	assert.equal(aggregateCandles([candle(0)], '5m')[0].liquidations, null);
@@ -166,51 +188,54 @@ test('missing minutes and stale funding preserve incomplete coverage', () => {
 test('chart storage and history merge retain explicit unavailability and absolute totals', () => {
 	const data = new DataSeries();
 	data.addBar(
-		candle(0, { fundingRate: 0.01, fundingVenues: 3, liquidations: 100, liquidationPartial: false })
+		candle(0, {
+			premiumIndex: 0.01,
+			premiumVenues: 3,
+			liquidations: 100,
+			liquidationPartial: false
+		})
 	);
 	data.addBar(
-		candle(0, { fundingRate: null, fundingVenues: 0, liquidations: 200, liquidationPartial: true })
+		candle(0, { premiumIndex: null, premiumVenues: 0, liquidations: 200, liquidationPartial: true })
 	);
-	assert.equal(data.bars[0].fundingRate, null);
+	assert.equal(data.bars[0].premiumIndex, null);
 	assert.equal(data.bars[0].liquidations, 200);
 	assert.equal(data.bars[0].liquidationPartial, true);
 	const merged = mergeHistoricalAndLiveBars(
-		[candle(0, { fundingRate: 0.01, liquidations: 100 })],
+		[candle(0, { premiumIndex: 0.01, liquidations: 100 })],
 		data.bars,
 		new Map()
 	);
-	assert.equal(merged[0].fundingRate, null);
+	assert.equal(merged[0].premiumIndex, null);
 	assert.equal(merged[0].liquidations, 200);
 });
 
-test('indicator labels and axes use funding percent and trade counts', () => {
+test('indicator labels and axes use premium and funding percentages', () => {
+	const premium = new PremiumIndicator();
+	assert.equal(premium.formatDisplayValue(0.0001), '+0.0100%');
+	premium.updateRange([-2, 1]);
+	assert.equal(premium.minPercent, -0.02);
+	assert.equal(premium.maxPercent, 0.01);
+	assert.equal(premium.readBasisPoints({ premiumIndex: 0.0001 }), 1);
+	assert.equal(premium.color, '#ffffff');
 	const funding = new FundingIndicator();
 	assert.equal(funding.formatDisplayValue(0.0001), '+0.0100%');
-	funding.updateRange([-2, 1]);
-	assert.equal(funding.minPercent, -0.02);
-	assert.equal(funding.maxPercent, 0.01);
-	assert.equal(funding.readBasisPoints({ fundingRate: 0.0001 }), 1);
+	assert.equal(funding.name, 'Funding Rate');
 	assert.equal(funding.color, '#ffffff');
-	const tape = new TapeSpeedRenderer();
-	tape.setTimeScale({ getVisibleData: () => ({ data: [{ tradeCount: 1000 }] }) });
-	tape.updateRange();
-	assert.equal(tape.currentMin, 0);
-	assert.equal(tape.currentMax, 1000);
-	assert.equal(tape.formatDisplayValue(1000), '1,000');
 });
 
 test('four panes cover the canvas without overlaps', () => {
 	const chart = { height: 701 };
 	ChartRenderer.prototype.updatePanelHeights.call(chart);
-	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'tapeSpeed', 'funding']);
+	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'funding', 'premium']);
 	let bottom = 0;
 	for (const panel of Object.values(chart.panels)) {
 		assert.equal(panel.y, bottom);
 		bottom += panel.height;
 	}
 	assert.equal(bottom, 701);
+	assert.equal(chart.panels.cvd.height, chart.panels.premium.height);
 	assert.equal(chart.panels.cvd.height, chart.panels.funding.height);
-	assert.equal(chart.panels.cvd.height, chart.panels.tapeSpeed.height);
 });
 
 test('long and short liquidations survive history, corrections, and timeframe aggregation separately', () => {
@@ -246,36 +271,4 @@ test('long and short liquidations survive history, corrections, and timeframe ag
 	assert.equal(mixed.longLiquidations, 200);
 	assert.equal(mixed.shortLiquidations, 300);
 	assert.equal(mixed.liquidationPartial, true);
-});
-
-test('tape speed draws a white physical-pixel line and breaks across unavailable counts', () => {
-	const indicator = new TapeSpeedRenderer();
-	const visible = { data: [10, 20, null, 0, 30].map((tradeCount) => ({ tradeCount })) };
-	indicator.setTimeScale({ getVisibleData: () => visible, indexToX: (i) => i * 10 });
-	indicator.updateRange();
-	const moves = [];
-	const lines = [];
-	const strokes = [];
-	const ctx = {
-		save() {},
-		restore() {},
-		beginPath() {},
-		rect() {},
-		clip() {},
-		setLineDash() {},
-		getTransform: () => ({ a: 2 }),
-		moveTo(x) {
-			moves.push(x);
-		},
-		lineTo(x) {
-			lines.push(x);
-		},
-		stroke() {
-			strokes.push({ color: this.strokeStyle, width: this.lineWidth });
-		}
-	};
-	indicator.renderValues(ctx, 0, 0, 100, 100, visible);
-	assert.deepEqual(moves, [-0.25, 29.75]);
-	assert.deepEqual(lines, [0.25, 10, 30.25, 40]);
-	assert.deepEqual(strokes, [{ color: '#ffffff', width: 0.5 }]);
 });

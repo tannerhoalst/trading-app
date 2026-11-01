@@ -3,6 +3,11 @@ import { TRADE_DELTA_FIELDS } from '../indicators/rollingCvd.js';
 export const DERIVATIVE_FIELDS = [
 	'fundingRate',
 	'fundingVenues',
+	'premiumIndex',
+	'premiumSamples',
+	'premiumVenues',
+	'premiumComponents',
+	'premiumCoverageChanged',
 	'liquidations',
 	'longLiquidations',
 	'shortLiquidations',
@@ -15,12 +20,5 @@ export const HISTORICAL_INDICATOR_FIELDS = [
 	'openInterest',
 	'openInterestOhlc',
 	'perpCvd',
-	'spotCvd',
-	'vwap',
-	'bandStd',
-	'bandMoment',
-	'upperBand',
-	'lowerBand',
-	'innerUpperBand',
-	'innerLowerBand'
+	'spotCvd'
 ];

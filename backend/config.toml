@@ -1,4 +1,4 @@
-# Collect both markets continuously; binance.symbol selects the default connection.
+# Desktop profile. Collect both markets continuously; binance.symbol selects the default connection.
 markets = ["BTCUSDT", "ENAUSDT"]
 
 [server]
@@ -34,21 +34,21 @@ reconnect_backoff_factor = 2.0
 reconnect_reset_after_secs = 300
 bybit_spot_ws_url = "wss://stream.bybit.com/v5/public/spot"
 bybit_perp_ws_url = "wss://stream.bybit.com/v5/public/linear"
-okx_ws_url = "wss://ws.okx.com:8443/ws/v5/public"
+okx_ws_url = "wss://ws.okx.com/ws/v5/public"
 hyperliquid_ws_url = "wss://api.hyperliquid.xyz/ws"
 hyperliquid_api_url = "https://api.hyperliquid.xyz/info"
 hyperliquid_btc_spot_coin = "@142"
 
 [storage]
 data_dir = "trade_data"
-buffer_size = 1000
-flush_interval_secs = 30
+buffer_size = 8192  # Bounded raw-trade queue and maximum write batch
+flush_interval_secs = 5  # Flush quiet-market batches without waiting for the queue to fill
 fsync_on_flush = false
 persist_raw_trades = true
 
 [performance]
-channel_buffer_size = 1000
-memory_limit_mb = 1024
+channel_buffer_size = 8192  # Burst capacity for ingestion and live updates
+memory_limit_mb = 8192  # 8 GiB process-RSS warning threshold; not a cap or reservation
 
 [monitoring]
 metrics_enabled = true
@@ -63,7 +63,6 @@ allow_insecure_http = false
 [trading]
 candle_interval_secs = 60
 vwap_session_start_utc = "13:30"
-deviation_band_multiplier = 2.5
 open_interest_profile_bin_size = 50.0
 open_interest_profile_value_area_pct = 70.0
 

@@ -22,7 +22,13 @@ function historical(price = 100, minutes = 1000) {
 				complete: true,
 				trade_count: 100 + (i % 10) * 20
 			},
-			derivatives: { funding_rate: 0.0001 + (i % 10) * 0.00001, funding_venues: 15 },
+			derivatives: {
+				funding_rate: 0.0001 + (i % 10) * 0.00001,
+				funding_venues: 15,
+				premium_samples: 12,
+				premium_index: 0.0001 + (i % 10) * 0.00001,
+				premium_venues: 15
+			},
 			open_interest: 100_000 + i,
 			open_interest_ohlc: {
 				open: 100_000 + i,
@@ -56,25 +62,112 @@ async function setup(page) {
 }
 const image = (page) => page.locator('.chart-canvas').evaluate((canvas) => canvas.toDataURL());
 
-test('flow background defaults to exhaustion and can be compared with original CVD', async ({
+test('premium averages samples within the selected candle and replaces live corrections', async ({
 	page
 }) => {
-	const { errors } = await setup(page);
-	const strategy = page.getByRole('combobox', { name: 'Open interest background strategy' });
-	await expect(strategy).toHaveValue('exhaustion');
-	await expect(page.getByText('Cyan: oversold setup')).toBeVisible();
-	const exhaustion = await image(page);
-	await strategy.selectOption('original');
-	await expect(page.getByText('1,440-candle cumulative perp − spot range')).toBeVisible();
-	await expect.poll(() => image(page)).not.toBe(exhaustion);
-	await strategy.selectOption('exhaustion');
-	await expect(page.getByText('▲ / ▼ confirmed turns')).toBeVisible();
-	await expect.poll(() => image(page)).toBe(exhaustion);
-	await page.setViewportSize({ width: 375, height: 800 });
-	await expect(strategy).toBeVisible();
-	expect(await page.locator('.flow-legend').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(
-		true
+	await page.addInitScript(() => {
+		window.premiumLabels = [];
+		const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+		const fillText = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+			if (
+				x === 0 &&
+				y === 0 &&
+				w === this.canvas.width / window.devicePixelRatio &&
+				h === this.canvas.height / window.devicePixelRatio &&
+				h > 300
+			)
+				window.premiumLabels = [];
+			return fillRect.call(this, x, y, w, h);
+		};
+		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+			if (typeof text === 'string' && text.endsWith('%')) window.premiumLabels.push(text);
+			return fillText.call(this, text, ...args);
+		};
+	});
+	const { connections, errors } = await setup(page);
+	const payload = historical();
+	for (const [i, row] of payload.data.entries()) {
+		row.derivatives.premium_index = i < 995 ? 0 : [0.0001, 0.0002, 0.0003, 0.0004, 0.0009][i - 995];
+		row.derivatives.premium_samples = i === 999 ? 3 : 12;
+	}
+	connections[0].send(JSON.stringify(payload));
+	await expect
+		.poll(() => page.evaluate(() => window.premiumLabels.includes('+0.0288%')))
+		.toBe(true);
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '1m', exact: true }).click();
+	await expect
+		.poll(() => page.evaluate(() => window.premiumLabels.includes('+0.0900%')))
+		.toBe(true);
+	await page.getByRole('button', { name: '1m', exact: true }).click();
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	connections[0].send(
+		JSON.stringify({
+			type: 'derivatives',
+			schema_version: 14,
+			time: start + 999 * 60000,
+			premium_index: 0.0005,
+			premium_samples: 6,
+			premium_venues: 15
+		})
 	);
+	await expect
+		.poll(() => page.evaluate(() => window.premiumLabels.includes('+0.0278%')))
+		.toBe(true);
+	expect(errors).toEqual([]);
+});
+
+test('open interest renders white up and gray down candles on the selected timeframe', async ({
+	page
+}) => {
+	await page.addInitScript(() => {
+		window.oiBodies = [];
+		const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+		CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+			const dpr = window.devicePixelRatio;
+			const width = this.canvas.width / dpr;
+			const height = this.canvas.height / dpr;
+			if (x === 0 && y === 0 && w === width && h === height && height > 300) window.oiBodies = [];
+			const top = Math.floor(height * 0.73);
+			const bottom = top + Math.floor(height * 0.09);
+			if (
+				height > 300 &&
+				y >= top &&
+				y + h <= bottom &&
+				x > 0 &&
+				x + w < width - 80 &&
+				w < 100 &&
+				h > 1
+			)
+				window.oiBodies.push(this.fillStyle);
+			return fillRect.call(this, x, y, w, h);
+		};
+	});
+	const { connections, errors } = await setup(page);
+	const payload = historical();
+	for (const [i, row] of payload.data.entries()) {
+		const up = Math.floor(i / 5) % 2 === 0;
+		row.open_interest = up ? 100100 : 100000;
+		row.open_interest_ohlc = {
+			open: up ? 100000 : 100100,
+			high: 100150,
+			low: 99950,
+			close: row.open_interest,
+			coverage_complete: true
+		};
+	}
+	connections[0].send(JSON.stringify(payload));
+	const assertColors = async () => {
+		await expect
+			.poll(() => page.evaluate(() => [...new Set(window.oiBodies)].sort()))
+			.toEqual(['#808080', '#ffffff']);
+	};
+	await assertColors();
+	await page.screenshot({ path: test.info().outputPath('open-interest-candles.png') });
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '1m', exact: true }).click();
+	await assertColors();
 	expect(errors).toEqual([]);
 });
 
@@ -83,6 +176,10 @@ test('compact header fixes candle style and fits the full session bar when resiz
 }) => {
 	const { errors } = await setup(page);
 	const header = page.locator('.chart-header');
+	await expect(page.locator('.flow-legend')).toHaveCount(0);
+	await expect(
+		page.getByRole('combobox', { name: 'Open interest background strategy' })
+	).toHaveCount(0);
 	const coin = page.getByRole('button', { name: 'Bitcoin market', exact: true });
 	await expect(coin).toBeVisible();
 	await expect(coin).toHaveText('');
@@ -132,8 +229,17 @@ test('compact header fixes candle style and fits the full session bar when resiz
 	expect(errors).toEqual([]);
 });
 
-test('white tape and funding traces retain the signed funding fill', async ({ page }) => {
-	const { errors } = await setup(page);
+test('white funding and premium traces retain their signed fills', async ({ page }) => {
+	await page.addInitScript(() => {
+		window.paneLabels = [];
+		const original = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+			if (['Open Interest', 'Funding Rate', 'Premium Index', 'Tape Speed'].includes(text))
+				window.paneLabels.push({ text, y });
+			return original.call(this, text, x, y, ...rest);
+		};
+	});
+	const { connections, errors } = await setup(page);
 	const pixels = await page.locator('.chart-canvas').evaluate((canvas) => {
 		const dpr = window.devicePixelRatio;
 		const priceHeight = Math.floor((canvas.height / dpr) * 0.73) * dpr;
@@ -142,13 +248,15 @@ test('white tape and funding traces retain the signed funding fill', async ({ pa
 		const countColors = (y, height) => {
 			const pixels = ctx.getImageData(0, y, canvas.width - 80 * dpr, height).data;
 			let white = 0;
+			let red = 0;
 			let cyan = 0;
 			for (let i = 0; i < pixels.length; i += 4) {
 				const [r, g, b] = pixels.slice(i, i + 3);
 				if (r > 100 && r === g && g === b) white++;
 				if (g > 10 && g > r * 1.8 && b > r * 1.8) cyan++;
+				if (r > 10 && r > g * 1.8 && r > b * 1.8) red++;
 			}
-			return { white, cyan };
+			return { white, red, cyan };
 		};
 		return {
 			middle: countColors(priceHeight + paneHeight, paneHeight),
@@ -156,9 +264,33 @@ test('white tape and funding traces retain the signed funding fill', async ({ pa
 		};
 	});
 	expect(pixels.middle.white).toBeGreaterThan(0);
-	expect(pixels.middle.cyan).toBe(0);
-	expect(pixels.bottom.cyan).toBeGreaterThan(0);
+	expect(pixels.middle.red).toBe(0);
+	expect(pixels.middle.cyan).toBeGreaterThan(0);
+	expect(pixels.bottom.red).toBeGreaterThan(0);
 	expect(pixels.bottom.white).toBeGreaterThan(0);
+	const labels = await page.evaluate(() => window.paneLabels);
+	for (const name of ['Open Interest', 'Funding Rate', 'Premium Index'])
+		expect(labels.some(({ text }) => text === name)).toBe(true);
+	expect(labels.some(({ text }) => text === 'Tape Speed')).toBe(false);
+	expect(labels.find(({ text }) => text === 'Open Interest').y).toBeLessThan(
+		labels.find(({ text }) => text === 'Funding Rate').y
+	);
+	expect(labels.find(({ text }) => text === 'Funding Rate').y).toBeLessThan(
+		labels.find(({ text }) => text === 'Premium Index').y
+	);
+	const before = await image(page);
+	connections[0].send(
+		JSON.stringify({
+			type: 'derivatives',
+			time: start + 999 * 60000,
+			funding_rate: -0.0003,
+			funding_venues: 15,
+			premium_index: 0.00019,
+			premium_samples: 12,
+			premium_venues: 15
+		})
+	);
+	await expect.poll(() => image(page)).not.toBe(before);
 	expect(errors).toEqual([]);
 });
 
@@ -257,7 +389,7 @@ test('pan, zoom, reset and crosshair render without market events', async ({ pag
 	expect(errors).toEqual([]);
 });
 
-test('black axes, signed funding fill and deviation percentages render together', async ({
+test('black axes, signed premium fill and deviation percentages render together', async ({
 	page
 }) => {
 	const { connections, errors } = await setup(page);
@@ -270,13 +402,13 @@ test('black axes, signed funding fill and deviation percentages render together'
 			inner_lower: 103,
 			outer_lower: 100
 		};
-		row.derivatives.funding_rate = Math.sin(i / 30) * 0.0001;
+		row.derivatives.premium_index = Math.sin(i / 30) * 0.0001;
 	}
 	const before = await image(page);
 	connections[0].send(JSON.stringify(payload));
 	await expect.poll(() => image(page)).not.toBe(before);
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
+	await page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true }).click();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
 	const stats = await page.locator('.chart-canvas').evaluate((canvas) => {
 		const dpr = window.devicePixelRatio;
@@ -284,12 +416,12 @@ test('black axes, signed funding fill and deviation percentages render together'
 		const height = canvas.height / dpr;
 		const ctx = canvas.getContext('2d');
 		const priceHeight = Math.floor(height * 0.73);
-		const fundingTop = priceHeight + 2 * Math.floor(height * 0.09);
+		const premiumTop = priceHeight + 2 * Math.floor(height * 0.09);
 		const pixels = ctx.getImageData(
 			0,
-			fundingTop * dpr,
+			premiumTop * dpr,
 			(width - 80) * dpr,
-			canvas.height - fundingTop * dpr
+			canvas.height - premiumTop * dpr
 		).data;
 		let cyan = 0,
 			red = 0,
@@ -310,14 +442,11 @@ test('black axes, signed funding fill and deviation percentages render together'
 	expect(stats.red).toBeGreaterThan(0);
 	expect(stats.grayAxis).toBe(0);
 	expect(errors).toEqual([]);
-	await page.screenshot({ path: test.info().outputPath('bands-and-funding.png') });
+	await page.screenshot({ path: test.info().outputPath('bands-and-premium.png') });
 });
 
 test('CVD background uses subdued red and cyan with near-black weak scores', async ({ page }) => {
 	const { connections, errors } = await setup(page);
-	await page
-		.getByRole('combobox', { name: 'Open interest background strategy' })
-		.selectOption('original');
 	const payload = historical();
 	let previous = 0;
 	for (const [i, row] of payload.data.entries()) {
@@ -332,7 +461,7 @@ test('CVD background uses subdued red and cyan with near-black weak scores', asy
 	const backdrop = await page.locator('.chart-canvas').evaluate((canvas) => {
 		const dpr = window.devicePixelRatio;
 		const priceHeight = Math.floor((canvas.height / dpr) * 0.73);
-		// Sample above the OI trace's five-pixel padding and away from the axis/title.
+		// Sample above the OI candles' five-pixel padding and away from the axis/title.
 		const pixels = canvas
 			.getContext('2d')
 			.getImageData(0, (priceHeight + 2) * dpr, canvas.width - 180 * dpr, 1).data;
@@ -357,7 +486,7 @@ test('CVD background uses subdued red and cyan with near-black weak scores', asy
 	await page.screenshot({ path: test.info().outputPath('cvd-reference-style.png') });
 });
 
-test('monthly volume bands render from candles without OI or server band inputs', async ({
+test('rolling volume bands render from candles without OI or server band inputs', async ({
 	page
 }) => {
 	const { connections, errors } = await setup(page);
@@ -379,63 +508,20 @@ test('monthly volume bands render from candles without OI or server band inputs'
 				.getImageData(0, 0, canvas.width - 90 * dpr, Math.floor(canvas.height * 0.7)).data;
 			let count = 0;
 			for (let i = 0; i < pixels.length; i += 4) {
-				if (pixels[i] === 51 && pixels[i + 1] === 51 && pixels[i + 2] === 51) count++;
+				if (pixels[i] === 85 && pixels[i + 1] === 85 && pixels[i + 2] === 85) count++;
 			}
 			return count;
 		});
 	const before = await countBandPixels();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
+	await page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true }).click();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
 	await expect.poll(countBandPixels).toBeGreaterThan(before + 30);
 	expect(errors).toEqual([]);
-	await page.screenshot({ path: test.info().outputPath('monthly-bands.png') });
+	await page.screenshot({ path: test.info().outputPath('rolling-bands.png') });
 });
 
-test('anchored VWAP previews follow live CVD records without buy or sell labels', async ({
-	page
-}) => {
-	await page.addInitScript(() => {
-		window.signalLabels = [];
-		const original = CanvasRenderingContext2D.prototype.fillText;
-		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-			if (typeof text === 'string' && text.includes('LIVE')) {
-				window.signalLabels.push(text);
-				window.signalLabels = window.signalLabels.slice(-100);
-			}
-			return original.call(this, text, ...args);
-		};
-	});
-	const { connections, errors } = await setup(page);
-	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
-	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	const payload = historical();
-	for (const row of payload.data) {
-		row.trade_delta.perp = 0;
-		row.trade_delta.spot = 0;
-	}
-	for (const row of payload.data.slice(-5)) row.trade_delta.perp = 10;
-	await page.evaluate(() => {
-		window.signalLabels = [];
-	});
-	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('CVD HIGH · LIVE');
-	// Same prices and volume: only the underlying flow changes direction.
-	for (const row of payload.data.slice(-5)) row.trade_delta.perp = -10;
-	await page.evaluate(() => {
-		window.signalLabels = [];
-	});
-	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => page.evaluate(() => window.signalLabels)).toContain('CVD LOW · LIVE');
-	expect(
-		await page.evaluate(() => window.signalLabels.some((label) => /BUY|SELL/.test(label)))
-	).toBe(false);
-	expect(errors).toEqual([]);
-	await page.screenshot({ path: test.info().outputPath('live-cvd-vwap.png') });
-});
-
-test('rolling bands toggle independently, show warmup counts and survive timeframe changes', async ({
+test('only rolling bands remain in settings, show warmup counts and survive timeframe changes', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
@@ -458,28 +544,16 @@ test('rolling bands toggle independently, show warmup counts and survive timefra
 	const calendar = page.getByRole('button', { name: 'Deviation Bands', exact: true });
 	await settings.click();
 	await expect(rolling).toHaveAttribute('aria-pressed', 'false');
-	await expect(calendar).toHaveAttribute('aria-pressed', 'false');
+	await expect(calendar).toHaveCount(0);
 	const before = await image(page);
 	await rolling.click();
 	await expect(rolling).toHaveAttribute('aria-pressed', 'true');
-	await expect(calendar).toHaveAttribute('aria-pressed', 'false');
+	await expect(calendar).toHaveCount(0);
 	await expect.poll(() => image(page)).not.toBe(before);
 	await expect
 		.poll(() => page.evaluate(() => window.bandLabels))
 		.toContain('Rolling Deviation Bands · 200/1,440 candles');
-	await calendar.click();
-	await expect(calendar).toHaveAttribute('aria-pressed', 'true');
 	await settings.click();
-	await expect
-		.poll(() =>
-			page.evaluate(
-				() =>
-					window.bandLabels.some((t) => t.startsWith('A ')) &&
-					window.bandLabels.some((t) => t.startsWith('R '))
-			)
-		)
-		.toBe(true);
-	await page.screenshot({ path: test.info().outputPath('rolling-comparison.png') });
 	await page.getByRole('button', { name: '5m', exact: true }).click();
 	await page.getByRole('button', { name: '15m', exact: true }).click();
 	await expect
@@ -548,7 +622,6 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
 	await settings.click();
 	await page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true }).click();
-	await page.getByRole('button', { name: 'Deviation Bands', exact: true }).click();
 	await settings.click();
 	await expect
 		.poll(() => page.evaluate(() => window.vwapLabels))

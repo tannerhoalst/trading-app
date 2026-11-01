@@ -1,22 +1,15 @@
 import { CHART_FONT_FAMILY } from './axisStyle.js';
-import { bandSession, DEFAULT_BAND_SESSION_ANCHOR } from '../../indicators/bandSession.js';
 const BAND_FIELDS = ['outer_upper', 'inner_upper', 'inner_lower', 'outer_lower'];
 const validPrice = (value) => Number.isFinite(value) && value > 0;
 
-export class DeviationBands {
+export class RollingBandsRenderer {
 	constructor(options = {}) {
 		this.lineColor = options.lineColor || '#333';
 		this.lineWidth = options.lineWidth || 1;
-		this.sessionAnchor = options.sessionAnchor ?? DEFAULT_BAND_SESSION_ANCHOR;
-		this.rolling = options.rolling ?? false;
 		this.lineDash = options.lineDash ?? [];
 	}
 
-	sessionFor(band) {
-		return this.rolling ? 0 : bandSession(band, this.sessionAnchor);
-	}
-
-	/** Draw separate paths for each weekly session and break at missing observations. */
+	/** Draw rolling bands, breaking paths at missing observations. */
 	render(ctx, bands, xMapper, yMapper) {
 		if (!bands?.length) return;
 		ctx.save();
@@ -26,19 +19,18 @@ export class DeviationBands {
 		ctx.lineCap = 'round';
 		ctx.setLineDash?.(this.lineDash);
 		for (const field of ['vwap', ...BAND_FIELDS]) {
-			let previousSession = null;
+			let connected = false;
 			ctx.beginPath();
 			for (const band of bands) {
-				const session = this.sessionFor(band);
 				const x = xMapper(band.time);
 				const y = validPrice(band[field]) ? yMapper(band[field]) : NaN;
 				if (!validPrice(band.vwap) || !Number.isFinite(x) || !Number.isFinite(y)) {
-					previousSession = null;
+					connected = false;
 					continue;
 				}
-				if (session !== previousSession) ctx.moveTo(x, y);
+				if (!connected) ctx.moveTo(x, y);
 				else ctx.lineTo(x, y);
-				previousSession = session;
+				connected = true;
 			}
 			ctx.stroke();
 		}

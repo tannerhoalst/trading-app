@@ -1,7 +1,9 @@
-//! Public BTC perpetual funding and reported liquidation collection.
-//! Funding uses fresh per-venue BTC open interest for each minute, normalized to an eight-hour rate. Liquidations
-//! are observed quote notionals, not an estimate of events omitted by public feeds.
+//! Public perpetual mark/index premium, legacy funding, and reported liquidations.
+//! Premium uses fresh same-venue price pairs and base-asset OI weights. Legacy
+//! funding remains normalized to eight hours for stored-data compatibility.
+//! Liquidations are observed quote notionals, not estimates of omitted events.
 use crate::domain::derivatives::{FundingObservation, LiquidatedSide, Liquidation};
+use crate::domain::premium::{self, PremiumObservation};
 use crate::domain::DerivativeMetrics;
 use crate::domain::Instrument;
 use crate::exchanges::http::check_response;
@@ -30,10 +32,12 @@ const LIQUIDATION_VENUES: [Venue; 3] = [Venue::Binance, Venue::Bybit, Venue::Okx
 struct Minute {
     metrics: DerivativeMetrics,
     seen: HashSet<(Venue, String)>,
+    premium_average: premium::PremiumAverage,
 }
 
 #[derive(Default)]
 struct DerivativesState {
+    premium: [Option<PremiumObservation>; 4],
     funding: BTreeMap<Venue, FundingObservation>,
     connections: BTreeMap<Venue, u64>,
     minutes: BTreeMap<u64, Minute>,
@@ -41,6 +45,12 @@ struct DerivativesState {
 }
 
 impl DerivativesState {
+    fn sample_premium(&mut self, now: u64, open_interest: &[VenueOpenInterestSnapshot]) {
+        let snapshot = premium::aggregate(now, &self.premium, open_interest);
+        let entry = self.minutes.entry(now / 60_000 * 60_000).or_default();
+        entry.premium_average.observe(now, snapshot);
+        entry.premium_average.apply(&mut entry.metrics);
+    }
     fn funding_snapshot(
         &self,
         now: u64,
@@ -159,6 +169,10 @@ pub async fn start(ctx: Arc<MarketContext>) {
     };
     for venue in Venue::ALL {
         ctx.tasks.service(
+            "premium poller",
+            poll_premium(ctx.clone(), state.clone(), client.clone(), venue),
+        );
+        ctx.tasks.service(
             "funding poller",
             poll_funding(ctx.clone(), state.clone(), client.clone(), venue),
         );
@@ -195,6 +209,7 @@ async fn publish(ctx: Arc<MarketContext>, state: Arc<Mutex<DerivativesState>>) {
             let mut state = state.lock().await;
             state.sample(now);
             state.sample_funding(now, &open_interest);
+            state.sample_premium(now, &open_interest);
             state
                 .minutes
                 .iter()
@@ -218,6 +233,18 @@ async fn publish(ctx: Arc<MarketContext>, state: Arc<Mutex<DerivativesState>>) {
         published.retain(|time, _| time.saturating_add(60_000 + LIQUIDATION_RETENTION_MS) > now);
         let state = state.lock().await;
         for venue in Venue::ALL {
+            let observation = state.premium[venue as usize];
+            let fresh = observation.is_some_and(|p| p.fresh(now));
+            ctx.health.update_component_with_metrics(
+                format!("premium_{}", venue.as_str()),
+                if fresh {
+                    crate::health::HealthStatus::Healthy
+                } else {
+                    crate::health::HealthStatus::Degraded
+                },
+                (!fresh).then(|| "missing or stale mark/index pair".into()),
+                Some(json!({"observation": observation})),
+            );
             let age = state
                 .funding
                 .get(&venue)
@@ -250,6 +277,11 @@ async fn publish(ctx: Arc<MarketContext>, state: Arc<Mutex<DerivativesState>>) {
             );
         }
         let (rate, mask) = state.funding_snapshot(now, &open_interest);
+        let premium = premium::aggregate(now, &state.premium, &open_interest);
+        metrics::gauge!("aggregate_premium_venue_count", "symbol" => ctx.binance.symbol.clone())
+            .set(premium.venues.count_ones() as f64);
+        metrics::gauge!("aggregate_premium_index", "symbol" => ctx.binance.symbol.clone())
+            .set(premium.value.unwrap_or(f64::NAN));
         metrics::gauge!("aggregate_funding_venue_count", "symbol" => ctx.binance.symbol.clone())
             .set(mask.count_ones() as f64);
         if let Some(rate) = rate {
@@ -264,6 +296,42 @@ async fn publish(ctx: Arc<MarketContext>, state: Arc<Mutex<DerivativesState>>) {
                     0.0
                 },
             );
+        }
+    }
+}
+
+async fn poll_premium(
+    ctx: Arc<MarketContext>,
+    state: Arc<Mutex<DerivativesState>>,
+    client: reqwest::Client,
+    venue: Venue,
+) {
+    let mut shutdown = ctx.shutdown_rx.clone();
+    let mut interval = tokio::time::interval(Duration::from_secs(5));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        tokio::select! { _ = shutdown.changed() => break, _ = interval.tick() => {} }
+        let result = tokio::select! {
+            _ = shutdown.changed() => break,
+            result = crate::exchanges::premium::fetch(&client, &ctx, venue) => result,
+        };
+        match result {
+            Ok(observation) => {
+                let mut state = state.lock().await;
+                let slot = &mut state.premium[venue as usize];
+                if slot.is_none_or(|old| {
+                    observation.mark_time >= old.mark_time
+                        && observation.index_time >= old.index_time
+                }) {
+                    *slot = Some(observation);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(venue = venue.as_str(), %error, "premium poll failed; stale price pairs will expire")
+            }
         }
     }
 }
@@ -390,8 +458,7 @@ async fn liquidation_connection(
                     Message::Close(_) => return Err("liquidation stream closed".into()),
                     Message::Text(text) if text.as_str() != "pong" => {
                         let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-                        check_response(&value)?;
-                        if value.get("event").and_then(Value::as_str) == Some("error") { return Err(value.to_string()); }
+                        check_liquidation_message(venue, &value)?;
                         let acknowledged = match venue {
                             Venue::Binance => value.get("id").and_then(Value::as_u64) == Some(1) && value.get("result") == Some(&Value::Null),
                             Venue::Bybit => value.get("op").and_then(Value::as_str) == Some("subscribe") && value.get("success") == Some(&Value::Bool(true)),
@@ -415,6 +482,20 @@ async fn liquidation_connection(
             }
         }
     }
+}
+
+fn check_liquidation_message(venue: Venue, value: &Value) -> Result<(), String> {
+    // OKX notices carry nonzero codes but do not reject the subscription or close
+    // the socket. Keep REST response validation strict and handle notices here.
+    if venue == Venue::Okx && value.get("event").and_then(Value::as_str) == Some("notice") {
+        tracing::info!(venue = venue.as_str(), notice = %value, "liquidation feed notice");
+        return Ok(());
+    }
+    check_response(value)?;
+    if value.get("event").and_then(Value::as_str) == Some("error") {
+        return Err(value.to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -484,6 +565,54 @@ async fn fetch_funding(
 mod tests {
     use super::*;
 
+    #[test]
+    fn okx_notices_do_not_disconnect_liquidations_or_relax_rest_validation() {
+        for (code, message) in [
+            (
+                "64010",
+                "WebSocket port 8443 will be retired soon. Please migrate to port 443.",
+            ),
+            (
+                "64008",
+                "The connection will soon be closed for a service upgrade. Please reconnect.",
+            ),
+        ] {
+            let notice = json!({"event":"notice","code":code,"msg":message});
+            assert!(check_liquidation_message(Venue::Okx, &notice).is_ok());
+            assert!(check_response(&notice).is_err());
+            assert!(
+                parse_liquidations(Instrument::Bitcoin, Venue::Okx, &notice, Some(0.01)).is_empty()
+            );
+        }
+        assert!(check_liquidation_message(
+            Venue::Okx,
+            &json!({"event":"subscribe","arg":{"channel":"liquidation-orders","instType":"SWAP"}}),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn liquidation_subscription_failures_still_force_a_reconnect() {
+        for (venue, value) in [
+            (
+                Venue::Okx,
+                json!({"event":"error","code":"60012","msg":"invalid request"}),
+            ),
+            (
+                Venue::Okx,
+                json!({"event":"error","msg":"subscription failed"}),
+            ),
+            (Venue::Okx, json!({"code":"60012","msg":"invalid request"})),
+            (Venue::Binance, json!({"code":2,"msg":"invalid request"})),
+            (
+                Venue::Bybit,
+                json!({"op":"subscribe","success":false,"ret_msg":"topic not found"}),
+            ),
+        ] {
+            assert!(check_liquidation_message(venue, &value).is_err());
+        }
+    }
+
     fn oi(venue: Venue, value_base: f64, fresh: bool) -> VenueOpenInterestSnapshot {
         VenueOpenInterestSnapshot {
             venue,
@@ -491,6 +620,28 @@ mod tests {
             fresh,
             age_ms: Some(0),
         }
+    }
+
+    #[test]
+    fn premium_expiry_and_coverage_changes_do_not_rewrite_completed_minutes() {
+        let mut state = DerivativesState::default();
+        state.premium[0] = PremiumObservation::new(99.0, 100.0, 120_000, 120_000);
+        state.premium[1] = PremiumObservation::new(101.0, 100.0, 120_000, 120_000);
+        let weights = [oi(Venue::Binance, 10.0, true), oi(Venue::Bybit, 20.0, true)];
+        state.sample_premium(120_001, &weights);
+        assert_eq!(state.minutes[&120_000].metrics.premium_index, Some(0.0));
+        assert!(!state.minutes[&120_000].metrics.premium_coverage_changed);
+        state.sample_premium(121_000, &weights[..1]);
+        assert!(state.minutes[&120_000].metrics.premium_coverage_changed);
+        let closed = state.minutes[&120_000].metrics;
+        state.sample_premium(180_001, &weights);
+        assert_eq!(state.minutes[&120_000].metrics, closed);
+        assert_eq!(state.minutes[&180_000].metrics.premium_index, None);
+        assert_eq!(state.minutes[&180_000].metrics.premium_venues, 0);
+        assert_eq!(
+            state.minutes[&180_000].metrics.premium_components,
+            [None; 4]
+        );
     }
 
     #[test]

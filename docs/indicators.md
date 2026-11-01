@@ -1,11 +1,11 @@
 # Active indicators
 
 The terminal displays three lower panes: combined open interest/CVD,
-tape speed, and funding (top to bottom). Funding and trade-based indicators cover Binance, Bybit, OKX,
+funding rate, and premium (top to bottom). Funding, premium, and trade-based indicators cover Binance, Bybit, OKX,
 and Hyperliquid when fresh data is available. Liquidations use the three public feeds listed
 below. Price-chart overlays remain available.
 
-| Exchange | Spot | Perpetual / OI / implied funding | Public liquidations |
+| Exchange | Spot | Perpetual / OI / premium | Public liquidations |
 | --- | --- | --- | --- |
 | Binance | BTCUSDT | BTCUSDT | Force orders (sampled) |
 | Bybit | BTCUSDT | BTCUSDT linear | All-liquidation feed |
@@ -14,8 +14,8 @@ below. Price-chart overlays remain available.
 
 Spot and perpetual quote notionals treat USD, USDC, and USDT at parity.
 
-The OI, tape-speed, and funding panes use white `#FFFFFF` traces. Their current-value boxes
-match the chart blue `#1E3A8A`, with solid outlines, 45% opacity fills, and white text. Funding retains its muted cyan/red gradient fill.
+The funding and premium panes use white `#FFFFFF` traces. OI uses the price chart candle style. Their current-value boxes
+match the chart blue `#1E3A8A`, with solid outlines, 45% opacity fills, and white text. Premium uses a red/cyan gradient fill.
 The CVD background uses blood red `#D02030` / cyan `#2596BE` for positive / negative scores.
 
 The fixed monochrome candle style uses filled white `#FFFFFF` bodies for closes above the open,
@@ -30,9 +30,9 @@ and Hyperliquid all have fresh, valid OI. A venue timeout is missing coverage, n
 open interest. Partial-venue totals remain available internally for diagnostics and other independently
 weighted indicators, but never enter OI candle highs/lows. OI uses a longer freshness window than prices.
 
-The combined pane has the same height as tape speed and funding and draws the closing aggregate
-OI as a one-pixel white line over the red or blue background. The axis and cursor show raw BTC OI and fit the
-visible line values. Each minute's first complete-coverage observation opens the underlying OI
+The combined pane has the same height as funding and premium and draws aggregate
+OI candles with white up/flat and gray down bodies over the red or blue background. The axis and cursor show raw BTC OI and fit the
+visible candle highs and lows. Each minute's first complete-coverage observation opens the underlying OI
 candle; subsequent complete observations update it. Incomplete samples are skipped; a minute
 with no complete sample is unavailable. Larger timeframes use the last verified OI observation.
 
@@ -97,7 +97,7 @@ candle's exact color at its center. Sign changes pass through black at the inter
 there is no purple blend or EMA. The first and latest observations hold their colors to their
 outer half-candle edges. Missing observations remain blank and are not blended across. This
 visual interpolation does not change the CVD calculation or its normalization. The background
-remains behind the thin white OI line, instead of the PDF's horizontal meter. These choices match
+remains behind the OI candles, instead of the PDF's horizontal meter. These choices match
 the described normalization technique, not the original feed values or exact appearance. A positive score means raw imbalance is above the midpoint of
 its recent range; it does not necessarily mean raw imbalance itself is positive.
 
@@ -107,6 +107,77 @@ these deltas remain unavailable for the new background; weekly cumulative totals
 into candle deltas. New observed history persists across weekly file partitions and restarts.
 The first observed minute after startup or a gap remains partial. Legacy weekly CVD counters remain
 on the wire for compatibility but are not used by the combined pane.
+
+## Aggregate Premium Index, OI weighted
+
+The bottom pane shows the spread between each perpetual's own mark and
+index prices. The stored value is a fraction; the chart and cursor display percent:
+
+`premium_i = mark_price_i / index_price_i - 1`
+
+`aggregate_premium = sum(premium_i × single_sided_base_OI_i) / sum(single_sided_base_OI_i)`
+
+Weights use BTC for BTCUSDT and ENA for ENAUSDT. The existing Bybit `openInterest` input
+and archive `sum_open_interest` count both sides, so premium weighting divides that venue's
+OI by two. This adjustment is local to premium weighting; it does not alter the existing OI pane.
+No cross-exchange dollar prices are divided together. USDT/USDC/USD percentage spreads are
+aggregated without a separate stablecoin conversion.
+
+Live price pairs are polled every five seconds from public exchange APIs:
+
+| Venue | Mark | Index/reference | Source |
+| --- | --- | --- | --- |
+| Binance | `markPrice` | `indexPrice` | `/fapi/v1/premiumIndex`, matching symbol and exchange `time` |
+| Bybit | `markPrice` | `indexPrice` | Linear `/v5/market/tickers`, matching symbol and response `time` |
+| OKX | `markPx` | `idxPx` | Concurrent `/api/v5/public/mark-price` for the swap and `/api/v5/market/index-tickers` for its underlying |
+| Hyperliquid | `markPx` | `oraclePx` | `metaAndAssetCtxs`, mapped by universe name |
+
+Both prices must be positive and finite, at most 60 seconds old, and at most five seconds apart.
+Future timestamps are excluded. Hyperliquid provides no context timestamp, so both fields use
+the local request-start time conservatively. OI must also pass the existing collector freshness
+check (120 seconds by default). A minute averages valid aggregate observations in twelve
+five-second slots, matching the price polling cadence. Publisher updates replace the forming slot
+rather than counting repeated updates as additional samples. Each observation uses the OI weights
+available at that time; closed minutes are not reweighted using new OI. Missing slots do not count
+as zero. A minute with no valid observations is unavailable.
+
+Larger candles combine minute averages weighted by their valid sample counts:
+`candle_mean = sum(minute_mean × minute_samples) / sum(minute_samples)`.
+This also applies while the current minute/candle is forming. Missing minutes leave a partial
+average of the available observations and break continuity; they are not forward-filled or
+counted as zero. No moving average across neighboring candles is applied.
+
+The white, one-physical-pixel trace and zero-baseline gradient retain the prior pane's layout.
+**Mark above index is positive/red (`#d02030`); index above mark is negative/cyan (`#2596be`).**
+The fill fades quadratically from 50% opacity at zero to transparent at each visible extreme.
+The pane title is “Premium Index”; contributor coverage remains in the data payload. Missing observations,
+missing candle intervals, and contributor changes break both line and fill. Coverage changes within
+a minute or larger candle also break its incoming segment. This exposes changes in composition
+without rebasing the measured premium.
+
+`premium_index` is the minute mean and `premium_samples` its valid sample count (1–12).
+These fields, `premium_venues`, `premium_components`, and `premium_coverage_changed` are additive
+to derivative updates and persisted minutes. Venue bits identify all contributors used in the mean.
+Components describe the **last valid observation**, not the mean: ordered Binance, Bybit, OKX,
+Hyperliquid, each stores its price pair, timestamps, premium, and normalized OI weight.
+Funding is displayed independently in the middle pane and never supplies premium history. Old persisted rows remain readable; closing-only premium values
+without a sample count are hidden until reconstruction can replace them with averages.
+
+Historical reconstruction uses actual paired `mark_price`/`index_price` archive rows, independently
+of whether funding exists, and available historical OI (Binance's five-minute samples, up to two
+minutes old for other venues). Binance, Bybit and Hyperliquid archives support these pairs; the
+current OKX archive lacks index prices, so it cannot contribute to reconstructed premium.
+Reconstruction walks five-second slots using only price/OI samples available by each slot's end,
+with the same averaging rule as live collection. Missing pairs remain gaps. Cache v4 refreshes
+mark-price and OI summaries to retain intraminute samples; trade and liquidation caches are reused.
+Saved live averages are preserved. Older closing-only minutes are upgraded when archive inputs exist.
+
+Sources: [Binance mark/index](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Mark-Price),
+[Bybit tickers](https://bybit-exchange.github.io/docs/v5/market/tickers),
+[Bybit OI units](https://bybit-exchange.github.io/docs/v5/market/open-interest),
+[OKX public data](https://www.okx.com/docs-v5/en/#public-data-rest-api-get-mark-price),
+[Hyperliquid contexts](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals),
+and [archive field mappings](https://www.cryptohftdata.com/docs/wire-format-okx-futures).
 
 ## Aggregate Funding, OI weighted
 
@@ -129,9 +200,9 @@ Binance's default is eight hours when its successful funding-info response conta
 
 Each minute retains its last observed OI-weighted estimate. Later OI updates affect the current
 minute, never previously completed minutes. Larger chart candles use their closing minute's
-estimate, so historical candles are not reweighted using today's OI. Historical OI is not inferred
-for periods before collection began.
+estimate, so historical candles are not reweighted using today's OI. Historical estimates use archived funding rates and contemporaneous OI when available.
 
+The middle pane shows Funding Rate. Positive values shade cyan and negative values shade red.
 Funding is drawn as a one-physical-pixel white line. A muted cyan/red gradient fills only
 between the line and zero, reaching 50% opacity
 at zero and fading quadratically to transparent at each side's visible extreme (12.5% opacity halfway
@@ -145,21 +216,10 @@ Sources: [Binance market data](https://developers.binance.com/en/docs/catalog/co
 [OKX funding](https://app.okx.com/docs-v5/en/#public-data-rest-api-get-funding-rate),
 and [Hyperliquid funding](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/funding).
 
-## Aggregate tape speed
+## Retained trade counts
 
-The middle lower pane shows aggregate trades per displayed candle as a one-physical-pixel white
-line. It sums observed spot and perpetual trade records from the configured Binance, Bybit, OKX,
-and Hyperliquid feeds. This is a count, not volume or trades per second; a five-minute candle sums
-its available one-minute counts. The in-progress candle grows as trades arrive, and repeated
-absolute updates replace its count rather than adding it again. Zero is valid; missing counts
-remain unavailable and break the line. Startup and feed gaps can produce partial counts.
-
-Historical Binance counts come from the number-of-trades field in official minute klines;
-other venues count validated, deduplicated archive trade records. Counts reflect each source's
-reporting granularity, which may group executions, rather than a universal count of individual
-matches. The existing archive validation and full eight-feed requirement apply to backfilled counts.
-Legacy saved rows without counts are enriched without replacing live CVD. Version-1 trade caches
-refresh automatically; OI, funding, and liquidation caches remain reusable.
+Trade counts remain in minute history and live payloads, but there is no tape-speed chart pane.
+They retain their original source-specific counting and archive validation rules.
 
 ## Retained liquidation data
 
@@ -170,7 +230,7 @@ Only USDT-margined BTC perpetual contracts are included; coin-margined/inverse c
 (such as BTCUSD_PERP, BTCUSD, and BTC-USD-SWAP) are rejected by the symbol filters.
 USD and USDT notionals are treated at parity. Larger timeframes sum longs and shorts separately.
 Repeated live updates replace that minute's totals rather than adding them again. These are dollar
-notionals, not counts of accounts or orders. Funding is displayed in the bottom pane.
+notionals, not counts of accounts or orders. Funding is displayed in the middle pane; Premium Index is at the bottom.
 
 Binance `SELL` closing orders mean long liquidations and `BUY` means short liquidations. Bybit
 reports position side: `Buy` means long and `Sell` means short. OKX uses `posSide`; for `net`
@@ -200,10 +260,10 @@ Sources: [Binance liquidation stream](https://developers.binance.com/docs/deriva
 [OKX liquidation orders](https://app.okx.com/docs-v5/en/#public-data-websocket-liquidation-orders-channel),
 and [Hyperliquid subscriptions](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions).
 
-## Aggregate deviation bands
+## Rolling Deviation Bands
 
-The displayed gray center and deviation bands use candle-volume weighting, following the PDF's
-HLC3 VWAP formula. For each candle on the selected chart timeframe:
+Chart settings offers **Rolling Deviation Bands**, calculated in the frontend over the latest
+**1,440 candles on the selected timeframe**, including the forming candle.
 
 `typical_price = (high + low + close) / 3`
 
@@ -211,52 +271,15 @@ HLC3 VWAP formula. For each candle on the selected chart timeframe:
 
 `variance = sum(volume × (typical_price - VWAP)²) / sum(volume)`
 
-The frontend computes the weighted population variance with Welford's online update. Outer bands
-are VWAP ± 2.5σ; inner bands are halfway out, at ±1.25σ. The existing Binance candle-volume series
-is quote notional (USD/USDT traded), and that same convention is preserved here and in the red/cyan
-lines. This is volume weighting, but it is not a switch to base-BTC volume or to the PDF's Bitstamp
-price feed. No OI values or server OI-weighted band moments enter the displayed VWAP calculation.
+Volume is Binance perpetual quote notional. The weighted population variance uses stable Welford
+summaries. Outer bands are VWAP ± 2.5σ; inner bands are VWAP ± 1.25σ. The bands are dashed gray,
+with a guide showing signed percentages from VWAP. Each new candle replaces the oldest;
+calendar boundaries do not reset the window. Live replacements update the forming candle without
+adding another observation. Older price/volume corrections rebuild dependent results.
 
-Band anchors scale with the selected chart timeframe:
-
-| Chart timeframe | Band period / reset |
-| --- | --- |
-| 1m | Daily, 00:00 UTC |
-| 5m | Weekly, Monday at the configured session open (default 13:30 UTC) |
-| 15m / 30m | Monthly, first day at 00:00 UTC |
-| 1h | Quarterly, Jan/Apr/Jul/Oct 1 at 00:00 UTC |
-| 4h / 1d | Yearly, January 1 at 00:00 UTC |
-
-All timeframes, including 5m, derive their bands from the displayed candles after aggregating
-canonical minute OHLCV. The forming candle is included and recalculated against its saved prefix,
-so live replacements never double-count volume. Zero-volume candles add no weight; invalid inputs
-break the line. Corrections to older prices or volume rebuild all dependent bands. Legacy server
-`bands` and `band_moment` observations remain readable but are never used as chart band values.
-The configured weekly opening is passed from the profile to the frontend's 5m band calculator.
-
-Derived bars carry an explicit `bandSessionStart` for band rendering. Monday boundaries therefore
-do not break monthly/quarterly/yearly bands. Calendar boundaries remain stable when panning or
-changing zoom. The colored CVD-anchored VWAPs use their own rolling flow rule, independent of these resets.
-
-Only displayed observations are used for calendar bands; the chart displays fourteen days of history.
-Monthly, quarterly and yearly bands can therefore represent a partial period, not full-period
-statistics. `bandObservedFrom` and `bandPartial` identify truncated/gapped candle input. Bands
-can be calculated as soon as price candles with traded volume are available; historical OI
-snapshots and raw OI moments are no longer required. Changing the weighting does not extend the
-fourteen-day chart display limit.
-
-### Rolling Deviation Bands
-
-Chart settings includes a separate **Rolling Deviation Bands** toggle. It uses the same HLC3,
-quote-volume weighting and ±1.25σ / ±2.5σ bands over the latest **1,440 candles on the selected
-timeframe**, including the forming candle. Each new candle replaces the oldest; calendar
-boundaries do not reset it. Older volatility can leave the window, allowing the bands to contract.
-Live replacements update the current candle without adding another observation.
-
-Rolling bands are dashed gray; calendar bands remain solid gray. Either overlay or both can be
-enabled. With both enabled, separate percentage guides use `A` for calendar-anchored bands and
-`R` for rolling bands. Rolling mode owns the sequential colored VWAPs when both gray band versions are enabled;
-the legacy calendar CVD anchors are suppressed in comparison mode.
+The retired calendar Deviation Bands option and its CVD-record anchored overlay have been removed.
+The backend no longer calculates or publishes legacy OI-weighted bands. Rolling bands depend only
+on candle OHLCV; the OI profile continues to use its own aggregate OI and price observations.
 
 The rolling legend shows the available candle count out of 1,440. Until that count is reached,
 bands use the available history; a full count with incomplete candle inputs is marked `partial`.
@@ -266,7 +289,7 @@ days on 5m, fifteen days on 15m, and sixty days on 1h. The price download and mi
 and a bucket of padding for minute/5m alignment. Rolling moments consume the hidden prefix
 before any candle is supplied to the chart. Thus every displayed 5m candle has a full window
 once the price download is complete and inputs are available. The hidden prefix never becomes
-an anchor or extends the displayed chart; calendar bands and indicator display still use the
+an anchor or extends the displayed chart; indicator display still uses the
 fourteen-day range. Price corrections in the hidden prefix rebuild the displayed rolling bands.
 The same hidden prices also help other timeframes, but do not guarantee a fully warmed window
 for every displayed 15m or higher-timeframe candle. Changing timeframe recalculates the window
@@ -358,16 +381,6 @@ later reveal a whole segment. Replay/backtests must evaluate each prefix rather 
 final plotted anchors were known at their historical timestamps. Corrections and newly loaded
 earlier history can also change results. This drawing rule is not a validated trading strategy.
 
-### Calendar-only legacy CVD anchors
-
-With only calendar Deviation Bands enabled, the existing 1,440-candle CVD-record anchors remain.
-Red restarts at the first strict perp-minus-spot CVD high in a run; cyan at the first strict low.
-A pullback rearms that side. Ties and window expiry alone do not trigger. Complete flow is required
-on consecutive observations. Both lines seed at the first valid closed candle without a marker.
-They use the same high/mid and mid/low volume-weighted sources above, and retain completed
-segments without connecting jumps. Live CVD-record previews remain hollow circles.
-This legacy overlay is suppressed whenever Rolling Deviation Bands is enabled.
-
 ### Improving signal quality: research priorities
 
 Live price/high/low changes necessarily allow provisional signals to change. This is the same
@@ -379,7 +392,7 @@ The following are hypotheses to evaluate, not additional filters silently enable
 1. **Order-flow reversal after extension.** Compare the existing normalized perp-minus-spot regime
    with fresh, complete-coverage spot/perp signed-flow changes. Test whether failing aggression or
    divergence improves rejection quality; a positive normalized CVD level alone does not prove selling.
-2. **Trend context.** Compare reversal setups in flat versus strongly sloping calendar VWAP regimes,
+2. **Trend context.** Compare reversal setups in flat versus strongly sloping rolling VWAP regimes,
    using only prior observed values. Test a separate trend-following VWAP retest rule rather than
    assuming every outer-band touch should reverse. Report the rejected opportunities as well as wins.
 3. **Participation and execution.** Evaluate complete-coverage BTC OI changes, tape activity, spread,
@@ -423,8 +436,8 @@ configuration omits the setting. Set it to `false` to collect locally only.
 | Price / candle-volume overlays | Binance closed perpetual candles |
 | CVD background | Binance spot/perp candle taker-buy quote volume (`2 × buy − total`); individual Bybit, OKX, and Hyperliquid spot/perp trades |
 | OI line | Binance five-minute OI and archived Bybit, OKX, Hyperliquid OI observations, normalized to BTC |
-| Implied funding | Archived contemporaneous funding estimates weighted by available historical BTC OI; never substituted with settled funding payments |
-| Deviation bands | Closing-minute venue prices and OI, using the same weekly moment formula as live collection |
+| Mark–index premium | Archived paired prices weighted by historical base OI; OKX excluded where index prices are absent |
+| OI profile | Closing-minute venue prices and OI, used for sampled OI-change-at-price reconstruction |
 | OI profile | Changes between consecutive valid closing-minute aggregate OI observations, placed at the contemporaneous OI-weighted price |
 | Liquidations | Archived Binance, Bybit and OKX reported events, including long/short direction |
 
@@ -487,26 +500,25 @@ cargo test -p backend live_archive_smoke -- --ignored --nocapture
 
 The OI-weighting release starts a new aggregate history: `indicator_state.v4.json` and
 `minute_metrics.v7.<session>.jsonl`. Older files remain on disk but are excluded because they
-contain different weighting methods or venue sets. Aggregate CVD/band state starts fresh at this
+contain different weighting methods or venue sets. Aggregate CVD state starts fresh at this
 upgrade; Binance price history remains available. Subsequent restarts restore the new state.
 WebSocket schema 14 uses bits 0–3 for Binance, Bybit, OKX, and Hyperliquid. Rebuild/deploy backend
 and frontend together, then reload existing browser tabs.
 
-The earlier OI-calendar implementation added optional `band_moment` fields to schema 14 band updates and schema 7 saved
-minute rows without invalidating old files. Updated backfill fills missing raw moments even in
-legacy rows that already have weekly bands, while preserving observed live moments. Deploy/restart
-the updated backend to publish those legacy diagnostic inputs. The current volume-weighted chart
-bands do not depend on them and work with existing candle messages.
+Retired `bands`, `band_moment`, and checkpoint band fields are ignored when reading existing
+schema 7 minute rows and schema 4 indicator checkpoints. Saved price, CVD, OI, and derivative
+history remains readable. New rows/checkpoints omit those fields, and there is no `bands`
+WebSocket update. Remove `trading.deviation_band_multiplier` from custom configuration files;
+all shipped configurations have been updated. Rolling bands retain their 2.5 multiplier.
 
 Long/short fields are additive to minute-history schema 7. Older total-only rows remain readable,
 but their directional bars stay unavailable because their side cannot be reconstructed. New
 observed minutes with no events have zero for both sides. Mixed old/new timeframe bars are partial.
 
-The perpetual premium pane and its backend calculations have been removed, including rolling
-spot VWAP aggregation, premium messages/metrics, and `spot_vwap_window_secs` configuration.
-Remove that setting from custom configuration files. Older saved rows remain readable; their
-premium fields are ignored. Funding still reads exchange-reported rates (including Binance's
-`premiumIndex` endpoint); no local perpetual premium calculation is required.
+The earlier spot-VWAP premium calculation and `spot_vwap_window_secs` configuration were removed.
+Remove that setting from custom configuration files. Its older top-level `premium` records remain
+readable but are ignored. The current Premium Index uses the mark/index definition above and stores
+its observations under `derivatives`; it does not reuse those earlier spot-VWAP records.
 
 
 ## Supported markets and units

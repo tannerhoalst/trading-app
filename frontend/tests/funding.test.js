@@ -67,3 +67,45 @@ test('funding draws a white line across zero and breaks at missing values', () =
 		[30, 40]
 	);
 });
+
+test('funding restores closing estimates through history, live replacement, and timeframe changes', async () => {
+	const { MarketDataStore } = await import('../src/lib/market/MarketDataStore.js');
+	const { derivativeMetricsToBar } = await import('../src/lib/market/protocol.js');
+	const start = Date.UTC(2026, 9, 1);
+	const metrics = (funding_rate) => ({
+		funding_rate,
+		funding_venues: 15,
+		premium_index: 0.0003,
+		premium_samples: 12,
+		premium_venues: 15
+	});
+	const rows = [0.0001, -0.0002, 0, 0.0004, 0.0005].map((rate, i) => ({
+		candle_open_time: start + i * 60000,
+		candle: { open: 100, high: 101, low: 99, close: 100, volume: 1 },
+		derivatives: metrics(rate)
+	}));
+	const store = new MarketDataStore();
+	store.applyHistory(rows);
+	assert.equal(store.bars[0].fundingRate, 0.0005);
+	assert.equal(store.bars[0].fundingVenues, 15);
+	assert.ok(Math.abs(store.bars[0].premiumIndex - 0.0003) < 1e-12);
+	store.applyMessage({ type: 'derivatives', time: start + 4 * 60000, ...metrics(-0.0006) });
+	store.applyHistory(rows);
+	assert.equal(store.bars[0].fundingRate, -0.0006);
+	store.setTimeframe('1m');
+	assert.deepEqual(
+		store.bars.map((bar) => bar.fundingRate),
+		[0.0001, -0.0002, 0, 0.0004, -0.0006]
+	);
+	store.setTimeframe('5m');
+	store.applyMessage({ type: 'derivatives', time: start + 4 * 60000, ...metrics(null) });
+	assert.equal(store.bars[0].fundingRate, null);
+	assert.ok(Math.abs(store.bars[0].premiumIndex - 0.0003) < 1e-12);
+	assert.equal(derivativeMetricsToBar({ funding_rate: 0, funding_venues: 1 }).fundingRate, 0);
+	assert.equal(derivativeMetricsToBar({ funding_rate: 0.01, funding_venues: 0 }).fundingRate, null);
+	assert.equal(
+		derivativeMetricsToBar({ funding_rate: 0.01, funding_venues: 63 }).fundingRate,
+		null
+	);
+	assert.equal(derivativeMetricsToBar().fundingRate, null);
+});

@@ -157,14 +157,17 @@ impl RollingWeeklyData {
                 target.open_interest_ohlc = source.open_interest_ohlc;
                 target.provenance.open_interest = source.provenance.open_interest;
             }
-            if source.band_moment.is_some()
-                && (target.band_moment.is_none() || replace(target.provenance.bands))
+            // Upgrade old persisted minutes without replacing recorded premium samples.
+            if target.derivatives.premium_samples == 0
+                && source.derivatives.premium_samples > 0
+                && !self.dirty_derivatives.contains(&target.candle_open_time)
             {
-                target.band_moment = source.band_moment;
-            }
-            if replace(target.provenance.bands) {
-                target.bands = source.bands;
-                target.provenance.bands = source.provenance.bands;
+                target.derivatives.premium_index = source.derivatives.premium_index;
+                target.derivatives.premium_samples = source.derivatives.premium_samples;
+                target.derivatives.premium_venues = source.derivatives.premium_venues;
+                target.derivatives.premium_components = source.derivatives.premium_components;
+                target.derivatives.premium_coverage_changed =
+                    source.derivatives.premium_coverage_changed;
             }
             // Derivatives have no per-field provenance in the wire protocol. Never replace
             // them on a locally recorded minute, including legitimate recorded zeros.
@@ -297,7 +300,7 @@ impl RollingWeeklyData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Candle, DataProvenance, DeviationBand};
+    use crate::domain::{Candle, DataProvenance};
 
     fn row(time: u64) -> TotalData {
         TotalData {
@@ -310,8 +313,6 @@ mod tests {
                 close: 100.0,
                 volume: 1_000.0,
             },
-            bands: DeviationBand::default(),
-            band_moment: None,
             open_interest: 0.0,
             open_interest_ohlc: None,
             trade_delta: None,
@@ -378,6 +379,8 @@ mod tests {
         let mut buffer = RollingWeeklyData::new();
         let time = 1_700_000_000;
         let metrics = DerivativeMetrics {
+            premium_index: Some(0.0002),
+            premium_venues: 15,
             funding_rate: Some(-0.0001),
             funding_venues: 3,
             liquidations: Some(500.0),
@@ -385,6 +388,7 @@ mod tests {
             short_liquidations: Some(300.0),
             liquidation_venues: 3,
             liquidation_partial: true,
+            ..Default::default()
         };
         buffer.update_derivatives(time, metrics);
         let mut candle = row(time);

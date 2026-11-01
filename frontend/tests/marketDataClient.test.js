@@ -38,7 +38,8 @@ test('historical rows expose only active aggregate indicators', () => {
 	assert.equal(bar.perpCvd, 750);
 	assert.equal(bar.spotCvd, null);
 	assert.equal('premium' in bar, false);
-	assert.equal(bar.bandStd, 2.25);
+	for (const field of ['vwap', 'bandStd', 'bandMoment', 'upperBand', 'lowerBand'])
+		assert.equal(field in bar, false);
 });
 
 test('late history preserves live bars and consumes pending indicator updates', () => {

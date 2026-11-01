@@ -9,6 +9,13 @@ permissions:
   contents: read
 
 jobs:
+  launcher:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash -n scripts/dev.sh
+      - run: python3 scripts/test_dev_launcher.py
+
   backend:
     runs-on: ubuntu-latest
     steps:

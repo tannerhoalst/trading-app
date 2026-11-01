@@ -11,8 +11,6 @@
 	export let maxReconnectAttempts = Number.POSITIVE_INFINITY;
 	export let crosshairEnabled = false;
 	export let onCrosshairToggle = () => {};
-	export let deviationBandsEnabled = false;
-	export let onDeviationBandsToggle = () => {};
 	export let rollingDeviationBandsEnabled = false;
 	export let onRollingDeviationBandsToggle = () => {};
 	export let openInterestProfileEnabled = false;
@@ -117,11 +115,6 @@
 		onCrosshairToggle(crosshairEnabled);
 	}
 
-	function handleDeviationBandsToggle() {
-		deviationBandsEnabled = !deviationBandsEnabled;
-		onDeviationBandsToggle(deviationBandsEnabled);
-	}
-
 	function handleOpenInterestProfileToggle() {
 		openInterestProfileEnabled = !openInterestProfileEnabled;
 		onOpenInterestProfileToggle(openInterestProfileEnabled);
@@ -202,15 +195,6 @@
 			<button class="menu-item" on:click={handleCrosshairToggle}>
 				<span class="checkbox">{crosshairEnabled ? '[x]' : '[ ]'}</span>
 				<span>Crosshair</span>
-			</button>
-			<button
-				class="menu-item"
-				aria-label="Deviation Bands"
-				aria-pressed={deviationBandsEnabled}
-				on:click={handleDeviationBandsToggle}
-			>
-				<span class="checkbox">{deviationBandsEnabled ? '[x]' : '[ ]'}</span>
-				<span>Deviation Bands</span>
 			</button>
 			<button
 				class="menu-item"

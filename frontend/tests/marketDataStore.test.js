@@ -188,6 +188,9 @@ test('hidden price history fully warms every displayed 5m band across all bucket
 		const change = store.applyMessage(candle(correctedMinute, 150));
 		assert.equal(change.kind, 'replace');
 		assert.notEqual(store.bars[0].rollingBands.vwap, before);
+		// Late non-price observations in warmup history must stay outside the chart.
+		store.applyMessage({ type: 'oi', time: first - 300000, value: 100 });
+		assert.equal(store.bars[0].time, first);
 		// Rolling retention/live updates never expose or discard the required hidden window.
 		for (let i = 0; i < 5; i++) store.applyMessage(candle(retainedMinutes + alignment + i, 110));
 		assert.ok(
@@ -274,7 +277,6 @@ test('hidden CVD context warms every displayed 5m score, survives corrections an
 		const series = new DataSeries();
 		series.loadBars(store.bars);
 		const renderer = new OpenInterestCvdRenderer();
-		renderer.backgroundMode = 'original';
 		renderer.setDataSeries(series);
 		renderer.updateScores();
 		assert.deepEqual(renderer.results, expected());

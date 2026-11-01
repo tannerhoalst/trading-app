@@ -8,8 +8,8 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 
 - Aggregate each market’s spot/perpetual taker flow and base-asset-normalized perpetual open interest across all four
   venues; retain Binance order-book, candle, and liquidation feeds.
-- Weight venue spot VWAPs, perpetual prices, funding, and deviation-band moments by fresh BTC
-  open interest for each minute; keep CVD, liquidations, and total OI as sums.
+- Weight perpetual prices, premium, and funding by fresh base-asset open interest;
+  keep CVD, liquidations, and total OI as sums. Rolling deviation bands use candle OHLCV in the frontend.
 - Build canonical one-minute candles and the Pecker-derived decision metrics.
 - Bootstrap paired spot/perpetual kline history and five-minute open-interest history.
 - Persist raw events, completed live metric rows, and cumulative metric checkpoints.
@@ -44,9 +44,23 @@ CONFIG_PATH=backend/config.example.toml TRADING_DATA_DIR=/tmp/market-data \
 ## Backend resource and recovery messages
 
 `performance.memory_limit_mb` is a soft RSS alert threshold for the whole backend process,
-not a per-market allocation or a hard memory cap. The default is 1024 MiB for concurrent BTC
-and ENA collection. One process monitor reports threshold crossings; it retains chart history.
-If the warning recurs above 1024 MiB, inspect memory use and backfill activity before raising it.
+not a per-market allocation or a hard memory cap. Desktop defaults use 8192 MiB (8 GiB) for the
+combined BTC and ENA process. This reserves no RAM and does not make calculations faster by itself.
+One process monitor reports threshold crossings and retains chart history. Persistent growth after
+backfill completes still warrants inspection.
+
+Desktop ingestion/live-update channels and each raw-trade writer queue hold up to 8192 entries.
+Raw trades flush when a batch reaches 8192; periodic flush checks run every five seconds, and graceful
+shutdown also drains the writer. These bounded queues provide burst headroom, not extra chart retention or a
+guarantee of higher sustained throughput. The existing release profile enables optimization and LTO,
+and Tokio sizes its worker pool from the available CPUs unless `TOKIO_WORKER_THREADS` is overridden.
+No fixed Raspberry Pi CPU count is imposed. Provider request throttles and selected-chart-only history
+downloads apply on every machine. Historical downloads wait for a chart connection and never
+advance automatically to unselected pairs. Live feed collection and persistence remain enabled
+for all configured markets; existing caches are retained.
+
+The optional `deploy/raspberry-pi/config.toml` keeps its separate compact settings. Explicit values
+in existing custom configurations continue to take precedence over generated desktop defaults.
 
 Spot and futures persistence wait asynchronously for space in the bounded disk-writer queue.
 Historical bursts therefore slow ingestion while the writer catches up instead of discarding
@@ -88,7 +102,7 @@ All runtime files live below `storage.data_dir` and are ignored by Git:
 
 - Hourly JSONL trade partitions
 - `futures_trades/`, a separate BTCUSDT perpetual-print store used for reconciliation
-- `indicator_state.v4.json`, the aggregate CVD and deviation-band checkpoint
+- `indicator_state.v4.json`, the aggregate CVD checkpoint
 - `minute_metrics.v7.<session>.jsonl`, append-only completed live indicator rows
 
 Historical rows carry field-level provenance. Exchange history remains authoritative for closed

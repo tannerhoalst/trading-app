@@ -1,0 +1,184 @@
+//! Download history only for the most recently connected chart that is still open.
+use crate::domain::Instrument;
+use std::sync::Arc;
+use tokio::sync::{watch, Mutex, OwnedMutexGuard};
+
+#[derive(Clone)]
+pub(crate) struct HistoryScheduler {
+    charts: watch::Sender<Vec<(Arc<()>, Instrument)>>,
+    slot: Arc<Mutex<()>>,
+}
+
+impl HistoryScheduler {
+    pub(crate) fn new() -> Self {
+        let (charts, _) = watch::channel(Vec::new());
+        Self {
+            charts,
+            slot: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// A connection owns its selection until it disconnects, including across early errors.
+    pub(crate) fn select(&self, instrument: Instrument) -> ChartSelection {
+        let token = Arc::new(());
+        self.charts.send_modify(|charts| {
+            charts.push((token.clone(), instrument));
+        });
+        tracing::info!(
+            symbol = instrument.symbol(),
+            "historical downloads selected by chart"
+        );
+        ChartSelection {
+            scheduler: self.clone(),
+            token,
+        }
+    }
+
+    pub(crate) fn begin(&self, instrument: Instrument) -> HistoryPass {
+        HistoryPass {
+            scheduler: self.clone(),
+            instrument,
+        }
+    }
+}
+
+pub(crate) struct ChartSelection {
+    scheduler: HistoryScheduler,
+    token: Arc<()>,
+}
+
+impl Drop for ChartSelection {
+    fn drop(&mut self) {
+        self.scheduler.charts.send_modify(|charts| {
+            charts.retain(|(token, _)| !Arc::ptr_eq(token, &self.token));
+        });
+    }
+}
+
+/// Completing, failing, or cancelling a pass never selects another market.
+pub(crate) struct HistoryPass {
+    scheduler: HistoryScheduler,
+    instrument: Instrument,
+}
+
+impl HistoryPass {
+    pub(crate) async fn acquire(&self) -> OwnedMutexGuard<()> {
+        let mut charts = self.scheduler.charts.subscribe();
+        loop {
+            let selected = charts.borrow_and_update().last().map(|(_, market)| *market);
+            if selected == Some(self.instrument) {
+                let slot = self.scheduler.slot.clone().lock_owned().await;
+                // Selection may change while the previous request is completing.
+                if charts.borrow_and_update().last().map(|(_, market)| *market)
+                    == Some(self.instrument)
+                {
+                    return slot;
+                }
+            }
+            // The pass owns a sender, so the channel cannot close while it waits.
+            charts.changed().await.expect("history scheduler is alive");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use Instrument::{Bitcoin, Ethena};
+
+    async fn blocked(pass: &HistoryPass) {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), pass.acquire())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn no_history_before_a_chart_connects_or_after_it_disconnects() {
+        let scheduler = HistoryScheduler::new();
+        let btc = scheduler.begin(Bitcoin);
+        let ena = scheduler.begin(Ethena);
+        blocked(&btc).await;
+        blocked(&ena).await;
+        let chart = scheduler.select(Ethena);
+        drop(ena.acquire().await);
+        blocked(&btc).await;
+        drop(chart);
+        blocked(&ena).await;
+        blocked(&btc).await;
+    }
+
+    #[tokio::test]
+    async fn completion_and_retries_never_start_an_unselected_market() {
+        for selected in [Bitcoin, Ethena] {
+            let scheduler = HistoryScheduler::new();
+            let _chart = scheduler.select(selected);
+            let other = scheduler.begin(if selected == Bitcoin { Ethena } else { Bitcoin });
+            let pass = scheduler.begin(selected);
+            drop(pass.acquire().await);
+            drop(pass);
+            blocked(&other).await;
+            let retry = scheduler.begin(selected);
+            drop(retry.acquire().await);
+            blocked(&other).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_waits_for_in_flight_request_and_resumes_only_selected_market() {
+        let scheduler = HistoryScheduler::new();
+        let btc = scheduler.begin(Bitcoin);
+        let ena = scheduler.begin(Ethena);
+        let old_chart = scheduler.select(Bitcoin);
+        let in_flight = btc.acquire().await;
+        let new_chart = scheduler.select(Ethena);
+        drop(old_chart); // A delayed close must not clear the new selection.
+        blocked(&ena).await;
+        drop(in_flight);
+        drop(ena.acquire().await);
+        blocked(&btc).await;
+        let _returned_chart = scheduler.select(Bitcoin);
+        drop(new_chart);
+        drop(btc.acquire().await);
+        blocked(&ena).await;
+    }
+
+    #[tokio::test]
+    async fn closing_latest_tab_returns_to_another_open_chart_only() {
+        let scheduler = HistoryScheduler::new();
+        let btc = scheduler.begin(Bitcoin);
+        let ena = scheduler.begin(Ethena);
+        let first = scheduler.select(Bitcoin);
+        let second = scheduler.select(Bitcoin);
+        drop(first);
+        drop(btc.acquire().await);
+        let latest = scheduler.select(Ethena);
+        drop(ena.acquire().await);
+        drop(latest);
+        drop(btc.acquire().await);
+        blocked(&ena).await;
+        drop(second);
+        blocked(&btc).await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_work_does_not_start_another_market() {
+        let scheduler = HistoryScheduler::new();
+        let _chart = scheduler.select(Bitcoin);
+        let btc = scheduler.begin(Bitcoin);
+        let ena = scheduler.begin(Ethena);
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let active = tokio::spawn(async move {
+            let _slot = btc.acquire().await;
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        started.await.unwrap();
+        active.abort();
+        assert!(active.await.unwrap_err().is_cancelled());
+        blocked(&ena).await;
+        drop(scheduler.begin(Bitcoin).acquire().await);
+    }
+}

@@ -428,16 +428,6 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
             announced = true;
         }
 
-        {
-            let mut builder = ctx.builder.lock().await;
-            let _ = builder.process_aggregate_deviation_sample(
-                snapshot.oi_weighted_perp_price,
-                snapshot.perp_price_second_moment,
-                snapshot.profile_open_interest_base,
-                now,
-            );
-        }
-
         let candle_open_time = (now / 60_000) * 60;
         let oi_changed = last_open_interest.is_none_or(|(minute, previous)| {
             minute != candle_open_time || (previous - snapshot.open_interest_base).abs() > 0.000_001

@@ -32,6 +32,7 @@ const CLIENT_SEND_TIMEOUT_MS: u64 = 500;
 pub struct MarketStates {
     pub default_symbol: String,
     pub markets: Arc<std::collections::BTreeMap<String, AppState>>,
+    pub(crate) history_scheduler: crate::history::scheduler::HistoryScheduler,
 }
 
 #[derive(serde::Deserialize)]
@@ -91,8 +92,13 @@ async fn handle_ws(
         return (StatusCode::BAD_REQUEST, "unsupported market symbol").into_response();
     };
     let available_symbols = states.markets.keys().cloned().collect();
-    ws.on_upgrade(|socket| handle_connection(socket, state, available_symbols))
-        .into_response()
+    ws.on_upgrade(move |socket| async move {
+        // Only an accepted connection selects downloads. The guard releases selection on exit.
+        let _selection = crate::domain::Instrument::from_symbol(&state.symbol)
+            .map(|instrument| states.history_scheduler.select(instrument));
+        handle_connection(socket, state, available_symbols).await;
+    })
+    .into_response()
 }
 
 async fn handle_connection(mut socket: WebSocket, state: AppState, available_symbols: Vec<String>) {
@@ -156,6 +162,11 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
 
     loop {
         tokio::select! {
+            incoming = socket.recv() => {
+                if matches!(incoming, None | Some(Err(_)) | Some(Ok(Message::Close(_)))) {
+                    break;
+                }
+            }
             result = shutdown_rx.changed() => {
                 if result.is_err() || *shutdown_rx.borrow() { break; }
             }
@@ -219,9 +230,13 @@ mod tests {
             );
         }
         let markets = Arc::new(markets);
+        let scheduler = crate::history::scheduler::HistoryScheduler::new();
+        let btc_history = scheduler.begin(crate::domain::Instrument::Bitcoin);
+        let ena_history = scheduler.begin(crate::domain::Instrument::Ethena);
         let app = market_router(MarketStates {
             default_symbol: "BTCUSDT".into(),
             markets: markets.clone(),
+            history_scheduler: scheduler,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -255,6 +270,38 @@ mod tests {
             .await
             .unwrap_err();
         assert!(unknown.to_string().contains("400"));
+        // The last accepted chart connection wins, even after an invalid request.
+        drop(
+            tokio::time::timeout(Duration::from_secs(1), ena_history.acquire())
+                .await
+                .unwrap(),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), btc_history.acquire())
+                .await
+                .is_err()
+        );
+        drop(ena_history);
+        // Completion must not select BTC while the ENA chart remains connected.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), btc_history.acquire())
+                .await
+                .is_err()
+        );
+        ena.close(None).await.unwrap();
+        // Closing ENA returns selection to the still-connected BTC chart.
+        drop(
+            tokio::time::timeout(Duration::from_secs(1), btc_history.acquire())
+                .await
+                .unwrap(),
+        );
+        btc.close(None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), btc_history.acquire())
+                .await
+                .is_err()
+        );
         shutdown.send(true).unwrap();
         server.abort();
     }

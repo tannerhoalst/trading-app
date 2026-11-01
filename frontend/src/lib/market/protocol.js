@@ -1,7 +1,6 @@
 import { toEpochMilliseconds } from '../shared/timestamp.js';
 import { tradeDeltaToBar } from '../indicators/rollingCvd.js';
 import { openInterestCandle } from '../indicators/openInterest.js';
-import { normalizeBandMoment } from '../indicators/calendarBands.js';
 export const SUPPORTED_SCHEMA_VERSION = 14;
 
 export function parseMarketMessage(raw) {
@@ -102,6 +101,15 @@ export function derivativeMetricsToBar(metrics) {
 	const mask = (value, maximum) =>
 		Number.isInteger(value) && value >= 0 && value <= maximum ? value : 0;
 	const fundingVenues = mask(metrics?.funding_venues, 15);
+	const premiumVenues = mask(metrics?.premium_venues, 15);
+	const premiumSamples =
+		Number.isInteger(metrics?.premium_samples) &&
+		metrics.premium_samples > 0 &&
+		metrics.premium_samples <= 12 &&
+		premiumVenues &&
+		finite(metrics?.premium_index) !== null
+			? metrics.premium_samples
+			: 0;
 	const liquidationVenues = mask(metrics?.liquidation_venues, 7);
 	const liquidations = finite(metrics?.liquidations);
 	const sideTotal = (value) => {
@@ -111,6 +119,13 @@ export function derivativeMetricsToBar(metrics) {
 	return {
 		fundingRate: fundingVenues ? finite(metrics?.funding_rate) : null,
 		fundingVenues,
+		premiumIndex: premiumSamples ? finite(metrics?.premium_index) : null,
+		premiumSamples,
+		premiumVenues: premiumSamples ? premiumVenues : 0,
+		premiumComponents: Array.isArray(metrics?.premium_components)
+			? metrics.premium_components.slice(0, 4)
+			: [],
+		premiumCoverageChanged: metrics?.premium_coverage_changed === true,
 		liquidations:
 			liquidationVenues && liquidations !== null && liquidations >= 0 ? liquidations : null,
 		longLiquidations: sideTotal(metrics?.long_liquidations),
@@ -149,15 +164,7 @@ export function historicalRowToBar(row) {
 			: null,
 		spotCvd: isMetricAvailable(row, 'spot_cvd')
 			? numberOrNull(row.cumulative_spot_volume_delta)
-			: null,
-		bandTime: row.candle_open_time,
-		bandMoment: normalizeBandMoment(row.band_moment),
-		vwap: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.vwap) : null,
-		bandStd: isMetricAvailable(row, 'bands') ? numberOrNull(row.bands?.std) : null,
-		upperBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.outer_upper) : null,
-		lowerBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.outer_lower) : null,
-		innerUpperBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.inner_upper) : null,
-		innerLowerBand: isMetricAvailable(row, 'bands') ? positiveOrNull(row.bands?.inner_lower) : null
+			: null
 	};
 }
 
@@ -186,7 +193,7 @@ export function validateCandle(candle) {
 
 /** Normalize wire events once, before anything reaches the store or renderers. */
 export function liveMessageToPatch(payload) {
-	if (!['candle', 'derivatives', 'oi', 'cvd', 'bands'].includes(payload.type)) return null;
+	if (!['candle', 'derivatives', 'oi', 'cvd'].includes(payload.type)) return null;
 	const time = toEpochMilliseconds(payload.time);
 	if (time % 60_000 !== 0) throw new Error('Market candle timestamp must be aligned to a minute');
 	if (payload.type === 'candle') return { time, ...validateCandle(payload) };
@@ -205,15 +212,6 @@ export function liveMessageToPatch(payload) {
 			perpCvd: finiteNumber(payload.perp_cvd),
 			spotCvd: finiteNumber(payload.spot_cvd)
 		};
-	return {
-		time,
-		bandTime: time,
-		bandMoment: normalizeBandMoment(payload.band_moment),
-		vwap: finiteNumber(payload.vwap),
-		bandStd: finiteNumber(payload.std),
-		upperBand: finiteNumber(payload.outer_upper),
-		lowerBand: finiteNumber(payload.outer_lower),
-		innerUpperBand: finiteNumber(payload.inner_upper),
-		innerLowerBand: finiteNumber(payload.inner_lower)
-	};
+
+	return null;
 }

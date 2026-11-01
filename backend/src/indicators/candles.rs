@@ -1,6 +1,5 @@
 use crate::domain::{
-    BandMoment, Candle, DataProvenance, DeviationBand, MetricSource, OpenInterestOhlc, TotalData,
-    TradeDelta,
+    Candle, DataProvenance, MetricSource, OpenInterestOhlc, TotalData, TradeDelta,
 };
 use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -11,16 +10,12 @@ pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 4;
 #[derive(Debug, Clone)]
 pub struct IndicatorConfig {
     pub weekly_session_start_utc: NaiveTime,
-    pub deviation_band_multiplier: f64,
-    pub aggregate_deviation_bands: bool,
 }
 
 impl Default for IndicatorConfig {
     fn default() -> Self {
         Self {
             weekly_session_start_utc: NaiveTime::from_hms_opt(13, 30, 0).unwrap_or_default(),
-            deviation_band_multiplier: 2.5,
-            aggregate_deviation_bands: false,
         }
     }
 }
@@ -43,8 +38,6 @@ pub(crate) fn weekly_session_anchor_ms(timestamp_ms: u64, session_start: NaiveTi
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndicatorCheckpoint {
-    #[serde(default)]
-    pub historical_band_prefix: [f64; 3],
     pub schema_version: u16,
     pub saved_at_ms: u64,
     pub session_start_ms: u64,
@@ -53,13 +46,6 @@ pub struct IndicatorCheckpoint {
     pub cvd_current_interval: Option<u64>,
     pub cvd_completed_perp: f64,
     pub cvd_completed_spot: f64,
-    pub band_current_interval: Option<u64>,
-    pub band_completed_weight: f64,
-    pub band_completed_weighted_price: f64,
-    pub band_completed_weighted_squared: f64,
-    pub band_current_weight: f64,
-    pub band_current_weighted_price: f64,
-    pub band_current_weighted_squared: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,7 +57,6 @@ pub enum TradeType {
 /// Builds the Binance price candle plus the active cross-venue indicators.
 #[derive(Debug)]
 pub struct EnhancedCandlestickBuilder {
-    historical_band_prefix: [f64; 3],
     current_candle: Option<Candle>,
     current_interval_time: Option<u64>,
     previous_candles: Vec<Candle>,
@@ -85,17 +70,6 @@ pub struct EnhancedCandlestickBuilder {
     cvd_current_interval: Option<u64>,
     cvd_completed_perp: f64,
     cvd_completed_spot: f64,
-    last_computed_bands: DeviationBand,
-    deviation_band_multiplier: f64,
-    aggregate_deviation_bands: bool,
-    band_moments: BTreeMap<u64, BandMoment>,
-    band_current_interval: Option<u64>,
-    band_completed_weight: f64,
-    band_completed_weighted_price: f64,
-    band_completed_weighted_squared: f64,
-    band_current_weight: f64,
-    band_current_weighted_price: f64,
-    band_current_weighted_squared: f64,
 }
 
 impl EnhancedCandlestickBuilder {
@@ -107,7 +81,6 @@ impl EnhancedCandlestickBuilder {
     #[must_use]
     pub fn with_config(interval_secs: u64, config: &IndicatorConfig) -> Self {
         Self {
-            historical_band_prefix: [0.0; 3],
             current_candle: None,
             current_interval_time: None,
             previous_candles: Vec::with_capacity(1_440),
@@ -121,17 +94,6 @@ impl EnhancedCandlestickBuilder {
             cvd_current_interval: None,
             cvd_completed_perp: 0.0,
             cvd_completed_spot: 0.0,
-            last_computed_bands: DeviationBand::default(),
-            deviation_band_multiplier: config.deviation_band_multiplier,
-            aggregate_deviation_bands: config.aggregate_deviation_bands,
-            band_moments: BTreeMap::new(),
-            band_current_interval: None,
-            band_completed_weight: 0.0,
-            band_completed_weighted_price: 0.0,
-            band_completed_weighted_squared: 0.0,
-            band_current_weight: 0.0,
-            band_current_weighted_price: 0.0,
-            band_current_weighted_squared: 0.0,
         }
     }
 
@@ -214,7 +176,6 @@ impl EnhancedCandlestickBuilder {
             self.cvd_current_interval = None;
             self.cvd_completed_perp = 0.0;
             self.cvd_completed_spot = 0.0;
-            self.reset_band_state();
             tracing::info!(
                 session_start_ms = session,
                 "reset weekly aggregate indicators"
@@ -304,59 +265,6 @@ impl EnhancedCandlestickBuilder {
         true
     }
 
-    /// Replace this minute's OI-weighted price moments; commit once when the next minute starts.
-    pub fn process_aggregate_deviation_sample(
-        &mut self,
-        price: f64,
-        price_second_moment: f64,
-        open_interest_base: f64,
-        sample_time_ms: u64,
-    ) -> bool {
-        if !self.aggregate_deviation_bands
-            || !valid_trade(price, open_interest_base, sample_time_ms)
-            || !price_second_moment.is_finite()
-            || price_second_moment < price * price * (1.0 - 1e-12)
-            || !(price_second_moment * open_interest_base).is_finite()
-            || !self.ensure_session(sample_time_ms)
-        {
-            return false;
-        }
-        let timestamp = sample_time_ms / 1_000;
-        let interval_start = timestamp - timestamp % self.interval.as_secs();
-        match self.band_current_interval {
-            None => self.band_current_interval = Some(interval_start),
-            Some(current) if current == interval_start => {}
-            Some(current) if current < interval_start => {
-                self.band_completed_weight += self.band_current_weight;
-                self.band_completed_weighted_price += self.band_current_weighted_price;
-                self.band_completed_weighted_squared += self.band_current_weighted_squared;
-                self.band_current_weight = 0.0;
-                self.band_current_weighted_price = 0.0;
-                self.band_current_weighted_squared = 0.0;
-                self.band_current_interval = Some(interval_start);
-                self.recalculate_bands();
-            }
-            Some(_) => return false,
-        }
-        self.band_current_weight = open_interest_base;
-        self.band_current_weighted_price = price * open_interest_base;
-        self.band_current_weighted_squared = price_second_moment * open_interest_base;
-        self.band_moments.insert(
-            interval_start,
-            BandMoment {
-                weight: self.band_current_weight,
-                weighted_price: self.band_current_weighted_price,
-                weighted_squared: self.band_current_weighted_squared,
-                multiplier: self.deviation_band_multiplier,
-            },
-        );
-        // Keep the just-finalized candle available even when samples advance before price trades.
-        while self.band_moments.len() > 3 {
-            self.band_moments.pop_first();
-        }
-        true
-    }
-
     /// Process a primary Binance trade. Spot trades update CVD only; perpetual trades own OHLC.
     pub fn process_trade(
         &mut self,
@@ -429,8 +337,6 @@ impl EnhancedCandlestickBuilder {
             candle_open_time,
             current_time: current_unix_time(),
             candle,
-            bands: self.last_computed_bands.clone(),
-            band_moment: self.band_moments.get(&candle_open_time).copied(),
             open_interest: self
                 .open_interest_candles
                 .get(&candle_open_time)
@@ -442,11 +348,6 @@ impl EnhancedCandlestickBuilder {
             derivatives: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::LiveStream,
-                bands: if self.band_completed_weight > 0.0 {
-                    MetricSource::LiveStream
-                } else {
-                    MetricSource::Unavailable
-                },
                 open_interest: if self.open_interest_candles.contains_key(&candle_open_time) {
                     MetricSource::LiveStream
                 } else {
@@ -461,7 +362,6 @@ impl EnhancedCandlestickBuilder {
     #[must_use]
     pub fn indicator_checkpoint(&self, saved_at_ms: u64) -> IndicatorCheckpoint {
         IndicatorCheckpoint {
-            historical_band_prefix: self.historical_band_prefix,
             schema_version: INDICATOR_CHECKPOINT_SCHEMA_VERSION,
             saved_at_ms,
             session_start_ms: self.active_session_start_ms,
@@ -470,24 +370,10 @@ impl EnhancedCandlestickBuilder {
             cvd_current_interval: self.cvd_current_interval,
             cvd_completed_perp: self.cvd_completed_perp,
             cvd_completed_spot: self.cvd_completed_spot,
-            band_current_interval: self.band_current_interval,
-            band_completed_weight: self.band_completed_weight,
-            band_completed_weighted_price: self.band_completed_weighted_price,
-            band_completed_weighted_squared: self.band_completed_weighted_squared,
-            band_current_weight: self.band_current_weight,
-            band_current_weighted_price: self.band_current_weighted_price,
-            band_current_weighted_squared: self.band_current_weighted_squared,
         }
     }
 
     pub fn restore_indicators(&mut self, checkpoint: &IndicatorCheckpoint, now_ms: u64) -> bool {
-        if checkpoint
-            .historical_band_prefix
-            .iter()
-            .any(|v| !v.is_finite() || *v < 0.0)
-        {
-            return false;
-        }
         let valid_number = |value: f64| value.is_finite();
         if checkpoint.schema_version != INDICATOR_CHECKPOINT_SCHEMA_VERSION
             || checkpoint.session_start_ms != self.session_start_for(now_ms)
@@ -496,103 +382,16 @@ impl EnhancedCandlestickBuilder {
             || !valid_number(checkpoint.cumulative_spot_cvd)
             || !valid_number(checkpoint.cvd_completed_perp)
             || !valid_number(checkpoint.cvd_completed_spot)
-            || !valid_number(checkpoint.band_completed_weight)
-            || !valid_number(checkpoint.band_completed_weighted_price)
-            || !valid_number(checkpoint.band_completed_weighted_squared)
-            || !valid_number(checkpoint.band_current_weight)
-            || !valid_number(checkpoint.band_current_weighted_price)
-            || !valid_number(checkpoint.band_current_weighted_squared)
-            || checkpoint.band_completed_weight < 0.0
-            || checkpoint.band_current_weight < 0.0
         {
             return false;
         }
         self.active_session_start_ms = checkpoint.session_start_ms;
-        self.historical_band_prefix = checkpoint.historical_band_prefix;
         self.cumulative_perp_cvd = checkpoint.cumulative_perp_cvd;
         self.cumulative_spot_cvd = checkpoint.cumulative_spot_cvd;
         self.cvd_current_interval = checkpoint.cvd_current_interval;
         self.cvd_completed_perp = checkpoint.cvd_completed_perp;
         self.cvd_completed_spot = checkpoint.cvd_completed_spot;
-        self.band_current_interval = checkpoint.band_current_interval;
-        self.band_completed_weight = checkpoint.band_completed_weight;
-        self.band_completed_weighted_price = checkpoint.band_completed_weighted_price;
-        self.band_completed_weighted_squared = checkpoint.band_completed_weighted_squared;
-        self.band_current_weight = checkpoint.band_current_weight;
-        self.band_current_weighted_price = checkpoint.band_current_weighted_price;
-        self.band_current_weighted_squared = checkpoint.band_current_weighted_squared;
-        if let Some(time) = self
-            .band_current_interval
-            .filter(|_| self.band_current_weight > 0.0)
-        {
-            self.band_moments.insert(
-                time,
-                BandMoment {
-                    weight: self.band_current_weight,
-                    weighted_price: self.band_current_weighted_price,
-                    weighted_squared: self.band_current_weighted_squared,
-                    multiplier: self.deviation_band_multiplier,
-                },
-            );
-        }
-        self.recalculate_bands();
         true
-    }
-
-    fn reset_band_state(&mut self) {
-        self.historical_band_prefix = [0.0; 3];
-        self.band_current_interval = None;
-        self.band_completed_weight = 0.0;
-        self.band_completed_weighted_price = 0.0;
-        self.band_completed_weighted_squared = 0.0;
-        self.band_current_weight = 0.0;
-        self.band_current_weighted_price = 0.0;
-        self.band_current_weighted_squared = 0.0;
-        self.last_computed_bands = DeviationBand::default();
-    }
-
-    pub(crate) fn historical_band_settings(&self) -> (NaiveTime, f64) {
-        (self.session_start, self.deviation_band_multiplier)
-    }
-
-    /// Replace the archive-only contribution, retaining local completed/current moments.
-    /// Persisting this prefix separately makes refreshes and process restarts idempotent.
-    pub(crate) fn replace_historical_band_prefix(
-        &mut self,
-        moments: &[crate::domain::HistoricalMoment],
-        now_ms: u64,
-    ) {
-        if !self.ensure_session(now_ms) {
-            return;
-        }
-        let mut prefix = [0.0; 3];
-        for moment in moments
-            .iter()
-            .filter(|m| m.time >= self.active_session_start_ms && m.time + 60_000 <= now_ms)
-        {
-            prefix[0] += moment.weight;
-            prefix[1] += moment.weighted_price;
-            prefix[2] += moment.weighted_squared;
-        }
-        self.band_completed_weight =
-            (self.band_completed_weight - self.historical_band_prefix[0]).max(0.0) + prefix[0];
-        self.band_completed_weighted_price =
-            (self.band_completed_weighted_price - self.historical_band_prefix[1]).max(0.0)
-                + prefix[1];
-        self.band_completed_weighted_squared =
-            (self.band_completed_weighted_squared - self.historical_band_prefix[2]).max(0.0)
-                + prefix[2];
-        self.historical_band_prefix = prefix;
-        self.recalculate_bands();
-    }
-
-    fn recalculate_bands(&mut self) {
-        self.last_computed_bands = super::bands::from_moments(
-            self.band_completed_weight,
-            self.band_completed_weighted_price,
-            self.band_completed_weighted_squared,
-            self.deviation_band_multiplier,
-        );
     }
 }
 
@@ -719,51 +518,6 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_bands_use_closing_oi_moments_once_per_minute() {
-        let start = 1_704_121_200_000;
-        let config = IndicatorConfig {
-            aggregate_deviation_bands: true,
-            ..IndicatorConfig::default()
-        };
-        let mut builder = EnhancedCandlestickBuilder::with_config(60, &config);
-        assert!(builder.process_aggregate_deviation_sample(100.0, 10_000.0, 999.0, start));
-        // Final minute snapshot: prices 100 and 200 with equal OI. Earlier snapshots are replaced.
-        assert!(builder.process_aggregate_deviation_sample(150.0, 25_000.0, 2.0, start + 1_000));
-        let _ = builder.process_trade(150.0, 1.0, true, start, TradeType::Perp);
-        assert!(builder.process_aggregate_deviation_sample(150.0, 22_500.0, 1.0, start + 60_000));
-        let finalized = builder
-            .process_trade(151.0, 1.0, true, start + 60_000, TradeType::Perp)
-            .unwrap();
-        assert!((finalized.bands.vwap - 150.0).abs() < 1e-9);
-        assert!((finalized.bands.std - 50.0).abs() < 1e-9);
-        assert_eq!(
-            finalized.band_moment,
-            Some(BandMoment {
-                weight: 2.0,
-                weighted_price: 300.0,
-                weighted_squared: 50_000.0,
-                multiplier: 2.5,
-            })
-        );
-        assert_eq!(
-            builder
-                .get_current_candle_data()
-                .unwrap()
-                .band_moment
-                .unwrap()
-                .weight,
-            1.0
-        );
-        // Older JSON rows remain readable without inventing per-minute moments.
-        let mut legacy = serde_json::to_value(&finalized).unwrap();
-        legacy.as_object_mut().unwrap().remove("band_moment");
-        assert!(serde_json::from_value::<TotalData>(legacy)
-            .unwrap()
-            .band_moment
-            .is_none());
-    }
-
-    #[test]
     fn finalized_cvd_excludes_the_first_trade_of_the_next_minute() {
         let start = 1_704_121_200_000;
         let mut builder = EnhancedCandlestickBuilder::new(60);
@@ -799,16 +553,20 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_restores_cvd_and_band_moments() {
+    fn checkpoint_restores_cvd() {
         let now = 1_704_121_200_000;
-        let config = IndicatorConfig {
-            aggregate_deviation_bands: true,
-            ..IndicatorConfig::default()
-        };
+        let config = IndicatorConfig::default();
         let mut source = EnhancedCandlestickBuilder::with_config(60, &config);
         let _ = source.process_supplemental_trade(100.0, 2.0, true, now, TradeType::Spot);
-        let _ = source.process_aggregate_deviation_sample(100.0, 10_000.0, 1.0, now);
-        let checkpoint = source.indicator_checkpoint(now + 1_000);
+        let mut legacy = serde_json::to_value(source.indicator_checkpoint(now + 1_000)).unwrap();
+        legacy["historical_band_prefix"] = serde_json::json!([1.0, 100.0, 10_000.0]);
+        legacy["band_current_interval"] = serde_json::json!(now / 1_000);
+        legacy["band_current_weight"] = serde_json::json!(1.0);
+        let checkpoint: IndicatorCheckpoint = serde_json::from_value(legacy).unwrap();
+        assert!(serde_json::to_value(&checkpoint)
+            .unwrap()
+            .get("band_current_weight")
+            .is_none());
 
         let mut restored = EnhancedCandlestickBuilder::with_config(60, &config);
         assert!(restored.restore_indicators(&checkpoint, now + 2_000));

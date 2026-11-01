@@ -20,7 +20,7 @@ export class YAxis {
 		this.gridLineColor = options.gridLineColor || '#1a1a1a';
 		this.currentPriceBoxColor = options.currentPriceBoxColor || AXIS_VALUE_BOX_COLOR;
 		this.currentPriceTextColor = options.currentPriceTextColor || '#ffffff';
-		this.currentPriceLineColor = options.currentPriceLineColor || '#e2e8f0';
+		this.currentPriceLineColor = options.currentPriceLineColor || 'rgba(255,255,255,0.8)';
 		this.priceDecimals = options.priceDecimals ?? 2;
 		this.tickCount = options.tickCount || 8;
 		this.padding = options.padding || 5;
@@ -180,8 +180,10 @@ export class YAxis {
 			ctx.rect(x - gridWidth, y, gridWidth, height);
 			ctx.clip();
 			ctx.strokeStyle = this.currentPriceLineColor;
-			ctx.lineWidth = 1 / pixelRatio;
-			ctx.setLineDash([4, 4]);
+			// Match the crosshair's light, short-dashed stroke.
+			ctx.lineWidth = 1;
+			ctx.lineCap = 'butt';
+			ctx.setLineDash([2, 2]);
 			ctx.beginPath();
 			ctx.moveTo(x - gridWidth, currentY);
 			ctx.lineTo(x, currentY);
