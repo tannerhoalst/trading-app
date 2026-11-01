@@ -3,7 +3,7 @@ use crate::domain::Instrument;
 use crate::domain::{time::current_unix_time, MarketKind, Venue};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::warn;
 pub(crate) fn parse_hyperliquid(
     instrument: Instrument,
     value: &Value,
@@ -76,7 +76,7 @@ pub(crate) async fn resolve_hyperliquid_spot(
     {
         Ok(client) => client,
         Err(error) => {
-            warn!(%error, %fallback, "could not build Hyperliquid metadata client; using configured spot fallback");
+            warn!(symbol = instrument.symbol(), venue = "hyperliquid", market = "spot", %error, %fallback, "could not build Hyperliquid metadata client; using configured spot fallback");
             return fallback;
         }
     };
@@ -88,22 +88,22 @@ pub(crate) async fn resolve_hyperliquid_spot(
     {
         Ok(response) => response,
         Err(error) => {
-            warn!(%error, %fallback, "Hyperliquid spot metadata unavailable; using configured spot fallback");
+            warn!(symbol = instrument.symbol(), venue = "hyperliquid", market = "spot", %error, %fallback, "Hyperliquid spot metadata unavailable; using configured spot fallback");
             return fallback;
         }
     };
     let metadata = match response.json::<Value>().await {
         Ok(metadata) => metadata,
         Err(error) => {
-            warn!(%error, %fallback, "invalid Hyperliquid spot metadata; using configured spot fallback");
+            warn!(symbol = instrument.symbol(), venue = "hyperliquid", market = "spot", %error, %fallback, "invalid Hyperliquid spot metadata; using configured spot fallback");
             return fallback;
         }
     };
     let Some(spot_coin) = hyperliquid_spot_coin(instrument, &metadata) else {
-        warn!(%fallback, "Hyperliquid base/USDC market missing from metadata; using configured fallback");
+        warn!(symbol = instrument.symbol(), venue = "hyperliquid", market = "spot", %fallback, "Hyperliquid base/USDC market missing from metadata; using configured fallback");
         return fallback;
     };
-    info!(%spot_coin, "resolved Hyperliquid spot market");
+    tracing::debug!(symbol = instrument.symbol(), venue = "hyperliquid", market = "spot", %spot_coin, "spot market resolved");
     spot_coin
 }
 

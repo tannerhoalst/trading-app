@@ -54,6 +54,22 @@ impl Adapter {
         }
     }
 
+    const fn venue(self) -> &'static str {
+        match self {
+            Self::BybitSpot | Self::BybitPerpetual => "bybit",
+            Self::Okx => "okx",
+            Self::Hyperliquid => "hyperliquid",
+        }
+    }
+
+    const fn market(self) -> &'static str {
+        match self {
+            Self::BybitSpot => "spot",
+            Self::BybitPerpetual => "perpetual",
+            Self::Okx | Self::Hyperliquid => "spot_perpetual",
+        }
+    }
+
     fn url(self, ctx: &MarketContext) -> &str {
         match self {
             Self::BybitSpot => &ctx.aggregation.bybit_spot_ws_url,
@@ -89,7 +105,8 @@ impl Adapter {
 
 /// Run all non-Binance public feeds and publish the normalized aggregate once per configured tick.
 pub async fn start_aggregate_streams(ctx: Arc<MarketContext>) {
-    info!(
+    debug!(
+        symbol = %ctx.binance.symbol,
         venues = "binance,bybit,okx,hyperliquid",
         "Starting aggregate market-data streams"
     );
@@ -134,11 +151,8 @@ async fn run_adapter_forever(ctx: Arc<MarketContext>, adapter: Adapter) {
             break;
         }
         let connected_at = Instant::now();
-        if let Err(error) =
-            run_adapter_connection(&ctx, adapter, &hyperliquid_spot, &mut shutdown_rx).await
-        {
-            warn!(venue = adapter.name(), %error, "aggregate market-data stream disconnected");
-        }
+        let result =
+            run_adapter_connection(&ctx, adapter, &hyperliquid_spot, &mut shutdown_rx).await;
         if shutdown_requested(&shutdown_rx) {
             break;
         }
@@ -146,6 +160,9 @@ async fn run_adapter_forever(ctx: Arc<MarketContext>, adapter: Adapter) {
             >= Duration::from_secs(ctx.aggregation.reconnect_reset_after_secs);
         if stable {
             reconnect_delay_ms = base_delay_ms;
+        }
+        if let Err(error) = result {
+            warn!(event = "feed.disconnected", symbol = %ctx.binance.symbol, venue = adapter.venue(), market = adapter.market(), feed = "market_data", retry_ms = reconnect_delay_ms, %error, "market-data stream disconnected");
         }
         let delay = tokio::time::sleep(Duration::from_millis(reconnect_delay_ms));
         tokio::pin!(delay);
@@ -193,8 +210,9 @@ async fn run_adapter_connection(
             .map_err(|error| error.to_string())?;
     }
     info!(
-        venue = adapter.name(),
-        "aggregate market-data stream connected"
+        event = "feed.connected", symbol = %ctx.binance.symbol,
+        venue = adapter.venue(), market = adapter.market(), feed = "market_data",
+        "market-data stream connected"
     );
 
     let mut heartbeat =
@@ -421,9 +439,10 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
             .set(snapshot.oi_weighted_perp_price);
         if !announced {
             info!(
+                event = "market.ready", symbol = %ctx.binance.symbol,
                 perp_venues = snapshot.perp_venue_count,
                 open_interest_venues = snapshot.open_interest_venue_count,
-                "Aggregate market indicators are live"
+                "aggregate indicators ready"
             );
             announced = true;
         }

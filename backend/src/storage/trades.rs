@@ -764,6 +764,7 @@ impl DataStorage {
         *last_error.write() = Some(error.to_string());
     }
 
+    /// Count one market's storage without traversing the nested namespace for other pairs.
     pub fn dir_size_bytes(path: &Path) -> u64 {
         let mut total: u64 = 0;
         let entries = match fs::read_dir(path) {
@@ -772,6 +773,9 @@ impl DataStorage {
         };
 
         for entry in entries.flatten() {
+            if entry.file_name() == "markets" {
+                continue;
+            }
             let entry_path = entry.path();
             if entry_path.is_dir() {
                 total = total.saturating_add(Self::dir_size_bytes(&entry_path));

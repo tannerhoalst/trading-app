@@ -105,8 +105,8 @@ export class ChartRenderer {
 		};
 		this.indicators = {
 			cvd: new OpenInterestCvdRenderer(indicatorOptions),
-			funding: new FundingIndicator(indicatorOptions),
-			premium: new PremiumIndicator(indicatorOptions)
+			premium: new PremiumIndicator(indicatorOptions),
+			funding: new FundingIndicator(indicatorOptions)
 		};
 
 		// Rendering state
@@ -437,8 +437,8 @@ export class ChartRenderer {
 		// Render each panel
 		this.renderPricePanel(ctx);
 		this.renderIndicatorPanel(ctx, 'cvd');
-		this.renderIndicatorPanel(ctx, 'funding');
 		this.renderIndicatorPanel(ctx, 'premium');
+		this.renderIndicatorPanel(ctx, 'funding');
 
 		// Copy to main canvas (atomic operation prevents flicker)
 		this.ctx.clearRect(0, 0, this.width, this.height);
@@ -573,7 +573,7 @@ export class ChartRenderer {
 		ctx.fillText(label, 8, panel.y + 8);
 		const sampleCount = Math.min(current?.sampleCount ?? 0, ROLLING_BAND_WINDOW);
 		const cycleLabel = isRollingBandReady(current)
-			? 'Anchored VWAP · percentage extremes'
+			? 'Anchored VWAP · outer-band extremes'
 			: sampleCount < ROLLING_BAND_WINDOW
 				? `Anchored VWAP · warming up ${sampleCount.toLocaleString('en-US')}/1,440 candles`
 				: 'Anchored VWAP · waiting for complete history';

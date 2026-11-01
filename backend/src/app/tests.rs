@@ -322,3 +322,52 @@ async fn price_download_waits_for_selection_and_pauses_between_pages() {
     assert_eq!(candles.len(), 2);
     server.abort();
 }
+
+#[tokio::test]
+async fn collection_session_keeps_saved_state_but_resets_live_observations_and_jobs() {
+    use crate::domain::Venue;
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let app = app(directory.path());
+    let market = app.market_context(&TaskSupervisor::new());
+    let previous = market.collection_session(&TaskSupervisor::new());
+    let now = current_unix_time();
+    previous
+        .market_aggregator
+        .lock()
+        .await
+        .update_open_interest(Venue::Binance, 100.0, now);
+    previous.last_open_interest_ts.store(now, Ordering::Relaxed);
+    previous
+        .daily_reconciliation_task_started
+        .store(true, Ordering::Relaxed);
+    *previous.daily_backfill_in_progress.lock().await = true;
+    let next_tasks = TaskSupervisor::new();
+    let next = market.collection_session(&next_tasks);
+    assert!(Arc::ptr_eq(&previous.builder, &next.builder));
+    assert!(Arc::ptr_eq(&previous.buffer, &next.buffer));
+    assert!(Arc::ptr_eq(&previous.storage, &next.storage));
+    assert!(Arc::ptr_eq(
+        &previous.last_daily_backfill,
+        &next.last_daily_backfill
+    ));
+    assert!(!Arc::ptr_eq(
+        &previous.market_aggregator,
+        &next.market_aggregator
+    ));
+    assert!(next
+        .market_aggregator
+        .lock()
+        .await
+        .venue_health(now)
+        .iter()
+        .all(|venue| !venue.open_interest_fresh));
+    assert_eq!(next.last_open_interest_ts.load(Ordering::Relaxed), 0);
+    assert!(!next
+        .daily_reconciliation_task_started
+        .load(Ordering::Relaxed));
+    assert!(!*next.daily_backfill_in_progress.lock().await);
+    next_tasks.trigger();
+    assert!(*next.shutdown_rx.borrow());
+    assert!(!*market.shutdown_rx.borrow());
+}

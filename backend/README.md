@@ -56,8 +56,16 @@ guarantee of higher sustained throughput. The existing release profile enables o
 and Tokio sizes its worker pool from the available CPUs unless `TOKIO_WORKER_THREADS` is overridden.
 No fixed Raspberry Pi CPU count is imposed. Provider request throttles and selected-chart-only history
 downloads apply on every machine. Historical downloads wait for a chart connection and never
-advance automatically to unselected pairs. Live feed collection and persistence remain enabled
-for all configured markets; existing caches are retained.
+advance automatically to unselected pairs. Live collection also waits for selection. Only one pair's
+exchange sockets, REST polling, liquidation subscriptions, and ingest workers run at a time. A switch
+cancels the old network tasks and joins their children before starting the latest selected pair.
+Closing all chart connections stops live collection; a headless process stays idle. Market storage,
+checkpoint restoration, local-history loading, and background persistence initialize once, on the
+first chart connection for that pair. Startup and shutdown do not access an unseen pair's files.
+HTTP health inspection reports `idle` for unopened pairs; data/admin endpoints return HTTP 503 until
+the chart initializes, while admin authentication remains enforced. Inspection never initializes a
+market. Local caches and
+saved chart state remain available. The latest connected chart controls selection with multiple clients.
 
 The optional `deploy/raspberry-pi/config.toml` keeps its separate compact settings. Explicit values
 in existing custom configurations continue to take precedence over generated desktop defaults.
@@ -68,10 +76,33 @@ trades after a short timeout. Real disk-write errors remain visible in logs and 
 
 Spot gap detection uses the trade ID in [Binance's raw trade stream](https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams#trade-streams).
 A quiet interval with consecutive IDs does not trigger recovery. Missing IDs, startup recovery,
-and reconnections still fetch historical trades, including gaps shorter than a second. These
+and reconnections fetch historical trades only for the selected chart, including gaps shorter than a second. These
 recovery jobs restore raw history; authoritative indicator backfill remains separate. Market
 symbols in recovery logs identify which coin is loading. Successful backfill `INFO` messages
-are normal progress reports.
+are normal progress reports. Selection is checked before every raw-trade recovery request/retry and
+legacy open-interest history page. A request already in flight may finish after switching charts;
+unselected recovery skips new requests without blocking live connections or tripping the API breaker.
+
+## Logs
+
+The default compact format uses one line per event and UTC timestamps with millisecond precision.
+Feed lifecycle logs include `event`, `symbol`, `venue`, `market`, and `feed`. Binance and Bybit use
+`spot` or `perpetual`; OKX/Hyperliquid multiplexed streams use `spot_perpetual`. A socket connection
+(`feed.connected`) is distinct from a confirmed subscription (`feed.subscribed`).
+
+`INFO` reports startup, connections, selected-chart changes, and backfill pass summaries. `WARN`
+reports recoverable failures, with retry delay where available. `ERROR` is reserved for failures
+that need attention, such as storage or worker failures. Routine setup, heartbeats, metadata,
+and hourly backfill progress use `DEBUG`. Chart history uses `history.*` events; raw-trade
+recovery uses `recovery.*` events so the two jobs cannot be confused.
+
+Set `monitoring.log_level = "debug"` (or `RUST_LOG=backend=debug`) for detailed diagnostics.
+Set `monitoring.log_format = "json"` for structured ingestion into a log viewer; JSON output and
+redirected terminal logs contain no ANSI color codes. `market.selected`, `collection.started`, and
+`collection.stopped` explain selection and live-session transitions. Idle feeds are explicitly marked
+paused in health details; they do not retain old live-freshness flags. Existing disk data is retained,
+but periods spent on another chart are not collected live. Available historical data fills gaps when
+returning to a pair.
 
 ## Verify
 

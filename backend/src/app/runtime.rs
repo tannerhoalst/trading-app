@@ -31,13 +31,10 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::{
-    api::websocket::{run_ws_server, AppState},
-    api::{admin, http as router},
+    api::websocket::run_ws_server,
     config::{self, Config},
     error::{self, Result},
-    exchanges::binance::start_binance_stream,
-    health::{self, HealthStatus},
-    ingestion::live::start_aggregate_streams,
+    health::HealthStatus,
     storage::DataStorage,
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
@@ -50,16 +47,22 @@ pub(super) fn init_logging(config: &Config) {
 
     let fmt_layer = match config.monitoring.log_format {
         config::LogFormat::Json => tracing_subscriber::fmt::layer()
+            .with_timer(super::logging::UtcMillis)
+            .with_ansi(false)
             .json()
             .with_target(true)
             .with_thread_ids(true)
             .boxed(),
         config::LogFormat::Pretty => tracing_subscriber::fmt::layer()
+            .with_timer(super::logging::UtcMillis)
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
             .pretty()
             .with_target(true)
             .with_thread_ids(true)
             .boxed(),
         config::LogFormat::Compact => tracing_subscriber::fmt::layer()
+            .with_timer(super::logging::UtcMillis)
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
             .compact()
             .with_target(false)
             .with_thread_ids(false)
@@ -138,7 +141,11 @@ pub async fn run() -> Result<()> {
     // Initialize logging
     init_logging(&config);
 
-    tracing::info!("Starting trading backend v{}", env!("CARGO_PKG_VERSION"));
+    tracing::info!(
+        event = "runtime.started",
+        version = env!("CARGO_PKG_VERSION"),
+        "trading backend starting"
+    );
     tracing::info!(
         host = %config.server.host,
         api_port = config.server.port,
@@ -147,89 +154,50 @@ pub async fn run() -> Result<()> {
         "Configuration loaded"
     );
 
-    // Show startup diagnostics
-    tracing::info!("System Diagnostics:");
-    tracing::info!(
-        "  - Memory alert threshold: {} MiB (warning only; no RAM cap or reservation)",
-        config.performance.memory_limit_mb
+    tracing::debug!(
+        event = "runtime.settings",
+        memory_alert_mib = config.performance.memory_limit_mb,
+        channel_capacity = config.performance.channel_buffer_size,
+        storage_batch_size = config.storage.buffer_size,
+        storage_flush_secs = config.storage.flush_interval_secs,
+        health_check_secs = config.monitoring.health_check_interval_secs,
+        metrics_enabled = config.monitoring.metrics_enabled,
+        "runtime settings loaded"
     );
-    tracing::info!(
-        "  - Channel buffer size: {}",
-        config.performance.channel_buffer_size
-    );
-    tracing::info!(
-        "  - Raw-trade queue/write batch: {}; flush interval: {} seconds",
-        config.storage.buffer_size,
-        config.storage.flush_interval_secs
-    );
-    tracing::info!(
-        "  - Health check interval: {} seconds",
-        config.monitoring.health_check_interval_secs
-    );
-    tracing::info!("  - Metrics enabled: {}", config.monitoring.metrics_enabled);
 
     // Initialize metrics
     let metrics_handle = init_metrics(&config)?;
     let lifecycle = TaskSupervisor::new();
     super::monitoring::start_process_memory_monitor(config.performance.memory_limit_mb, &lifecycle);
-    let apps = config
-        .markets
-        .iter()
-        .map(|&instrument| AppContext::for_instrument(&config, instrument))
-        .collect::<Result<Vec<_>>>()?;
-    let app = apps
-        .iter()
-        .find(|app| app.config.binance.symbol == config.binance.symbol)
-        .expect("validated default market");
-
-    // Check initial rate limiter state
-    tracing::info!("Rate Limiter initialized with Binance API limits");
-    let rate_metrics = app.rate_limiter.get_metrics();
-    for (endpoint, current, remaining) in rate_metrics {
-        tracing::debug!(
-            "  Rate limit [{}]: {} used, {} remaining",
-            endpoint,
-            current,
-            remaining
-        );
-    }
-
-    let mut running_markets = Vec::new();
-    let mut ws_markets = std::collections::BTreeMap::new();
     let history_scheduler = crate::history::scheduler::HistoryScheduler::new();
-    for market_app in &apps {
-        let state = AppState {
-            symbol: market_app.config.binance.symbol.clone(),
-            buffer: market_app.buffer.clone(),
-            tx: market_app.live_tx.clone(),
-            open_interest_profile: market_app.open_interest_profile.clone(),
-            shutdown_rx: lifecycle.subscribe(),
-            max_lag_events: market_app.config.server.ws_lag_disconnect_threshold,
-        };
-        let _ = ws_markets.insert(state.symbol.clone(), state);
-        running_markets.push(
-            start_market(
-                market_app,
-                &lifecycle,
-                metrics_handle.clone(),
-                history_scheduler.clone(),
-            )
-            .await?,
-        );
-    }
+    let markets = super::registry::MarketRegistry::new(
+        config.clone(),
+        lifecycle.clone(),
+        metrics_handle.clone(),
+        history_scheduler.clone(),
+    );
+    lifecycle.graceful_service(
+        "selected-market collection",
+        super::collection::run(
+            markets.clone(),
+            history_scheduler.clone(),
+            lifecycle.clone(),
+        ),
+    );
     let app_state = crate::api::websocket::MarketStates {
         default_symbol: config.binance.symbol.clone(),
-        markets: Arc::new(ws_markets),
+        markets: markets.clone(),
         history_scheduler,
+        shutdown_rx: lifecycle.subscribe(),
     };
 
     // Start metrics server if enabled
     if let Some(handle) = metrics_handle.clone() {
-        let host = app.config.server.host.clone();
-        let port = app.config.monitoring.metrics_port;
-        let token = app.config.security.metrics_token.clone();
+        let host = config.server.host.clone();
+        let port = config.monitoring.metrics_port;
+        let token = config.security.metrics_token.clone();
         let shutdown_rx = lifecycle.subscribe();
-        let tls = app.config.security.tls_paths();
+        let tls = config.security.tls_paths();
         let handle = tokio::spawn(run_metrics_server(
             handle,
             host,
@@ -243,44 +211,13 @@ pub async fn run() -> Result<()> {
 
     // Start HTTP API server with health and admin endpoints
     {
-        let health_manager = app.health_manager.clone();
-        let server_config = app.config.server.clone();
-        let admin_token = app.config.security.admin_token.clone();
-        let tls = app.config.security.tls_paths();
-        let metrics_collector = app.metrics.clone();
-        let storage = app.storage.clone();
+        let server_config = config.server.clone();
+        let tls = config.security.tls_paths();
         let shutdown_rx = lifecycle.subscribe();
-
-        let market_routes = apps
-            .iter()
-            .map(|market| {
-                (
-                    market.config.binance.symbol.clone(),
-                    market.metrics.clone(),
-                    market.storage.clone(),
-                    market.health_manager.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
+        let http_markets = markets.clone();
         let handle = tokio::spawn(async move {
-            use axum::Router;
             use tower_http::services::{ServeDir, ServeFile};
-
-            let mut app = Router::new()
-                .nest(
-                    "/api",
-                    router::create_api_router_with_metrics(metrics_collector, storage.clone()),
-                )
-                .merge(health::health_routes(health_manager))
-                .nest("/admin", admin::admin_routes(storage, admin_token));
-
-            for (symbol, metrics, storage, health) in market_routes {
-                app = app.nest(
-                    &format!("/api/markets/{symbol}"),
-                    router::create_api_router_with_metrics(metrics, storage),
-                );
-                app = app.nest(&format!("/markets/{symbol}"), health::health_routes(health));
-            }
+            let mut app = http_markets.http_routes();
 
             if let Some(frontend_dir) = server_config.frontend_dir.as_ref() {
                 let index = frontend_dir.join("index.html");
@@ -315,9 +252,9 @@ pub async fn run() -> Result<()> {
     }
 
     // Start WebSocket server for frontend
-    let ws_host = app.config.server.host.clone();
-    let ws_port = app.config.server.ws_port;
-    let ws_tls = app.config.security.tls_paths();
+    let ws_host = config.server.host.clone();
+    let ws_port = config.server.ws_port;
+    let ws_tls = config.security.tls_paths();
     let handle = tokio::spawn(run_ws_server(app_state.clone(), ws_host, ws_port, ws_tls));
     lifecycle.register("frontend WebSocket server", handle);
 
@@ -327,12 +264,13 @@ pub async fn run() -> Result<()> {
         result = wait_for_shutdown_signal() => result,
         () = super::lifecycle::wait_for_shutdown(&mut shutdown) => Ok(()),
     };
-    tracing::info!("Shutting down gracefully...");
+    tracing::info!(event = "runtime.stopping", "trading backend shutting down");
     lifecycle.trigger();
     lifecycle.join().await;
     let mut save_error = None;
-    for ((market, persistence), app) in running_markets.iter().zip(&apps) {
-        if let Err(error) = persistence.save(market).await {
+    for ready in markets.initialized() {
+        let app = &ready.app;
+        if let Err(error) = ready.persistence.save(&ready.market).await {
             tracing::error!(symbol = %app.config.binance.symbol, %error, "failed to persist final market state");
             save_error = Some(error);
         }
@@ -356,7 +294,7 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
-async fn start_market(
+pub(super) async fn start_market(
     app: &AppContext,
     lifecycle: &TaskSupervisor,
     metrics_handle: Option<PrometheusHandle>,
@@ -365,6 +303,10 @@ async fn start_market(
     Arc<super::market::MarketContext>,
     Arc<super::persistence::Persistence>,
 )> {
+    app.spot_fetcher
+        .restrict_history_to(history_scheduler.clone());
+    app.futures_fetcher
+        .restrict_history_to(history_scheduler.clone());
     let market = app.market_context(lifecycle);
     let restored = crate::history::bootstrap::restore_local(&market).await?;
     tracing::info!(symbol = %app.config.binance.symbol, restored, "restored locally saved market history");
@@ -431,17 +373,6 @@ async fn start_market(
         });
         lifecycle.register("persistence and metrics", handle);
     }
-
-    lifecycle.register(
-        "Binance streams",
-        tokio::spawn(start_binance_stream(market.clone())),
-    );
-
-    let aggregate_ctx = market.clone();
-    let handle = tokio::spawn(async move {
-        start_aggregate_streams(aggregate_ctx).await;
-    });
-    lifecycle.register("aggregate streams", handle);
 
     let history = crate::history::backfill::run(market.clone(), history_scheduler);
     if market

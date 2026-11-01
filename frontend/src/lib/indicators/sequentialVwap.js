@@ -10,18 +10,28 @@ const validBar = (bar) =>
 	bar.high >= Math.max(bar.open, bar.close) &&
 	bar.low <= Math.min(bar.open, bar.close);
 
-// Signed percentage distance from the warmed rolling mean, independent of band width.
-function deviationScores(bar) {
-	if (!isRollingBandReady(bar.rollingBands)) return null;
-	const center = bar.rollingBands?.vwap;
-	if (!Number.isFinite(center) || center <= 0) return null;
-	const open = ((bar.open - center) / center) * 100,
-		close = ((bar.close - center) / center) * 100;
-	if (!Number.isFinite(open) || !Number.isFinite(close)) return null;
-	return { open, close, red: Math.max(open, close), teal: close };
+function readyBands(bar) {
+	const bands = bar.rollingBands;
+	return isRollingBandReady(bands) &&
+		Number.isFinite(bands.vwap) &&
+		bands.vwap > 0 &&
+		Number.isFinite(bands.upperBand) &&
+		Number.isFinite(bands.lowerBand) &&
+		bands.lowerBand <= bands.vwap &&
+		bands.upperBand >= bands.vwap
+		? bands
+		: null;
 }
 
-/** One active VWAP per color. Every candle is processed once against the pre-reset anchor. */
+function accumulate(accumulator, source, volume) {
+	const weight = accumulator.weight + volume;
+	accumulator.mean = accumulator.weight
+		? accumulator.mean + (source - accumulator.mean) * (volume / weight)
+		: source;
+	accumulator.weight = weight;
+}
+
+/** One anchor per consecutive outer-band excursion; its wick extreme can develop live. */
 export function calculateSequentialVwaps(
 	bars,
 	{ barCount = bars.length, closedBarCount = barCount } = {}
@@ -40,121 +50,150 @@ export function calculateSequentialVwaps(
 		weight: 0,
 		mean: null,
 		seen: false,
-		lastTriggerIndex: null,
-		marker: null,
-		previousSegment: null
+		run: null
 	}));
 	let globalHigh = -Infinity,
 		globalLow = Infinity;
 	for (let index = 0; index < barCount; index++) {
 		const bar = bars[index];
-		const scores = validBar(bar) ? deviationScores(bar) : null;
-		if (scores) {
-			globalHigh = Math.max(globalHigh, scores.red);
-			globalLow = Math.min(globalLow, scores.teal);
+		const valid = validBar(bar);
+		const bands = valid ? readyBands(bar) : null;
+		if (bands) {
+			globalHigh = Math.max(globalHigh, bar.high);
+			globalLow = Math.min(globalLow, bar.low);
 		}
 		for (const state of states) {
-			if (!validBar(bar)) {
+			const red = state.side === 'red';
+			const extreme = red ? bar?.high : bar?.low;
+			const outside = Boolean(
+				bands && (red ? extreme > bands.upperBand : extreme < bands.lowerBand)
+			);
+			const moreExtreme = (value, reference) => (red ? value > reference : value < reference);
+			if (!outside && state.run) {
+				if (state.run.marker) state.run.marker.confirmationIndex = index;
+				state.run = null;
+			}
+			if (!valid) {
 				if (state.segment) {
 					state.segment.endReason = 'gap';
 					state.segment.closedAtIndex = index;
-					state.segment = null;
-					state.weight = 0;
-					state.mean = null;
 				}
-				state.lastTriggerIndex = null;
-				state.previousSegment = null;
+				state.segment = null;
+				state.weight = 0;
+				state.mean = null;
 				continue;
 			}
-			if (!state.segment && !scores) continue;
-			const red = state.side === 'red';
+			if (!state.segment && !bands) continue;
 			const source = red ? redPriceSource(bar) : tealPriceSource(bar);
-			const priorVwap = state.mean;
-			const combinedWeight = state.weight + bar.volume;
-			const currentVwap = state.segment
-				? state.mean + (source - state.mean) * (bar.volume / combinedWeight)
-				: source;
-			const anchorScore = state.segment?.deviationScore ?? null;
-			const exceeds = (value) =>
-				red ? value > Math.max(0, anchorScore) : value < Math.min(0, anchorScore);
-			const openBreak = red && state.segment && scores && exceeds(scores.open);
-			const closeBreak = state.segment && scores && exceeds(scores.close);
-			const triggered = Boolean(openBreak || closeBreak);
-			const replaceRun = triggered && state.lastTriggerIndex === index - 1;
-			if (!state.segment || triggered) {
-				const previousAnchorIndex = replaceRun
-					? state.marker.previousAnchorIndex
-					: (state.segment?.anchorIndex ?? null);
-				const reason = state.segment ? 'deviation-record' : state.seen ? 'gap-reseed' : 'seed';
-				if (replaceRun) {
-					// Move the single anchor for this run; the preceding line continues to it.
-					state.segment.anchorIndex = index;
-					if (state.previousSegment) {
-						state.previousSegment.endIndex = index - 1;
-						state.previousSegment.closedAtIndex = index;
-					}
-				} else {
-					state.previousSegment = state.segment;
-					if (state.segment) {
-						// The trigger candle belongs exclusively to the replacement segment.
-						state.segment.endReason = 'restarted';
-						state.segment.closedAtIndex = index;
-					}
-					state.segment = {
-						side: state.side,
-						anchorIndex: index,
-						endIndex: index,
-						endReason: null,
-						closedAtIndex: null
-					};
-					segments.push(state.segment);
-				}
-				state.segment.deviationScore = scores[state.side];
-				state.weight = bar.volume;
-				state.mean = source;
-				state.seen = true;
+			if (!state.segment) {
+				state.segment = {
+					side: state.side,
+					anchorIndex: index,
+					endIndex: index,
+					endReason: null,
+					closedAtIndex: null,
+					extremePrice: extreme,
+					outside
+				};
+				segments.push(state.segment);
 				const marker = {
 					side: state.side,
 					index,
 					price: source,
-					reason,
-					previousAnchorIndex,
-					trigger: openBreak
-						? closeBreak
-							? 'open-and-close'
-							: 'open'
-						: closeBreak
-							? 'close'
-							: null,
-					priorVwap,
-					currentVwap,
-					anchorScore,
-					deviationScore: scores[state.side],
-					status: index < closedBarCount ? 'confirmed' : 'live'
+					extremePrice: extreme,
+					reason: state.seen ? 'gap-reseed' : 'seed',
+					previousAnchorIndex: null,
+					priorVwap: null,
+					referenceVwap: null,
+					confirmationIndex: outside ? null : index
 				};
-				if (replaceRun) Object.assign(state.marker, marker);
-				else {
-					state.marker = marker;
-					markers.push(marker);
+				markers.push(marker);
+				state.seen = true;
+				state.weight = bar.volume;
+				state.mean = source;
+				if (outside) {
+					state.run = {
+						extreme,
+						previousSegment: null,
+						replacement: state.segment,
+						marker,
+						weight: 0,
+						mean: null
+					};
 				}
-			} else {
-				state.weight = combinedWeight;
-				state.mean = currentVwap;
+				continue;
 			}
+
+			let replaced = false;
+			if (outside) {
+				state.run ??= {
+					extreme: red ? -Infinity : Infinity,
+					previousSegment: state.segment,
+					replacement: null,
+					marker: null,
+					weight: state.weight,
+					mean: state.mean
+				};
+				const run = state.run;
+				const priorVwap = run.mean;
+				// Continue the pre-excursion VWAP independently of any developing replacement.
+				accumulate(run, source, bar.volume);
+				if (moreExtreme(extreme, run.extreme)) {
+					run.extreme = extreme;
+					if (!run.previousSegment || moreExtreme(extreme, run.mean)) {
+						if (!run.replacement) {
+							run.replacement = {
+								side: state.side,
+								anchorIndex: index,
+								endIndex: index,
+								endReason: null,
+								closedAtIndex: null,
+								extremePrice: extreme,
+								outside
+							};
+							segments.push(run.replacement);
+							run.marker = {
+								side: state.side,
+								reason: 'outer-band',
+								previousAnchorIndex: run.previousSegment.anchorIndex,
+								confirmationIndex: null
+							};
+							markers.push(run.marker);
+						}
+						state.segment = run.replacement;
+						state.segment.anchorIndex = index;
+						state.segment.extremePrice = extreme;
+						if (run.previousSegment) {
+							run.previousSegment.endIndex = index - 1;
+							run.previousSegment.closedAtIndex = index;
+							run.previousSegment.endReason = 'restarted';
+						}
+						Object.assign(run.marker, {
+							index,
+							price: source,
+							extremePrice: extreme,
+							priorVwap: run.previousSegment ? priorVwap : null,
+							referenceVwap: run.previousSegment ? run.mean : null
+						});
+						state.weight = bar.volume;
+						state.mean = source;
+						replaced = true;
+					}
+				}
+			}
+			if (!replaced) accumulate(state, source, bar.volume);
 			state.segment.endIndex = index;
-			state.lastTriggerIndex = triggered ? index : null;
 		}
 	}
-	// Rebuild from the retained anchors, including the old line extended through discarded starts.
+	// Rebuild nonoverlapping lines from retained anchors after each excursion's anchor moves.
 	const visibleAnchors = new Set();
 	for (const segment of segments) {
 		const red = segment.side === 'red';
 		segment.candleCount = segment.endIndex - segment.anchorIndex + 1;
 		const globalExtreme =
+			segment.outside &&
 			segment.endReason === null &&
-			(red
-				? segment.deviationScore > 0 && segment.deviationScore === globalHigh
-				: segment.deviationScore < 0 && segment.deviationScore === globalLow);
+			segment.extremePrice === (red ? globalHigh : globalLow);
 		segment.visibilityReason =
 			segment.candleCount >= MIN_VISIBLE_VWAP_CANDLES
 				? 'minimum-duration'
@@ -164,18 +203,20 @@ export function calculateSequentialVwaps(
 		segment.visible = segment.visibilityReason !== null;
 		if (segment.visible) visibleAnchors.add(`${segment.side}:${segment.anchorIndex}`);
 		const values = red ? redVwap : tealVwap;
-		let weight = 0,
-			mean = 0;
+		const accumulator = { weight: 0, mean: null };
 		for (let index = segment.anchorIndex; index <= segment.endIndex; index++) {
 			const bar = bars[index];
-			const source = red ? redPriceSource(bar) : tealPriceSource(bar);
-			weight += bar.volume;
-			mean += (source - mean) * (bar.volume / weight);
-			values[index] = mean;
+			accumulate(accumulator, red ? redPriceSource(bar) : tealPriceSource(bar), bar.volume);
+			values[index] = accumulator.mean;
 		}
 	}
-	for (const marker of markers)
+	for (const marker of markers) {
 		marker.visible = visibleAnchors.has(`${marker.side}:${marker.index}`);
+		marker.status =
+			marker.confirmationIndex !== null && marker.confirmationIndex < closedBarCount
+				? 'confirmed'
+				: 'live';
+	}
 	markers.sort((a, b) => a.index - b.index || a.side.localeCompare(b.side));
 	return {
 		segments,

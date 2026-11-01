@@ -98,6 +98,38 @@ impl DailyReconciliationSettings {
 }
 
 impl MarketContext {
+    /// Start a fresh live session while retaining the market's saved chart and storage state.
+    pub(crate) fn collection_session(&self, tasks: &super::lifecycle::TaskSupervisor) -> Self {
+        let mut session = Self::new(MarketContextArgs {
+            builder: self.builder.clone(),
+            buffer: self.buffer.clone(),
+            storage: self.storage.clone(),
+            futures_storage: self.futures_storage.clone(),
+            live_tx: self.live_tx.clone(),
+            open_interest_profile: self.open_interest_profile.clone(),
+            metrics: self.metrics.clone(),
+            health: self.health.clone(),
+            api_breaker: self.api_breaker.clone(),
+            rate_limiter: self.rate_limiter.clone(),
+            spot_fetcher: self.spot_fetcher.clone(),
+            futures_fetcher: self.futures_fetcher.clone(),
+            // Do not publish cached live quotes/OI as fresh after returning to a chart.
+            market_aggregator: Arc::new(Mutex::new(MarketAggregator::new(
+                self.aggregation.stale_after_secs,
+                self.aggregation.open_interest_stale_after_secs,
+            ))),
+            binance: self.binance.clone(),
+            aggregation: self.aggregation.clone(),
+            persist_raw_trades: self.persist_raw_trades,
+            daily_reconciliation_settings: self.daily_reconciliation_settings.clone(),
+            pipeline_buffer_size: self.pipeline_buffer_size,
+            tasks: tasks.clone(),
+            shutdown_rx: tasks.subscribe(),
+        });
+        session.last_daily_backfill = self.last_daily_backfill.clone();
+        session
+    }
+
     pub fn new(args: MarketContextArgs) -> Self {
         let MarketContextArgs {
             builder,

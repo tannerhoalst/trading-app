@@ -4,7 +4,7 @@ use crate::metrics::{MetricsCollector, PerfTimer};
 use crate::storage::StoredTrade;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -52,6 +52,7 @@ struct BinanceHistoricalTrade {
 
 /// Historical data fetcher with circuit breaker protection
 pub struct HistoricalDataFetcher {
+    history_scheduler: OnceLock<crate::history::scheduler::HistoryScheduler>,
     circuit_breaker: Arc<CircuitBreaker>,
     metrics: Arc<MetricsCollector>,
     client: reqwest::Client,
@@ -91,11 +92,37 @@ impl HistoricalDataFetcher {
                 reqwest::Client::new()
             });
         Self {
+            history_scheduler: OnceLock::new(),
             circuit_breaker,
             metrics,
             client,
             api_base_url,
             market,
+        }
+    }
+
+    pub(crate) fn restrict_history_to(
+        &self,
+        scheduler: crate::history::scheduler::HistoryScheduler,
+    ) {
+        assert!(
+            self.history_scheduler.set(scheduler).is_ok(),
+            "history policy already configured"
+        );
+    }
+
+    pub(crate) fn history_allowed(&self, symbol: &str) -> bool {
+        self.history_scheduler.get().is_none_or(|scheduler| {
+            crate::domain::Instrument::from_symbol(symbol)
+                .is_some_and(|market| scheduler.is_selected(market))
+        })
+    }
+
+    pub(crate) fn require_history_selection(&self, symbol: &str) -> Result<()> {
+        if self.history_allowed(symbol) {
+            Ok(())
+        } else {
+            Err(TradingError::HistoryNotSelected(symbol.to_owned()))
         }
     }
 
@@ -232,7 +259,7 @@ impl HistoricalDataFetcher {
             limit
         );
 
-        let binance_trades = self.fetch_trades_url(&url).await?;
+        let binance_trades = self.fetch_trades_url(symbol, &url).await?;
 
         let mut trades = Vec::with_capacity(binance_trades.len());
         for trade in binance_trades {
@@ -261,7 +288,7 @@ impl HistoricalDataFetcher {
             end_time
         );
 
-        let binance_trades = self.fetch_trades_url(&url).await?;
+        let binance_trades = self.fetch_trades_url(symbol, &url).await?;
 
         tracing::debug!(
             "Fetched {} historical trades from {} to {}",
@@ -289,14 +316,20 @@ impl HistoricalDataFetcher {
             symbol,
             from_id
         );
-        self.fetch_trades_url(&url).await
+        self.fetch_trades_url(symbol, &url).await
     }
 
-    async fn fetch_trades_url(&self, url: &str) -> Result<Vec<BinanceHistoricalTrade>> {
+    async fn fetch_trades_url(
+        &self,
+        symbol: &str,
+        url: &str,
+    ) -> Result<Vec<BinanceHistoricalTrade>> {
         let mut retry_delay = INITIAL_RETRY_DELAY;
         for attempt in 1..=MAX_REQUEST_ATTEMPTS {
+            self.require_history_selection(symbol)?;
             self.wait_for_request_slot().await;
             let start = std::time::Instant::now();
+            self.require_history_selection(symbol)?;
             let response = match self.client.get(url).send().await {
                 Ok(response) => response,
                 Err(error)
@@ -372,12 +405,14 @@ impl HistoricalDataFetcher {
             return Err(TradingError::DataGap(gap_start, gap_end));
         }
 
-        tracing::info!(
+        tracing::debug!(
+            event = "recovery.started",
             symbol,
-            "Filling data gap of {} ms from {} to {}",
-            gap_duration_ms,
-            gap_start,
-            gap_end
+            venue = "binance",
+            gap_ms = gap_duration_ms,
+            from_ms = gap_start,
+            to_ms = gap_end,
+            "raw-trade recovery started"
         );
 
         // Fetch historical data to fill the gap
@@ -404,12 +439,10 @@ impl HistoricalDataFetcher {
                 Ok(trades) => {
                     all_trades.extend(trades);
                 }
+                Err(e @ TradingError::HistoryNotSelected(_)) => return Err(e),
                 Err(e) => {
-                    tracing::error!(
-                        "Failed to fetch batch from {} to {}: {}",
-                        current_start,
-                        current_end,
-                        e
+                    tracing::warn!(
+                        event = "recovery.failed", symbol, venue = "binance", from_ms = current_start, to_ms = current_end, error = %e, "raw-trade batch failed"
                     );
 
                     // If we hit rate limit, wait and retry
@@ -429,9 +462,12 @@ impl HistoricalDataFetcher {
         }
 
         tracing::info!(
-            "Backfilled {} trades for the last {} hours",
-            all_trades.len(),
-            hours
+            event = "recovery.fetched",
+            symbol,
+            venue = "binance",
+            trades = all_trades.len(),
+            hours,
+            "raw-trade recovery fetched"
         );
 
         Ok(all_trades)
@@ -453,6 +489,108 @@ mod tests {
                 break;
             }
             request.extend_from_slice(&buffer[..read]);
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_history_only_requests_the_selected_market() {
+        use crate::domain::Instrument::{Bitcoin, Ethena};
+        use crate::history::scheduler::HistoryScheduler;
+        for market in [MarketKind::Spot, MarketKind::Futures] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let scheduler = HistoryScheduler::new();
+            let breaker = Arc::new(CircuitBreaker::new("selection-test"));
+            let fetcher = HistoricalDataFetcher::new(
+                market,
+                breaker.clone(),
+                Arc::new(MetricsCollector::new()),
+                format!("http://{address}"),
+            );
+            fetcher.restrict_history_to(scheduler.clone());
+            assert!(matches!(
+                fetcher.fetch_historical_trades("ENAUSDT", 1000, 2000).await,
+                Err(TradingError::HistoryNotSelected(_))
+            ));
+            let btc = scheduler.select(Bitcoin);
+            assert!(matches!(
+                fetcher.fetch_historical_trades("ENAUSDT", 1000, 2000).await,
+                Err(TradingError::HistoryNotSelected(_))
+            ));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                    .await
+                    .is_err()
+            );
+            let ena = scheduler.select(Ethena);
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_request(&mut stream).await;
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]").await.unwrap();
+            });
+            assert!(fetcher
+                .fetch_historical_trades("ENAUSDT", 1000, 2000)
+                .await
+                .unwrap()
+                .is_empty());
+            server.await.unwrap();
+            drop(ena);
+            assert!(!fetcher.history_allowed("ENAUSDT"));
+            assert!(fetcher.history_allowed("BTCUSDT"));
+            drop(btc);
+            assert!(!fetcher.history_allowed("BTCUSDT"));
+            assert_eq!(breaker.metrics().failed_requests, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn changing_charts_stops_raw_history_pagination_and_retries() {
+        use crate::domain::Instrument::{Bitcoin, Ethena};
+        use crate::history::scheduler::HistoryScheduler;
+        for retry in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let scheduler = HistoryScheduler::new();
+            let _btc = scheduler.select(Bitcoin);
+            let breaker = Arc::new(CircuitBreaker::new("selection-test"));
+            let fetcher = HistoricalDataFetcher::new(
+                MarketKind::Spot,
+                breaker.clone(),
+                Arc::new(MetricsCollector::new()),
+                format!("http://{address}"),
+            );
+            fetcher.restrict_history_to(scheduler.clone());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_request(&mut stream).await;
+                let ena = scheduler.select(Ethena);
+                let body = if retry {
+                    String::new()
+                } else {
+                    serde_json::to_string(&(0..1000).map(|id|
+                        serde_json::json!({"a":id,"p":"100","q":"1","T":1000,"m":false})
+                    ).collect::<Vec<_>>()).unwrap()
+                };
+                let status = if retry {
+                    "503 Service Unavailable"
+                } else {
+                    "200 OK"
+                };
+                let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                stream.write_all(response.as_bytes()).await.unwrap();
+                (ena, listener)
+            });
+            assert!(matches!(
+                fetcher.fetch_historical_trades("BTCUSDT", 1000, 2000).await,
+                Err(TradingError::HistoryNotSelected(_))
+            ));
+            let (_ena, listener) = server.await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(breaker.metrics().failed_requests, 0);
         }
     }
 

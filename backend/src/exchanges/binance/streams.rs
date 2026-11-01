@@ -20,7 +20,7 @@ pub(super) async fn start_enhanced_spot_stream(
             None => match connection_manager.connect().await {
                 Ok(stream) => (stream, false),
                 Err(e) => {
-                    error!("[SPOT] Failed to connect: {}", e);
+                    warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", error = %e, "market-data connection failed");
                     match connection_manager.handle_reconnection().await {
                         Ok(outcome) => {
                             if !outcome.gap_trades.is_empty() {
@@ -36,7 +36,7 @@ pub(super) async fn start_enhanced_spot_stream(
                                 }
                             }
                             pending_stream = Some(outcome.stream);
-                            info!("[SPOT] Reconnection successful");
+
                             trigger_previous_day_reconciliation(
                                 ctx.clone(),
                                 trade_pipeline.clone(),
@@ -45,7 +45,7 @@ pub(super) async fn start_enhanced_spot_stream(
                             .await;
                         }
                         Err(err) => {
-                            error!("[SPOT] Reconnection failed: {}", err);
+                            warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", error = %err, "market-data connection failed");
                             pending_stream = None;
                         }
                     }
@@ -54,7 +54,6 @@ pub(super) async fn start_enhanced_spot_stream(
             },
         };
 
-        info!("[SPOT] Connected to Binance trade stream");
         ctx.metrics.set_connection_count(1.0);
 
         if !reused_stream {
@@ -65,28 +64,20 @@ pub(super) async fn start_enhanced_spot_stream(
                 let gap = current_time.saturating_sub(state.last_trade_timestamp);
 
                 if gap >= 1000 {
-                    info!(
-                        "[SPOT] Detected gap of {} ms, filling with historical data",
-                        gap
-                    );
-                    match connection_manager
+                    // Recovery failures are logged by the connection manager.
+                    if let Ok(trades) = connection_manager
                         .fill_gap(state.last_trade_timestamp, current_time)
                         .await
                     {
-                        Ok(trades) => {
-                            if let Some(last_ts) = process_historical_trades(
-                                &ctx,
-                                &trade_pipeline,
-                                trades,
-                                TradeIngestPolicy::backfill(),
-                            )
-                            .await
-                            {
-                                connection_manager.update_last_trade(last_ts).await;
-                            }
-                        }
-                        Err(e) => {
-                            error!("[SPOT] Failed to fill gap: {}", e);
+                        if let Some(last_ts) = process_historical_trades(
+                            &ctx,
+                            &trade_pipeline,
+                            trades,
+                            TradeIngestPolicy::backfill(),
+                        )
+                        .await
+                        {
+                            connection_manager.update_last_trade(last_ts).await;
                         }
                     }
                 }
@@ -141,7 +132,7 @@ pub(super) async fn start_enhanced_spot_stream(
                         Some(Ok(Message::Ping(payload))) => {
                             ctx.metrics.record_ws_message("spot_ping");
                             if let Err(e) = write.send(Message::Pong(payload)).await {
-                                error!("Error sending SPOT pong: {}", e);
+                                warn!(event = "feed.heartbeat_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", error = %e, "market-data heartbeat failed");
                                 ctx.metrics.record_ws_error("spot", "pong_failed");
                                 break;
                             }
@@ -152,17 +143,17 @@ pub(super) async fn start_enhanced_spot_stream(
                                 .store(current_unix_time(), Ordering::Relaxed);
                         }
                         Some(Ok(Message::Close(frame))) => {
-                            warn!("SPOT stream closed: {:?}", frame);
+                            debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", ?frame, "market-data stream closed by peer");
                             ctx.metrics.record_ws_error("spot", "connection_closed");
                             break;
                         }
                         Some(Err(e)) => {
-                            error!("WebSocket error on SPOT stream: {}", e);
+                            warn!(event = "feed.read_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", error = %e, "market-data read failed");
                             ctx.metrics.record_ws_error("spot", &e.to_string());
                             break;
                         }
                         None => {
-                            warn!("SPOT stream ended");
+                            debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", "market-data stream ended");
                             ctx.metrics.record_ws_error("spot", "stream_ended");
                             break;
                         }
@@ -172,7 +163,7 @@ pub(super) async fn start_enhanced_spot_stream(
 
                 // Periodic health check
                 _ = health_check_interval.tick() => {
-                    debug!("[SPOT] Performing health check");
+                    debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", "checking feed health");
                     let now = current_unix_time();
                     let last_ping = ctx.last_spot_ping_ts.load(Ordering::Relaxed);
                     let last_pong = ctx.last_spot_pong_ts.load(Ordering::Relaxed);
@@ -194,8 +185,7 @@ pub(super) async fn start_enhanced_spot_stream(
                     ctx.last_spot_ping_ts.store(now, Ordering::Relaxed);
                     // The connection is implicitly healthy if we're still receiving messages
                     let state = connection_manager.get_state().await;
-                    debug!("[SPOT] Connection uptime: {} seconds, trades processed: {}",
-                        state.uptime_seconds(), state.trades_processed);
+                    debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", uptime_secs = state.uptime_seconds(), trades_processed = state.trades_processed, "feed status");
                 }
             }
         }
@@ -203,10 +193,9 @@ pub(super) async fn start_enhanced_spot_stream(
         ctx.metrics.set_connection_count(0.0);
 
         if is_shutdown(&shutdown_rx) {
-            info!("[SPOT] Stream stopped");
+            debug!(event = "feed.stopped", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", "market-data stream stopped");
             break;
         }
-        warn!("[SPOT] Disconnected from Binance stream");
 
         // Handle reconnection
         match connection_manager.handle_reconnection().await {
@@ -224,7 +213,7 @@ pub(super) async fn start_enhanced_spot_stream(
                     }
                 }
                 pending_stream = Some(outcome.stream);
-                info!("[SPOT] Reconnection successful");
+
                 trigger_previous_day_reconciliation(
                     ctx.clone(),
                     trade_pipeline.clone(),
@@ -233,7 +222,7 @@ pub(super) async fn start_enhanced_spot_stream(
                 .await;
             }
             Err(e) => {
-                error!("[SPOT] Reconnection failed: {}", e);
+                warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", error = %e, "market-data connection failed");
                 pending_stream = None;
             }
         }
@@ -291,6 +280,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                     Ok(oi) => {
                         if consecutive_failures > 0 {
                             info!(
+                                symbol = %ctx_handle.binance.symbol, venue = "binance", market = "perpetual",
                                 failed_attempts = consecutive_failures,
                                 "open-interest polling recovered"
                             );
@@ -313,13 +303,14 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                 break;
                             }
                         }
-                        debug!("[OI API] {} BTC", oi);
+                        debug!(symbol = %ctx_handle.binance.symbol, venue = "binance", market = "perpetual", open_interest_base = oi, "open interest received");
                     }
                     Err(e) => {
                         consecutive_failures = consecutive_failures.saturating_add(1);
                         let stale_for = last_success.elapsed();
                         if stale_for >= Duration::from_millis(OPEN_INTEREST_STALE_MS) {
                             warn!(
+                                symbol = %ctx_handle.binance.symbol, venue = "binance", market = "perpetual",
                                 failed_attempts = consecutive_failures,
                                 stale_for_ms = stale_for.as_millis() as u64,
                                 error = %e,
@@ -327,6 +318,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                             );
                         } else {
                             debug!(
+                                symbol = %ctx_handle.binance.symbol, venue = "binance", market = "perpetual",
                                 failed_attempts = consecutive_failures,
                                 error = %e,
                                 "transient open-interest poll failure; the next scheduled poll will retry"
@@ -348,20 +340,18 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
             None => match connection_manager.connect().await {
                 Ok(stream) => stream,
                 Err(e) => {
-                    error!("[FUTURES] Failed to connect: {}", e);
+                    warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", error = %e, "market-data connection failed");
                     match connection_manager.handle_reconnection().await {
                         Ok(outcome) => {
                             if !outcome.gap_trades.is_empty() {
                                 debug!(
-                                    "[FUTURES] Gap trades ({}) ignored for futures stream",
-                                    outcome.gap_trades.len()
+                                    symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", trades = outcome.gap_trades.len(), "raw recovery omitted from live analytics"
                                 );
                             }
                             pending_stream = Some(outcome.stream);
-                            info!("[FUTURES] Reconnection successful");
                         }
                         Err(err) => {
-                            error!("[FUTURES] Reconnection failed: {}", err);
+                            warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", error = %err, "market-data connection failed");
                             pending_stream = None;
                         }
                     }
@@ -370,7 +360,6 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
             },
         };
 
-        info!("[FUTURES] Connected to Binance stream");
         ctx.metrics.set_connection_count(2.0); // Both spot and futures connected
         let ping_interval_secs = connection_manager.ping_interval_secs().max(1);
         let health_check_interval = tokio::time::interval(Duration::from_secs(ping_interval_secs));
@@ -426,7 +415,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                 Some(Ok(Message::Ping(payload))) => {
                                     ctx.metrics.record_ws_message("futures_ping");
                                     if let Err(e) = write.send(Message::Pong(payload)).await {
-                                        error!("Error sending FUTURES pong: {}", e);
+                                        warn!(event = "feed.heartbeat_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", error = %e, "market-data heartbeat failed");
                                         ctx.metrics.record_ws_error("futures", "pong_failed");
                                         break;
                                     }
@@ -437,17 +426,17 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                         .store(current_unix_time(), Ordering::Relaxed);
                                 }
                                 Some(Ok(Message::Close(frame))) => {
-                                    warn!("FUTURES stream closed: {:?}", frame);
+                                    debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", ?frame, "market-data stream closed by peer");
                                     ctx.metrics.record_ws_error("futures", "connection_closed");
                                     break;
                                 }
                                 Some(Err(e)) => {
-                                    error!("WebSocket error on FUTURES stream: {}", e);
+                                    warn!(event = "feed.read_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", error = %e, "market-data read failed");
                                     ctx.metrics.record_ws_error("futures", &e.to_string());
                                     break;
                                 }
                                 None => {
-                                    warn!("FUTURES stream ended");
+                                    debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", "market-data stream ended");
                                     ctx.metrics.record_ws_error("futures", "stream_ended");
                                     break;
                                 }
@@ -456,7 +445,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                         }
 
                 _ = health_check_interval.tick() => {
-                    debug!("[FUTURES] Performing health check");
+                    debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", "checking feed health");
                     let now = current_unix_time();
                     let last_ping = ctx.last_futures_ping_ts.load(Ordering::Relaxed);
                     let last_pong = ctx.last_futures_pong_ts.load(Ordering::Relaxed);
@@ -478,8 +467,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                     ctx.last_futures_ping_ts
                         .store(now, Ordering::Relaxed);
                     let state = connection_manager.get_state().await;
-                    debug!("[FUTURES] Connection uptime: {} seconds, trades processed: {}",
-                        state.uptime_seconds(), state.trades_processed);
+                    debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", uptime_secs = state.uptime_seconds(), trades_processed = state.trades_processed, "feed status");
                 }
             }
         }
@@ -487,25 +475,22 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
         ctx.metrics.set_connection_count(1.0); // Only spot connected
 
         if is_shutdown(&shutdown_rx) {
-            info!("[FUTURES] Stream stopped");
+            debug!(event = "feed.stopped", symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", "market-data stream stopped");
             break;
         }
-        warn!("[FUTURES] Disconnected from Binance stream");
 
         // Handle reconnection
         match connection_manager.handle_reconnection().await {
             Ok(outcome) => {
                 if !outcome.gap_trades.is_empty() {
                     debug!(
-                        "[FUTURES] Gap trades ({}) ignored for futures stream",
-                        outcome.gap_trades.len()
+                        symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", trades = outcome.gap_trades.len(), "raw recovery omitted from live analytics"
                     );
                 }
                 pending_stream = Some(outcome.stream);
-                info!("[FUTURES] Reconnection successful");
             }
             Err(e) => {
-                error!("[FUTURES] Reconnection failed: {}", e);
+                warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", error = %e, "market-data connection failed");
                 pending_stream = None;
                 // Continue loop to retry
             }

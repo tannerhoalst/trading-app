@@ -264,19 +264,19 @@ test('white funding and premium traces retain their signed fills', async ({ page
 		};
 	});
 	expect(pixels.middle.white).toBeGreaterThan(0);
-	expect(pixels.middle.red).toBe(0);
-	expect(pixels.middle.cyan).toBeGreaterThan(0);
-	expect(pixels.bottom.red).toBeGreaterThan(0);
+	expect(pixels.bottom.red).toBe(0);
+	expect(pixels.bottom.cyan).toBeGreaterThan(0);
+	expect(pixels.middle.red).toBeGreaterThan(0);
 	expect(pixels.bottom.white).toBeGreaterThan(0);
 	const labels = await page.evaluate(() => window.paneLabels);
 	for (const name of ['Open Interest', 'Funding Rate', 'Premium Index'])
 		expect(labels.some(({ text }) => text === name)).toBe(true);
 	expect(labels.some(({ text }) => text === 'Tape Speed')).toBe(false);
 	expect(labels.find(({ text }) => text === 'Open Interest').y).toBeLessThan(
-		labels.find(({ text }) => text === 'Funding Rate').y
-	);
-	expect(labels.find(({ text }) => text === 'Funding Rate').y).toBeLessThan(
 		labels.find(({ text }) => text === 'Premium Index').y
+	);
+	expect(labels.find(({ text }) => text === 'Premium Index').y).toBeLessThan(
+		labels.find(({ text }) => text === 'Funding Rate').y
 	);
 	const before = await image(page);
 	connections[0].send(
@@ -416,12 +416,12 @@ test('black axes, signed premium fill and deviation percentages render together'
 		const height = canvas.height / dpr;
 		const ctx = canvas.getContext('2d');
 		const priceHeight = Math.floor(height * 0.73);
-		const premiumTop = priceHeight + 2 * Math.floor(height * 0.09);
+		const premiumTop = priceHeight + Math.floor(height * 0.09);
 		const pixels = ctx.getImageData(
 			0,
 			premiumTop * dpr,
 			(width - 80) * dpr,
-			canvas.height - premiumTop * dpr
+			Math.floor(height * 0.09) * dpr
 		).data;
 		let cyan = 0,
 			red = 0,
@@ -574,7 +574,7 @@ test('only rolling bands remain in settings, show warmup counts and survive time
 	expect(errors).toEqual([]);
 });
 
-test('sequential VWAPs show one live restart circle per color and confirm it at candle close', async ({
+test('sequential VWAPs follow wick extremes and confirm only when the outside group ends', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
@@ -607,15 +607,10 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 		};
 	});
 	const { connections, errors } = await setup(page);
-	const payload = historical(100, 8000);
+	const payload = historical(100, 10000);
 	for (const [i, row] of payload.data.entries()) {
-		row.candle = {
-			open: 100,
-			high: Math.floor(i / 5) % 2 ? 108 : 112,
-			low: 90,
-			close: 100,
-			volume: 10
-		};
+		const center = Math.floor(i / 5) % 2 ? 106 : 94;
+		row.candle = { open: center, high: center + 1, low: center - 1, close: center, volume: 10 };
 		delete row.trade_delta;
 	}
 	connections[0].send(JSON.stringify({ ...payload, data: payload.data.slice(0, 1000) }));
@@ -630,10 +625,10 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 	connections[0].send(JSON.stringify(payload));
 	await expect
 		.poll(() => page.evaluate(() => window.vwapLabels))
-		.toContain('Anchored VWAP · percentage extremes');
-	for (const [color, prices, withdrawClose] of [
-		['#d02030', { open: 100, high: 112, low: 90, close: 111, volume: 10 }, 99],
-		['#2596be', { open: 100, high: 110, low: 88, close: 89, volume: 10 }, 101]
+		.toContain('Anchored VWAP · outer-band extremes');
+	for (const [color, prices, inside] of [
+		['#d02030', { open: 100, high: 130, low: 99, close: 100, volume: 10 }, { high: 110 }],
+		['#2596be', { open: 100, high: 101, low: 70, close: 100, volume: 10 }, { low: 90 }]
 	]) {
 		for (const row of payload.data.slice(-5)) row.candle = { ...prices };
 		connections[0].send(JSON.stringify(payload));
@@ -648,53 +643,59 @@ test('sequential VWAPs show one live restart circle per color and confirm it at 
 				color
 			)
 		).toBe(false);
-		for (const row of payload.data.slice(-5)) row.candle.close = withdrawClose;
+		// Closing inside the band does not remove an outside wick.
+		const beforeCorrection = await image(page);
+		for (const row of payload.data.slice(-5)) row.candle.close = color === '#d02030' ? 99 : 101;
+		connections[0].send(JSON.stringify(payload));
+		await expect.poll(() => image(page)).not.toBe(beforeCorrection);
+		expect(
+			await page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color), color)
+		).toHaveLength(1);
+		for (const row of payload.data.slice(-5)) Object.assign(row.candle, inside);
 		connections[0].send(JSON.stringify(payload));
 		await expect
 			.poll(() =>
-				page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color).length, color)
+				page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color), color)
 			)
-			.toBe(0);
+			.toHaveLength(0);
 	}
-	// A deep open that rebounds by the close must not create a cyan anchor.
-	const beforeOpenOnly = await image(page);
 	for (const row of payload.data.slice(-5))
-		row.candle = { open: 80, high: 110, low: 70, close: 101, volume: 10 };
+		row.candle = { open: 100, high: 101, low: 70, close: 100, volume: 10 };
+	const append = (prices) => {
+		for (let i = 0; i < 5; i++)
+			payload.data.push({
+				candle_open_time: start + payload.data.length * 60000,
+				candle: { open: 100, high: 101, low: 99, close: 100, volume: 10, ...prices }
+			});
+	};
+	append({ low: 75 });
 	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => image(page)).not.toBe(beforeOpenOnly);
 	await expect
-		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be').length))
-		.toBe(0);
-	for (const row of payload.data.slice(-5))
-		row.candle = { open: 100, high: 110, low: 88, close: 89, volume: 10 };
-	payload.data.push({
-		candle_open_time: start + 8000 * 60000,
-		candle: { open: 100, high: 110, low: 90, close: 100, volume: 10 }
-	});
+		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be')))
+		.toHaveLength(1);
+	const previousCyanX = await page.evaluate(
+		() => window.vwapCircles.find((c) => c.color === '#2596be').x
+	);
+	for (const row of payload.data.slice(-5)) row.candle.low = 65;
+	connections[0].send(JSON.stringify(payload));
+	await expect
+		.poll(() => page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be')?.x))
+		.toBeGreaterThan(previousCyanX);
+	expect(
+		await page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be'))
+	).toHaveLength(1);
+	expect(
+		await page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be').filled)
+	).toBe(false);
+	append({});
+	connections[0].send(JSON.stringify(payload));
+	append({}); // The first inside candle is now closed.
 	connections[0].send(JSON.stringify(payload));
 	await expect
 		.poll(() =>
 			page.evaluate(() => window.vwapCircles.some((c) => c.color === '#2596be' && c.filled))
 		)
 		.toBe(true);
-	// A more negative deviation on the adjacent candle replaces the group's earlier cyan circle.
-	const previousCyanX = await page.evaluate(
-		() => window.vwapCircles.find((c) => c.color === '#2596be').x
-	);
-	payload.data.at(-1).candle = { open: 100, high: 110, low: 84, close: 85, volume: 10 };
-	connections[0].send(JSON.stringify(payload));
-	await expect
-		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be')))
-		.toHaveLength(1);
-	await expect
-		.poll(() => page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be')?.x))
-		.toBeGreaterThan(previousCyanX);
-	expect(
-		await page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be').filled)
-	).toBe(false);
-	expect(
-		await page.evaluate(() => window.vwapLabels.some((t) => /SETUP|Historical VWAP/.test(t)))
-	).toBe(false);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('sequential-vwap-circles.png') });
 });

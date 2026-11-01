@@ -9,7 +9,7 @@ use tokio::time::{sleep, timeout, Instant};
 use tokio_tungstenite::{
     connect_async, tungstenite::protocol::Message, MaybeTlsStream, WebSocketStream,
 };
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use crate::error::TradingError;
 use crate::exchanges::binance::history::HistoricalDataFetcher;
@@ -255,11 +255,19 @@ impl ConnectionManager {
         }
     }
 
+    fn market(&self) -> &str {
+        match self.name.as_str() {
+            "SPOT" => "spot",
+            "FUTURES" => "perpetual",
+            name => name,
+        }
+    }
+
     /// Establishes a WebSocket connection with timeout
     pub async fn connect(
         &self,
     ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, TradingError> {
-        info!("[{}] Attempting to connect to {}", self.name, self.url);
+        debug!(event = "feed.connecting", symbol = %self.symbol, venue = "binance", market = self.market(), feed = "trades", "market-data stream connecting");
 
         let connect_future = connect_async(&self.url);
         let (ws_stream, _) = timeout(
@@ -275,7 +283,7 @@ impl ConnectionManager {
         })?
         .map_err(|e| TradingError::WebSocketError(format!("Connection failed: {}", e)))?;
 
-        info!("[{}] Successfully connected", self.name);
+        info!(event = "feed.connected", symbol = %self.symbol, venue = "binance", market = self.market(), feed = "trades", "market-data stream connected");
         Ok(ws_stream)
     }
 
@@ -292,14 +300,15 @@ impl ConnectionManager {
         from_timestamp: u64,
         to_timestamp: u64,
     ) -> Result<Vec<StoredTrade>, TradingError> {
-        if from_timestamp >= to_timestamp {
+        if from_timestamp >= to_timestamp || !self.historical_fetcher.history_allowed(&self.symbol)
+        {
             return Ok(Vec::new());
         }
 
         let (effective_from, gap_duration) = {
             let mut state = self.state.write().await;
             if state.filling_gap {
-                debug!("[{}] Skipping gap fill: already in progress", self.name);
+                debug!(symbol = %self.symbol, venue = "binance", market = self.market(), "raw-trade recovery already in progress");
                 return Ok(Vec::new());
             }
 
@@ -309,13 +318,14 @@ impl ConnectionManager {
             }
 
             if effective_from >= to_timestamp {
-                debug!("[{}] Skipping gap fill: already covered", self.name);
+                debug!(symbol = %self.symbol, venue = "binance", market = self.market(), "raw-trade recovery already covered");
                 return Ok(Vec::new());
             }
 
             let gap_duration = to_timestamp.saturating_sub(effective_from);
             if gap_duration > self.config.max_backfill_window_ms {
                 state.last_gap_fill_end = state.last_gap_fill_end.max(to_timestamp);
+                warn!(event = "recovery.gap_unrecoverable", symbol = %self.symbol, venue = "binance", market = self.market(), gap_ms = gap_duration, max_gap_ms = self.config.max_backfill_window_ms, "raw-trade gap exceeds recovery window");
                 return Err(TradingError::DataGap(effective_from, to_timestamp));
             }
 
@@ -323,12 +333,7 @@ impl ConnectionManager {
             (effective_from, gap_duration)
         };
 
-        info!(
-            "[{}] Filling data gap: {} ms ({:.1} seconds)",
-            self.name,
-            gap_duration,
-            gap_duration as f64 / 1000.0
-        );
+        debug!(event = "recovery.started", symbol = %self.symbol, venue = "binance", market = self.market(), gap_ms = gap_duration, "raw-trade recovery started");
 
         let result = if gap_duration < 300000 {
             // Less than 5 minutes
@@ -365,8 +370,15 @@ impl ConnectionManager {
         }
 
         match &result {
-            Ok(trades) => info!("[{}] Gap filled with {} trades", self.name, trades.len()),
-            Err(e) => error!("[{}] Failed to fill gap: {}", self.name, e),
+            Ok(trades) => {
+                debug!(event = "recovery.fetched", symbol = %self.symbol, venue = "binance", market = self.market(), trades = trades.len(), "raw trades fetched")
+            }
+            Err(TradingError::HistoryNotSelected(_)) => {
+                debug!(symbol = %self.symbol, "raw-trade recovery paused: chart not selected")
+            }
+            Err(e) => {
+                warn!(event = "recovery.failed", symbol = %self.symbol, venue = "binance", market = self.market(), error = %e, "raw-trade recovery failed")
+            }
         }
 
         result
@@ -383,10 +395,7 @@ impl ConnectionManager {
             (delay, state.last_trade_timestamp, attempts)
         };
 
-        warn!(
-            "[{}] Reconnection attempt #{} in {} ms. Last trade: {}",
-            self.name, attempts, delay, last_timestamp
-        );
+        warn!(event = "feed.reconnecting", symbol = %self.symbol, venue = "binance", market = self.market(), feed = "trades", attempt = attempts, retry_ms = delay, "market-data stream reconnecting");
 
         // Wait before reconnecting
         sleep(Duration::from_millis(delay)).await;
@@ -403,27 +412,10 @@ impl ConnectionManager {
         };
         let mut gap_trades = Vec::new();
 
-        if gap >= 1000 {
-            // Gap larger than 1 second
-            info!(
-                "[{}] Detected data gap of {} ms, fetching historical data",
-                self.name, gap
-            );
-
-            // Fill the gap
-            match self.fill_gap(last_timestamp, current_time).await {
-                Ok(trades) => {
-                    info!(
-                        "[{}] Successfully filled gap with {} trades",
-                        self.name,
-                        trades.len()
-                    );
-                    gap_trades = trades;
-                }
-                Err(e) => {
-                    error!("[{}] Failed to fill data gap: {}", self.name, e);
-                    // Continue anyway, we'll have a gap but at least we're connected
-                }
+        if gap >= 1000 && self.historical_fetcher.history_allowed(&self.symbol) {
+            // Failures are logged by fill_gap; keep the live socket usable regardless.
+            if let Ok(trades) = self.fill_gap(last_timestamp, current_time).await {
+                gap_trades = trades;
             }
         }
 
@@ -435,10 +427,7 @@ impl ConnectionManager {
         // Reset attempt counter if we've been stable for long enough
         if previous_uptime >= self.config.reset_after_seconds {
             state.reconnect_attempts = 0;
-            info!(
-                "[{}] Stable connection achieved ({}s uptime), reset reconnect counter",
-                self.name, previous_uptime
-            );
+            debug!(symbol = %self.symbol, venue = "binance", market = self.market(), uptime_secs = previous_uptime, "reconnect counter reset");
         }
 
         Ok(ReconnectionOutcome {
@@ -475,10 +464,10 @@ impl ConnectionManager {
     ) -> bool {
         let ping_data = vec![0u8; 8]; // Simple ping payload
         if let Err(e) = write.send(Message::Ping(ping_data.into())).await {
-            error!("[{}] Failed to send ping: {}", self.name, e);
+            warn!(event = "feed.heartbeat_failed", symbol = %self.symbol, venue = "binance", market = self.market(), feed = "trades", error = %e, "market-data heartbeat failed");
             return false;
         }
-        debug!("[{}] Sent ping for health check", self.name);
+        debug!(symbol = %self.symbol, venue = "binance", market = self.market(), "market-data heartbeat sent");
         true
     }
 }

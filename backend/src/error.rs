@@ -10,6 +10,9 @@ pub enum TradingError {
     #[error("Storage error: {0}")]
     StorageError(#[from] std::io::Error),
 
+    #[error("history paused for unselected market {0}")]
+    HistoryNotSelected(String),
+
     #[error("API error: {0}")]
     ApiError(String),
 

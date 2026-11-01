@@ -330,7 +330,7 @@ async fn poll_premium(
                 }
             }
             Err(error) => {
-                tracing::warn!(venue = venue.as_str(), %error, "premium poll failed; stale price pairs will expire")
+                tracing::warn!(event = "premium.poll_failed", symbol = %ctx.binance.symbol, venue = venue.as_str(), market = "perpetual", %error, "premium poll failed; stale price pairs will expire")
             }
         }
     }
@@ -359,7 +359,7 @@ async fn poll_funding(
                 state.lock().await.funding.insert(venue, observation);
             }
             Err(error) => {
-                tracing::warn!(venue = venue.as_str(), %error, "funding poll failed; stale observations will expire")
+                tracing::warn!(event = "funding.poll_failed", symbol = %ctx.binance.symbol, venue = venue.as_str(), market = "perpetual", %error, "funding poll failed; stale observations will expire")
             }
         }
     }
@@ -387,11 +387,11 @@ async fn liquidation_stream(
             state.connections.remove(&venue);
             state.sample(current_unix_time());
         }
-        if let Err(error) = result {
-            tracing::warn!(venue = venue.as_str(), %error, "liquidation feed disconnected");
-        }
         if started.elapsed() > Duration::from_secs(300) {
             delay = 1;
+        }
+        if let Err(error) = result {
+            tracing::warn!(event = "feed.disconnected", symbol = %ctx.binance.symbol, venue = venue.as_str(), market = "perpetual", feed = "liquidations", retry_ms = delay * 1000, %error, "market-data stream disconnected");
         }
         tokio::select! { _ = shutdown.changed() => break, _ = tokio::time::sleep(Duration::from_secs(delay)) => {} }
         delay = (delay * 2).min(60);
@@ -469,7 +469,7 @@ async fn liquidation_connection(
                         if acknowledged && !subscribed {
                             subscribed = true;
                             state.connections.insert(venue, now);
-                            tracing::info!(venue = venue.as_str(), "liquidation feed subscribed");
+                            tracing::info!(event = "feed.subscribed", symbol = %ctx.binance.symbol, venue = venue.as_str(), market = "perpetual", feed = "liquidations", "market-data subscription acknowledged");
                         }
                         state.sample(now);
                         for event in parse_liquidations(ctx.binance.instrument(), venue, &value, contract_base) {

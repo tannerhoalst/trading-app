@@ -105,6 +105,8 @@ pub(super) async fn fetch_open_interest_history(
             .call(|| async {
                 let timer = PerfTimer::new("binance_api_open_interest_hist");
                 let start = Instant::now();
+                ctx.futures_fetcher
+                    .require_history_selection(&ctx.binance.symbol)?;
                 let response = ctx
                     .futures_fetcher
                     .http_client()
@@ -320,7 +322,10 @@ pub(super) async fn backfill_open_interest_range(
                 }
             }
         }
-        Err(e) => warn!("[FUTURES] Failed to backfill open interest: {}", e),
+        Err(TradingError::HistoryNotSelected(_)) => {}
+        Err(e) => {
+            warn!(event = "recovery.failed", symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", error = %e, "open-interest recovery failed")
+        }
     }
 }
 
@@ -350,6 +355,9 @@ pub(super) fn spawn_open_interest_backfill_monitor(
                     break;
                 }
 
+                if !ctx.futures_fetcher.history_allowed(&ctx.binance.symbol) {
+                    continue;
+                }
                 let now = current_unix_time();
                 let last_update = ctx.last_open_interest_ts.load(Ordering::Relaxed);
                 if last_update != 0 && now.saturating_sub(last_update) < OPEN_INTEREST_STALE_MS {

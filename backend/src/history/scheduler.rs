@@ -18,6 +18,19 @@ impl HistoryScheduler {
         }
     }
 
+    pub(crate) fn is_selected(&self, instrument: Instrument) -> bool {
+        self.charts
+            .borrow()
+            .last()
+            .is_some_and(|(_, market)| *market == instrument)
+    }
+
+    pub(crate) fn observe_selection(&self) -> SelectionObserver {
+        SelectionObserver {
+            charts: self.charts.subscribe(),
+        }
+    }
+
     /// A connection owns its selection until it disconnects, including across early errors.
     pub(crate) fn select(&self, instrument: Instrument) -> ChartSelection {
         let token = Arc::new(());
@@ -25,8 +38,9 @@ impl HistoryScheduler {
             charts.push((token.clone(), instrument));
         });
         tracing::info!(
+            event = "market.selected",
             symbol = instrument.symbol(),
-            "historical downloads selected by chart"
+            "market selected by chart"
         );
         ChartSelection {
             scheduler: self.clone(),
@@ -39,6 +53,27 @@ impl HistoryScheduler {
             scheduler: self.clone(),
             instrument,
         }
+    }
+}
+
+/// Observe the same chart selection used by historical downloads without taking a download slot.
+pub(crate) struct SelectionObserver {
+    charts: watch::Receiver<Vec<(Arc<()>, Instrument)>>,
+}
+
+impl SelectionObserver {
+    pub(crate) fn selected(&mut self) -> Option<Instrument> {
+        self.charts
+            .borrow_and_update()
+            .last()
+            .map(|(_, instrument)| *instrument)
+    }
+
+    pub(crate) async fn changed(&mut self) {
+        self.charts
+            .changed()
+            .await
+            .expect("selection owner is alive");
     }
 }
 

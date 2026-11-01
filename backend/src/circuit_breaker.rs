@@ -192,6 +192,12 @@ impl CircuitBreaker {
                 self.record_success();
                 Ok(result)
             }
+            Err(e @ TradingError::HistoryNotSelected(_)) => {
+                // A local scheduling decision is neither an exchange failure nor a success.
+                let mut state = self.state.write();
+                state.half_open_requests = state.half_open_requests.saturating_sub(1);
+                Err(e)
+            }
             Err(e) => {
                 self.record_failure();
                 Err(e)
@@ -278,6 +284,30 @@ impl CircuitBreaker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn deselected_history_does_not_fail_or_exhaust_half_open_probes() {
+        let cb = CircuitBreaker::with_config(
+            "selection",
+            CircuitBreakerConfig {
+                failure_threshold: 1,
+                timeout_duration: Duration::ZERO,
+                half_open_max_requests: 1,
+                ..CircuitBreakerConfig::default()
+            },
+        );
+        cb.record_failure();
+        for _ in 0..3 {
+            let result: Result<()> = cb
+                .call(|| async { Err(TradingError::HistoryNotSelected("ENAUSDT".into())) })
+                .await;
+            assert!(matches!(result, Err(TradingError::HistoryNotSelected(_))));
+            assert_eq!(cb.current_state(), CircuitState::HalfOpen);
+        }
+        assert_eq!(cb.metrics().failed_requests, 1);
+        assert_eq!(cb.metrics().successful_requests, 0);
+        assert_eq!(cb.metrics().rejected_requests, 0);
+    }
 
     #[tokio::test]
     async fn test_circuit_breaker_transitions() {

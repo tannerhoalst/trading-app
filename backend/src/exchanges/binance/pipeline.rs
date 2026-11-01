@@ -30,7 +30,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                             let raw_trade = match serde_json::from_value::<SpotTrade>(value) {
                                 Ok(raw_trade) => raw_trade,
                                 Err(err) => {
-                                    warn!("[SPOT] Invalid trade payload: {}", err);
+                                    warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "spot", error = %err, "invalid trade payload");
                                     ctx_decode.metrics.record_ws_error("spot", "invalid_trade_parse");
                                     continue;
                                 }
@@ -39,7 +39,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                             let trade = match Trade::try_from(raw_trade) {
                                 Ok(trade) => trade,
                                 Err(err) => {
-                                    warn!("[SPOT] Invalid trade payload: {}", err);
+                                    warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "spot", error = %err, "invalid trade payload");
                                     ctx_decode.metrics.record_ws_error("spot", "invalid_trade_parse");
                                     continue;
                                 }
@@ -74,7 +74,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                 msg = decoded_rx.recv() => {
                     let Some(envelope) = msg else { break; };
                     if !envelope.trade.is_valid() {
-                        warn!("[SPOT] Invalid trade data received");
+                        warn!(event = "feed.invalid_data", symbol = %ctx_validate.binance.symbol, venue = "binance", market = "spot", "invalid trade data");
                         ctx_validate.metrics.record_ws_error("spot", "invalid_trade_data");
                         continue;
                     }
@@ -87,8 +87,8 @@ pub(super) fn spawn_spot_trade_pipeline(
                         if let Some((last_ts, current_ts)) = envelope.trade_id.and_then(|id| {
                             sequence.observe(id, envelope.trade.timestamp)
                         }) {
-                            warn!(symbol = %ctx_validate.binance.symbol, last_ts, current_ts,
-                                "[SPOT] Missing trade IDs detected; recovering raw history");
+                            warn!(event = "feed.gap", symbol = %ctx_validate.binance.symbol, venue = "binance", market = "spot", last_ts, current_ts,
+                                recovery_enabled = ctx_validate.spot_fetcher.history_allowed(&ctx_validate.binance.symbol), "missing trade IDs detected");
                             let ctx_handle = ctx_validate.clone();
                             let pipeline_handle = pipeline_handle.clone();
                             ctx_handle.tasks.clone().spawn("Binance worker", async move {
@@ -96,7 +96,9 @@ pub(super) fn spawn_spot_trade_pipeline(
                                     detect_and_fill_gap(&ctx_handle, &pipeline_handle, last_ts, current_ts)
                                         .await
                                 {
-                                    error!(symbol = %ctx_handle.binance.symbol, %error, "failed to fill spot trade gap");
+                                    if !matches!(error, TradingError::HistoryNotSelected(_)) {
+                                        warn!(event = "recovery.failed", symbol = %ctx_handle.binance.symbol, venue = "binance", market = "spot", %error, "raw-trade recovery failed");
+                                    }
                                 }
                             });
                         }
@@ -314,7 +316,7 @@ pub(super) fn spawn_futures_trade_pipeline(
                     let raw_trade = match serde_json::from_value::<PerpTrade>(value) {
                         Ok(raw_trade) => raw_trade,
                         Err(err) => {
-                            warn!("[FUTURES] Invalid trade payload: {}", err);
+                            warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "perpetual", error = %err, "invalid trade payload");
                             ctx_decode.metrics.record_ws_error("futures", "invalid_trade_parse");
                             continue;
                         }
@@ -322,7 +324,7 @@ pub(super) fn spawn_futures_trade_pipeline(
                     let trade = match Trade::try_from(raw_trade) {
                         Ok(trade) => trade,
                         Err(err) => {
-                            warn!("[FUTURES] Invalid trade payload: {}", err);
+                            warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "perpetual", error = %err, "invalid trade payload");
                             ctx_decode.metrics.record_ws_error("futures", "invalid_trade_parse");
                             continue;
                         }

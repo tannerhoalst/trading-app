@@ -278,7 +278,7 @@ async fn publish(
 
 pub(crate) async fn run(ctx: Arc<MarketContext>, scheduler: HistoryScheduler) {
     let pass = scheduler.begin(ctx.binance.instrument());
-    tracing::info!(symbol = %ctx.binance.symbol, "historical fill waiting for this chart to be selected");
+    tracing::debug!(event = "history.waiting", symbol = %ctx.binance.symbol, "chart backfill waiting for selection");
     if ctx.daily_reconciliation_settings.indicator_backfill_enabled {
         ctx.health.update_component(
             "indicator_backfill",
@@ -411,9 +411,9 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
         publish(&ctx, &files, start, end).await;
         let local_hours = complete_local_hours(&ctx.buffer.lock().await.get_all_data());
         tracing::info!(
-            symbol = %ctx.binance.symbol,
+            event = "history.started", symbol = %ctx.binance.symbol,
             cached_files = files.len(),
-            "backfilling fourteen displayed days plus hidden CVD warmup; live collection continues"
+            "chart backfill started; live collection continues"
         );
         let mut failures = SourceFailures::new(sources.len());
         let mut failed_requests = 0;
@@ -497,15 +497,15 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
             if changed {
                 let _slot = pass.acquire().await;
                 publish(&ctx, &files, start, end).await;
-                tracing::info!(
-                    symbol = %ctx.binance.symbol,
+                tracing::debug!(
+                    event = "history.progress", symbol = %ctx.binance.symbol,
                     hour_start_ms = hour,
                     cached_files = files.len(),
                     "available indicator backfill files loaded for hour"
                 );
             }
         }
-        tracing::info!(symbol = %ctx.binance.symbol, cached_files = files.len(), missing_archives, failed_requests, "indicator backfill pass finished; retrying missing/newly published hours in 15 minutes");
+        tracing::info!(event = "history.pass_completed", symbol = %ctx.binance.symbol, cached_files = files.len(), missing_archives, failed_requests, retry_secs = 900, "chart backfill pass completed");
         let complete = failed_requests == 0 && missing_archives == 0;
         ctx.health.update_component_with_metrics("indicator_backfill",
             if complete { crate::health::HealthStatus::Healthy } else { crate::health::HealthStatus::Degraded },

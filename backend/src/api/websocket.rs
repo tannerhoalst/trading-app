@@ -31,7 +31,8 @@ const CLIENT_SEND_TIMEOUT_MS: u64 = 500;
 #[derive(Clone)]
 pub struct MarketStates {
     pub default_symbol: String,
-    pub markets: Arc<std::collections::BTreeMap<String, AppState>>,
+    pub(crate) markets: crate::app::registry::MarketRegistry,
+    pub(crate) shutdown_rx: watch::Receiver<bool>,
     pub(crate) history_scheduler: crate::history::scheduler::HistoryScheduler,
 }
 
@@ -49,7 +50,7 @@ pub async fn run_ws_server(state: MarketStates, host: String, port: u16, tls: Op
     let addr = format!("{host}:{port}")
         .parse()
         .expect("Invalid WebSocket bind address");
-    let mut shutdown_rx = state.markets[&state.default_symbol].shutdown_rx.clone();
+    let mut shutdown_rx = state.shutdown_rx.clone();
     let handle = Handle::new();
     let shutdown_handle = handle.clone();
     let shutdown_task = tokio::spawn(async move {
@@ -88,14 +89,35 @@ async fn handle_ws(
     Query(query): Query<MarketQuery>,
 ) -> axum::response::Response {
     let symbol = query.symbol.as_deref().unwrap_or(&states.default_symbol);
-    let Some(state) = states.markets.get(symbol).cloned() else {
+    if !states.markets.contains(symbol) {
         return (StatusCode::BAD_REQUEST, "unsupported market symbol").into_response();
-    };
-    let available_symbols = states.markets.keys().cloned().collect();
-    ws.on_upgrade(move |socket| async move {
-        // Only an accepted connection selects downloads. The guard releases selection on exit.
-        let _selection = crate::domain::Instrument::from_symbol(&state.symbol)
+    }
+    let symbol = symbol.to_owned();
+    let available_symbols = states.markets.symbols();
+    ws.on_upgrade(move |mut socket| async move {
+        // Selection belongs to connection order, even if local restoration is slow.
+        let _selection = crate::domain::Instrument::from_symbol(&symbol)
             .map(|instrument| states.history_scheduler.select(instrument));
+        let mut shutdown = states.shutdown_rx.clone();
+        let initialization = states.markets.open_chart(&symbol);
+        tokio::pin!(initialization);
+        let state = loop {
+            tokio::select! {
+                biased;
+                () = crate::app::lifecycle::wait_for_shutdown(&mut shutdown) => return,
+                incoming = socket.recv() => {
+                    if matches!(incoming, None | Some(Err(_)) | Some(Ok(Message::Close(_)))) { return; }
+                }
+                result = &mut initialization => match result {
+                    Ok(state) => break state,
+                    Err(error) => {
+                        error!(event = "market.initialization_failed", %symbol, %error, "could not initialize selected chart");
+                        let _ = socket.send(Message::Close(None)).await;
+                        return;
+                    }
+                },
+            }
+        };
         handle_connection(socket, state, available_symbols).await;
     })
     .into_response()
@@ -209,34 +231,28 @@ mod tests {
     #[tokio::test]
     async fn websocket_market_selection_isolates_channels_and_rejects_unknown_symbols() {
         use futures_util::StreamExt;
-        let (shutdown, shutdown_rx) = watch::channel(false);
-        let mut markets = std::collections::BTreeMap::new();
-        for instrument in crate::domain::Instrument::ALL {
-            let (tx, _) = broadcast::channel(16);
-            markets.insert(
-                instrument.symbol().to_owned(),
-                AppState {
-                    symbol: instrument.symbol().into(),
-                    buffer: Arc::new(Mutex::new(RollingWeeklyData::new())),
-                    tx,
-                    open_interest_profile: Arc::new(Mutex::new(OpenInterestProfile::new(
-                        instrument.profile_bin_size(),
-                        70.0,
-                        chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap(),
-                    ))),
-                    shutdown_rx: shutdown_rx.clone(),
-                    max_lag_events: 3,
-                },
-            );
-        }
-        let markets = Arc::new(markets);
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.storage.data_dir = directory.path().join("data");
+        config.markets = crate::domain::Instrument::ALL.to_vec();
+        config.binance.api_base_url = "http://127.0.0.1:1".into();
+        config.binance.spot_api_base_url = "http://127.0.0.1:1".into();
+        config.data_management.enable_indicator_backfill = false;
+        let owner = crate::app::lifecycle::TaskSupervisor::new();
         let scheduler = crate::history::scheduler::HistoryScheduler::new();
+        let markets = crate::app::registry::MarketRegistry::new(
+            config,
+            owner.clone(),
+            None,
+            scheduler.clone(),
+        );
         let btc_history = scheduler.begin(crate::domain::Instrument::Bitcoin);
         let ena_history = scheduler.begin(crate::domain::Instrument::Ethena);
         let app = market_router(MarketStates {
             default_symbol: "BTCUSDT".into(),
             markets: markets.clone(),
             history_scheduler: scheduler,
+            shutdown_rx: owner.subscribe(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -253,8 +269,18 @@ mod tests {
             let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
             assert_eq!(frame["symbol"], expected);
         }
-        markets["BTCUSDT"].tx.send("bitcoin-only".into()).unwrap();
-        markets["ENAUSDT"].tx.send("ethena-only".into()).unwrap();
+        markets
+            .market("BTCUSDT")
+            .unwrap()
+            .live_tx
+            .send("bitcoin-only".into())
+            .unwrap();
+        markets
+            .market("ENAUSDT")
+            .unwrap()
+            .live_tx
+            .send("ethena-only".into())
+            .unwrap();
         assert_eq!(
             btc.next().await.unwrap().unwrap().into_text().unwrap(),
             "bitcoin-only"
@@ -302,7 +328,8 @@ mod tests {
                 .await
                 .is_err()
         );
-        shutdown.send(true).unwrap();
+        owner.trigger();
+        owner.join().await;
         server.abort();
     }
 

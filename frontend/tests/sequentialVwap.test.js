@@ -11,6 +11,8 @@ const readyBands = (extra = {}) => ({
 	partial: false,
 	vwap: 100,
 	bandStd: 10,
+	upperBand: 125,
+	lowerBand: 75,
 	...extra
 });
 const candle = (i, extra = {}) => ({
@@ -24,7 +26,7 @@ const candle = (i, extra = {}) => ({
 	rollingBands: extra.rollingBands === null ? null : readyBands(extra.rollingBands)
 });
 const resets = (result, side) =>
-	result.markers.filter((m) => m.side === side && m.reason === 'deviation-record');
+	result.markers.filter((m) => m.side === side && m.reason === 'outer-band');
 const mirror = (bars) =>
 	bars.map((b) => ({
 		...b,
@@ -32,9 +34,22 @@ const mirror = (bars) =>
 		high: 300 - b.low,
 		low: 300 - b.high,
 		close: 300 - b.close,
-		rollingBands: b.rollingBands ? { ...b.rollingBands, vwap: 300 - b.rollingBands.vwap } : null
+		rollingBands: b.rollingBands
+			? {
+					...b.rollingBands,
+					vwap: 300 - b.rollingBands.vwap,
+					upperBand: 300 - b.rollingBands.lowerBand,
+					lowerBand: 300 - b.rollingBands.upperBand
+				}
+			: null
 	}));
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-10, `${a} != ${b}`);
+
+// Every trigger behavior is checked in both directions.
+const sides = (bars) => [
+	[bars, 'red', 'redVwap'],
+	[mirror(bars), 'teal', 'tealVwap']
+];
 
 test('line sources remain volume-weighted high/mid and mid/low', () => {
 	const result = calculateSequentialVwaps([
@@ -46,158 +61,180 @@ test('line sources remain volume-weighted high/mid and mid/low', () => {
 	assert.equal(result.segments.length, 2);
 });
 
-test('a lower price can make a higher deviation record without crossing the sell VWAP, mirrored for buys', () => {
-	const bars = [
-		candle(0, { open: 120, high: 125, low: 110, close: 120 }),
-		candle(1, {
-			open: 114,
-			high: 120,
-			low: 110,
-			close: 116,
-			rollingBands: { vwap: 90, bandStd: 5 }
-		})
-	];
-	for (const [input, side] of [
-		[bars, 'red'],
-		[mirror(bars), 'teal']
-	]) {
-		const result = calculateSequentialVwaps(input),
-			marker = resets(result, side)[0];
-		assert.equal(marker.index, 1);
-		near(
-			marker.anchorScore,
-			(100 * (input[0].close - input[0].rollingBands.vwap)) / input[0].rollingBands.vwap
+test('wicks trigger beyond both the outer band and previous VWAP; touching the band does not', () => {
+	for (const [bars, side] of sides([
+		candle(0),
+		candle(1, { high: 125 }),
+		candle(2, { high: 130 }),
+		candle(3)
+	])) {
+		const result = calculateSequentialVwaps(bars);
+		assert.deepEqual(
+			resets(result, side).map((m) => m.index),
+			[2]
 		);
-		near(
-			marker.deviationScore,
-			(100 * (input[1].close - input[1].rollingBands.vwap)) / input[1].rollingBands.vwap
+		const marker = resets(result, side)[0];
+		assert.equal(marker.previousAnchorIndex, 0);
+		assert.equal(marker.status, 'confirmed');
+		assert.ok(
+			side === 'red'
+				? marker.extremePrice > marker.referenceVwap
+				: marker.extremePrice < marker.referenceVwap
 		);
-		assert.equal(marker.trigger, side === 'red' ? 'open-and-close' : 'close');
-		if (side === 'red')
-			assert.ok(input[1].close < marker.currentVwap && input[1].high < input[0].high);
-		else assert.ok(input[1].close > marker.currentVwap && input[1].low > input[0].low);
 	}
 });
 
-test('a new price extreme with a less extreme deviation does not restart either color', () => {
+test('outer-band excursions cannot restart on the wrong side of the previous VWAP', () => {
 	const bars = [
-		candle(0, { open: 120, high: 125, low: 110, close: 120 }),
-		candle(1, {
-			open: 126,
-			high: 132,
-			low: 120,
-			close: 130,
-			rollingBands: { vwap: 120, bandStd: 10 }
-		})
+		candle(0, {
+			open: 200,
+			high: 210,
+			low: 190,
+			close: 200,
+			rollingBands: { vwap: 200, upperBand: 225, lowerBand: 175 }
+		}),
+		candle(1, { high: 130 }),
+		candle(2)
 	];
-	for (const input of [bars, mirror(bars)])
-		assert.equal(calculateSequentialVwaps(input).markers.length, 2);
+	for (const [input, side] of sides(bars))
+		assert.equal(resets(calculateSequentialVwaps(input), side).length, 0);
 });
 
-test('red accepts open or close records; cyan accepts close records only; wicks and ties do not trigger', () => {
-	for (const [open, close, trigger] of [
-		[111, 100, 'open'],
-		[100, 111, 'close'],
-		[111, 112, 'open-and-close']
-	]) {
-		const bars = [candle(0), candle(1, { open, close, high: 115 })];
-		for (const [input, side] of [
-			[bars, 'red'],
-			[mirror(bars), 'teal']
-		]) {
-			const markers = resets(calculateSequentialVwaps(input), side);
-			if (side === 'teal' && trigger === 'open') {
-				assert.equal(markers.length, 0);
-				continue;
-			}
-			assert.equal(markers.length, 1);
-			assert.equal(markers[0].trigger, side === 'red' ? trigger : 'close');
-		}
-	}
-	assert.equal(
-		calculateSequentialVwaps([candle(0), candle(1, { high: 200, low: 10 })]).markers.length,
-		2
-	);
-	const equal = [candle(0, { open: 110, close: 110 }), candle(1, { open: 110, close: 110 })];
-	assert.equal(calculateSequentialVwaps(equal).markers.length, 2);
-});
-
-test('sell records must be above the rolling center and buy records below it', () => {
-	const negative = [
-		candle(0, { open: 80, high: 90, low: 70, close: 80 }),
-		candle(1, { open: 90, high: 100, low: 80, close: 90 })
-	];
-	assert.equal(resets(calculateSequentialVwaps(negative), 'red').length, 0);
-	assert.equal(resets(calculateSequentialVwaps(mirror(negative)), 'teal').length, 0);
-});
-
-test('grouping retains the most extreme deviation rather than the highest or lowest price', () => {
+test('a whole outside run retains its wick extreme, including non-record intervening candles and ties', () => {
 	const bars = [
 		candle(0),
-		candle(1, { open: 120, high: 130, low: 110, close: 125 }),
-		candle(2, {
-			open: 115,
-			high: 120,
-			low: 110,
-			close: 118,
-			rollingBands: { vwap: 90, bandStd: 5 }
-		}),
-		candle(3, { open: 100, high: 110, low: 90, close: 100 }),
-		candle(4, { open: 120, high: 140, low: 110, close: 139 })
+		candle(1, { high: 140 }),
+		candle(2, { high: 130 }),
+		candle(3, { high: 150 }),
+		candle(4, { high: 150 }),
+		candle(5),
+		candle(6, { high: 145 })
 	];
-	for (const [input, side, key] of [
-		[bars, 'red', 'redVwap'],
-		[mirror(bars), 'teal', 'tealVwap']
-	]) {
+	for (const [input, side, values] of sides(bars)) {
 		const result = calculateSequentialVwaps(input);
 		assert.deepEqual(
 			resets(result, side).map((m) => m.index),
-			[2, 4]
+			[3, 6]
 		);
 		assert.deepEqual(
 			resets(result, side).map((m) => m.previousAnchorIndex),
-			[0, 2]
+			[0, 3]
 		);
 		assert.deepEqual(
 			result.segments.filter((s) => s.side === side).map((s) => [s.anchorIndex, s.endIndex]),
 			[
-				[0, 1],
-				[2, 3],
-				[4, 4]
+				[0, 2],
+				[3, 5],
+				[6, 6]
 			]
 		);
-		let sum = 0,
-			weight = 0;
-		for (let i = 0; i < 2; i++) {
-			const b = input[i],
-				mid = (b.high + b.low) / 2;
-			sum += (b.volume * ((side === 'red' ? b.high : b.low) + mid)) / 2;
-			weight += b.volume;
-			near(result[key][i], sum / weight);
+		let weight = 0,
+			sum = 0;
+		for (let i = 0; i < 3; i++) {
+			const bar = input[i],
+				mid = (bar.high + bar.low) / 2;
+			weight += bar.volume;
+			sum += (bar.volume * (mid + (side === 'red' ? bar.high : bar.low))) / 2;
+			near(result[values][i], sum / weight);
 		}
+		assert.equal(resets(result, side)[0].status, 'confirmed');
+		assert.equal(resets(result, side)[1].status, 'live');
 	}
 });
 
-test('live scores can withdraw as bands change even when the candle open stays fixed', () => {
+test('the previous line extends through the group and is not replaced as the comparison baseline', () => {
 	const bars = [
-		candle(0, { open: 110, close: 110 }),
-		candle(1, { open: 115, high: 120, close: 116 })
+		candle(0),
+		candle(1, { high: 140, volume: 2 }),
+		candle(2, { high: 130, volume: 3 }),
+		candle(3, { high: 150, volume: 4 })
 	];
-	const renderer = new SequentialVwapRenderer();
-	assert.equal(resets(renderer.calculate(bars, { revision: 1 }), 'red')[0].status, 'live');
-	bars[1].rollingBands = readyBands({ vwap: 110, bandStd: 10 });
-	assert.equal(resets(renderer.calculate(bars, { revision: 2 }), 'red').length, 0);
-	bars[1].rollingBands = readyBands();
-	bars.push(candle(2));
-	assert.equal(resets(renderer.calculate(bars, { revision: 3 }), 'red')[0].status, 'confirmed');
+	for (const [input, side] of sides(bars)) {
+		const marker = resets(calculateSequentialVwaps(input), side)[0];
+		const source = (b) => ((b.high + b.low) / 2 + (side === 'red' ? b.high : b.low)) / 2;
+		near(marker.priorVwap, input.slice(0, 3).reduce((s, b) => s + source(b) * b.volume, 0) / 6);
+		near(marker.referenceVwap, input.reduce((s, b) => s + source(b) * b.volume, 0) / 10);
+	}
 });
 
-test('missing or invalid rolling means cannot produce percentage records', () => {
-	for (const rollingBands of [null, { vwap: 0 }, { vwap: -1 }, { vwap: Infinity }, { vwap: NaN }]) {
+test('an initially rejected run can qualify at a later new wick extreme', () => {
+	const bars = [
+		candle(0, {
+			open: 140,
+			high: 150,
+			low: 130,
+			close: 140,
+			rollingBands: { vwap: 140, upperBand: 165, lowerBand: 115 }
+		}),
+		candle(1, { high: 130 }),
+		candle(2, { high: 160 }),
+		candle(3)
+	];
+	for (const [input, side] of sides(bars))
+		assert.deepEqual(
+			resets(calculateSequentialVwaps(input), side).map((m) => m.index),
+			[2]
+		);
+});
+
+test('the first mature candle can begin an excursion whose seed follows the wick extreme', () => {
+	for (const [input, side] of sides([
+		candle(0, { high: 130 }),
+		candle(1, { high: 150 }),
+		candle(2, { high: 140 }),
+		candle(3)
+	])) {
+		const result = calculateSequentialVwaps(input);
+		const markers = result.markers.filter((m) => m.side === side);
+		assert.equal(markers.length, 1);
+		assert.equal(markers[0].index, 1);
+		assert.equal(markers[0].reason, 'seed');
+		assert.equal(markers[0].status, 'confirmed');
+	}
+});
+
+test('live groups stay provisional until the first inside candle closes and corrections can withdraw an anchor', () => {
+	const bars = [candle(0), candle(1, { high: 140 }), candle(2, { high: 130 })];
+	const renderer = new SequentialVwapRenderer();
+	assert.equal(resets(renderer.calculate(bars, { revision: 1 }), 'red')[0].status, 'live');
+	bars.push(candle(3));
+	assert.equal(resets(renderer.calculate(bars, { revision: 2 }), 'red')[0].status, 'live');
+	bars.push(candle(4));
+	assert.equal(resets(renderer.calculate(bars, { revision: 3 }), 'red')[0].status, 'confirmed');
+	bars[1].high = 120;
+	bars[2].high = 120;
+	assert.equal(resets(renderer.calculate(bars, { revision: 4 }), 'red').length, 0);
+});
+
+test('moving bands, not old percentage-distance records, determine qualification', () => {
+	const bars = [candle(0), candle(1, { high: 150 }), candle(2), candle(3, { high: 145 })];
+	assert.deepEqual(
+		resets(calculateSequentialVwaps(bars), 'red').map((m) => m.index),
+		[1, 3]
+	);
+	bars[3].rollingBands.upperBand = 160;
+	assert.deepEqual(
+		resets(calculateSequentialVwaps(bars), 'red').map((m) => m.index),
+		[1]
+	);
+});
+
+test('unready or invalid bands cannot seed or restart, but existing VWAPs keep accumulating', () => {
+	for (const patch of [
+		null,
+		{ vwap: 0 },
+		{ upperBand: NaN },
+		{ lowerBand: Infinity },
+		{ upperBand: 99 },
+		{ lowerBand: 101 },
+		{ windowCount: 1439 },
+		{ sampleCount: 1439 },
+		{ partial: true }
+	]) {
 		const bars = [
-			candle(0, { rollingBands }),
+			candle(0, { rollingBands: patch }),
 			candle(1),
-			candle(2, { open: 150, high: 160, close: 150, rollingBands })
+			candle(2, { high: 160, rollingBands: patch })
 		];
 		const result = calculateSequentialVwaps(bars);
 		assert.deepEqual(
@@ -209,7 +246,7 @@ test('missing or invalid rolling means cannot produce percentage records', () =>
 	}
 });
 
-test('invalid OHLC, placeholders and zero volume end paths and reseed after the gap', () => {
+test('invalid OHLC, placeholders, and zero volume break paths and groups before reseeding', () => {
 	for (const patch of [
 		{ volume: 0 },
 		{ volume: -1 },
@@ -217,206 +254,28 @@ test('invalid OHLC, placeholders and zero volume end paths and reseed after the 
 		{ open: NaN },
 		{ close: 200 }
 	]) {
-		const result = calculateSequentialVwaps([candle(0), candle(1, patch), candle(2)]);
-		assert.equal(result.redVwap[1], null);
-		assert.equal(result.tealVwap[1], null);
-		assert.equal(result.segments[0].endReason, 'gap');
+		const result = calculateSequentialVwaps([
+			candle(0),
+			candle(1, { high: 150 }),
+			candle(2, patch),
+			candle(3)
+		]);
+		assert.equal(result.redVwap[2], null);
+		assert.equal(result.tealVwap[2], null);
+		assert.equal(
+			result.segments.find((s) => s.side === 'red' && s.anchorIndex === 1).endReason,
+			'gap'
+		);
 		assert.equal(result.markers.filter((m) => m.reason === 'gap-reseed').length, 2);
 	}
 	assert.equal(calculateSequentialVwaps([]).markers.length, 0);
 });
 
-test('72-candle minimum and active global-deviation exception apply to lines and markers', () => {
-	for (const count of [36, 71, 72]) {
-		const bars = [
-			candle(0, { open: 140, high: 150, low: 130, close: 140 }),
-			candle(1, { volume: 0 }),
-			...Array.from({ length: count }, (_, i) => candle(i + 2, { open: 110, close: 110 }))
-		];
-		for (const [input, side] of [
-			[bars, 'red'],
-			[mirror(bars), 'teal']
-		]) {
-			const result = calculateSequentialVwaps(input),
-				active = result.active[side];
-			assert.equal(active.candleCount, count);
-			assert.equal(active.visible, count === 72);
-			assert.equal(
-				result.markers.find((m) => m.side === side && m.index === 2).visible,
-				count === 72
-			);
-		}
-	}
-	const bars = [
-		candle(0),
-		candle(1, { open: 120, high: 150, close: 120 }),
-		candle(2, { open: 100 }),
-		candle(3, { open: 115, high: 120, close: 115, rollingBands: { vwap: 90, bandStd: 5 } })
-	];
-	const result = calculateSequentialVwaps(bars);
-	assert.equal(result.active.red.visibilityReason, 'active-global-extreme');
-	near(result.active.red.deviationScore, (100 * (115 - 90)) / 90);
-	assert.equal(result.segments.find((s) => s.side === 'red' && s.anchorIndex === 1).visible, false);
-});
-
-test('prefix replay excludes future scores and revised band snapshots invalidate cached anchors', () => {
-	const bars = Array.from({ length: 100 }, (_, i) =>
-		candle(i, { open: 100 + Math.sin(i / 5) * 5, close: 100 + Math.sin(i / 5) * 5 })
-	);
-	for (const length of [1, 2, 10, 50, 99])
-		assert.deepEqual(
-			calculateSequentialVwaps(bars, { barCount: length }),
-			calculateSequentialVwaps(bars.slice(0, length))
-		);
-	const renderer = new SequentialVwapRenderer(),
-		before = renderer.calculate(bars, { revision: 1 });
-	bars[0].rollingBands = readyBands({ vwap: 95, bandStd: 1 });
-	assert.notDeepEqual(renderer.calculate(bars, { revision: 2 }).markers, before.markers);
-});
-
-test('warmup extremes never set anchor records, then mature rolling moments drive later extremes', () => {
-	const rolling = new RollingBands();
-	const bars = Array.from({ length: 1442 }, (_, i) => {
-		const b =
-			i < 2
-				? candle(i, { open: 200, high: 200, low: 1, close: 99 + i * 0.0001 })
-				: i === 1441
-					? candle(i, { open: 100, high: 145, low: 95, close: 140 })
-					: candle(i, { open: 100, close: 100, high: i % 2 ? 109 : 111 });
-		return { ...b, vwap: 10000, bandStd: 10000, rollingBands: rolling.update(b) };
-	});
-	assert.ok((100 * (bars[1].open - bars[1].rollingBands.vwap)) / bars[1].rollingBands.vwap > 99);
-	const warming = calculateSequentialVwaps(bars, { barCount: 1439 });
-	assert.equal(warming.markers.length, 0);
-	assert.ok(warming.redVwap.every((v) => v === null));
-	const result = calculateSequentialVwaps(bars);
-	assert.equal(result.markers[0].index, 1439);
-	const marker = resets(result, 'red').at(-1);
-	assert.equal(marker.index, 1441);
-	assert.equal(marker.visible, true);
-	near(
-		marker.deviationScore,
-		(100 * (140 - bars[1441].rollingBands.vwap)) / bars[1441].rollingBands.vwap
-	);
-	assert.ok(marker.anchorScore < 1); // The startup percentage extreme was never a record.
-});
-
-test('incomplete and zero-volume windows cannot seed or replace an anchor', () => {
-	for (const patch of [{ windowCount: 1439 }, { sampleCount: 1439 }, { partial: true }]) {
-		const bars = [
-			candle(0, { rollingBands: readyBands(patch) }),
-			candle(1),
-			candle(2, { open: 140, high: 150, close: 140, rollingBands: readyBands(patch) })
-		];
-		const result = calculateSequentialVwaps(bars);
-		assert.deepEqual(
-			result.markers.map((m) => m.index),
-			[1, 1]
-		);
-		assert.equal(result.redVwap[0], null);
-		assert.ok(Number.isFinite(result.redVwap[2]));
-	}
-});
-
-test('renderer keeps qualifying circles outside wicks and hides short non-global segments', () => {
-	const bars = [
-		...Array.from({ length: 72 }, (_, i) => candle(i)),
-		candle(72, { open: 108, high: 120, low: 100, close: 119 })
-	];
-	const paths = [],
-		circles = [];
-	let path;
-	const ctx = {
-		save() {},
-		restore() {},
-		rect() {},
-		clip() {},
-		setLineDash() {},
-		beginPath() {
-			path = [];
-		},
-		moveTo(x, y) {
-			path.push([x, y]);
-		},
-		lineTo(x, y) {
-			path.push([x, y]);
-		},
-		arc(x, y, r) {
-			circles.push({ x, y, r, filled: false });
-		},
-		stroke() {
-			if (path.length) paths.push(path);
-		},
-		fill() {
-			circles.at(-1).filled = true;
-		}
-	};
-	const renderer = new SequentialVwapRenderer();
-	const render = (input, revision) =>
-		renderer.render(
-			ctx,
-			input,
-			{ getVisibleData: () => ({ fromIndex: 0, toIndex: input.length - 1 }), indexToX: (i) => i },
-			{ priceToY: (v) => 300 - v },
-			{ y: 0, height: 300 },
-			400,
-			{ revision }
-		);
-	render(bars, 1);
-	assert.equal(paths.length, 3);
-	assert.deepEqual(
-		circles.map((c) => [c.x, c.y, c.filled]),
-		[
-			[0, 183, true],
-			[0, 217, true],
-			[72, 173, false]
-		]
-	);
-	paths.length = 0;
-	circles.length = 0;
-	render(
-		[
-			candle(0, { open: 140, high: 150, low: 130, close: 140 }),
-			candle(1, { volume: 0 }),
-			candle(2)
-		],
-		2
-	);
-	assert.equal(paths.length, 0);
-	assert.equal(circles.length, 0);
-});
-
-test('percentage records are invariant to price units and use the rolling mean as denominator', () => {
-	const bars = [
-		candle(0, { open: 110, close: 110 }),
-		candle(1, { open: 115, high: 120, close: 116 }),
-		candle(2)
-	];
-	const scaled = bars.map((b) => ({
-		...b,
-		open: b.open * 8,
-		high: b.high * 8,
-		low: b.low * 8,
-		close: b.close * 8,
-		rollingBands: readyBands({ vwap: b.rollingBands.vwap * 8, bandStd: b.rollingBands.bandStd * 8 })
-	}));
-	const summarize = (result) =>
-		result.markers.map((m) => [m.side, m.index, m.deviationScore, m.visible]);
-	assert.deepEqual(
-		summarize(calculateSequentialVwaps(bars)),
-		summarize(calculateSequentialVwaps(scaled))
-	);
-	const b = bars[1],
-		pctDistance = (100 * (b.close - b.rollingBands.vwap)) / b.rollingBands.vwap;
-	near(resets(calculateSequentialVwaps(bars), 'red')[0].deviationScore, pctDistance);
-});
-
-test('a wide candle can set both deviation records with one independent anchor per color', () => {
-	const bars = [candle(0), candle(1, { open: 120, high: 130, low: 70, close: 80 }), candle(2)];
+test('a wide wick candle can start independent excursions on both sides without overlapping lines', () => {
+	const bars = [candle(0), candle(1, { high: 140, low: 60 }), candle(2)];
 	const result = calculateSequentialVwaps(bars);
 	for (const side of ['red', 'teal']) {
 		assert.equal(resets(result, side).length, 1);
-		assert.equal(resets(result, side)[0].index, 1);
 		for (let i = 0; i < bars.length; i++)
 			assert.equal(
 				result.segments.filter((s) => s.side === side && s.anchorIndex <= i && s.endIndex >= i)
@@ -426,83 +285,135 @@ test('a wide candle can set both deviation records with one independent anchor p
 	}
 });
 
-test('a low opening score cannot steal or block the most extreme cyan closing anchor', () => {
-	const bars = [
-		candle(0, { open: 50, high: 100, low: 40, close: 90 }), // Open -50%, close only -10%.
-		candle(1, { open: 100, high: 105, low: 65, close: 70 }), // Close -30%: the cyan winner.
-		candle(2, { open: 40, high: 100, low: 30, close: 80 }), // Lower open/low, weaker close: no restart.
-		candle(3, { open: 100, high: 105, low: 50, close: 60 }) // Close -40%: next winner.
-	];
-	const prefix = calculateSequentialVwaps(bars, { barCount: 3 });
-	assert.equal(prefix.active.teal.anchorIndex, 1);
-	assert.equal(prefix.active.teal.deviationScore, -30);
-	assert.equal(prefix.active.teal.visibilityReason, 'active-global-extreme');
-	assert.equal(resets(prefix, 'teal')[0].anchorScore, -10);
-	assert.equal(resets(prefix, 'teal')[0].trigger, 'close');
-	assert.equal(resets(prefix, 'teal')[0].visible, true);
-	const full = calculateSequentialVwaps(bars);
-	assert.equal(full.active.teal.anchorIndex, 3);
-	assert.deepEqual(
-		resets(full, 'teal').map((m) => m.index),
-		[1, 3]
-	);
+test('visibility keeps the 72-candle minimum with an active global wick-extreme exception', () => {
+	for (const count of [71, 72]) {
+		const bars = [
+			candle(0, { high: 160 }),
+			candle(1, { volume: 0 }),
+			...Array.from({ length: count }, (_, i) => candle(i + 2))
+		];
+		assert.equal(calculateSequentialVwaps(bars).active.red.visible, count === 72);
+	}
+	const result = calculateSequentialVwaps([
+		candle(0),
+		candle(1, { high: 150 }),
+		candle(2),
+		candle(3, { high: 140 })
+	]);
+	assert.equal(result.active.red.visible, false);
+	const extreme = calculateSequentialVwaps([candle(0), candle(1, { high: 150 })]);
+	assert.equal(extreme.active.red.visibilityReason, 'active-global-extreme');
+	assert.equal(extreme.markers.find((m) => m.side === 'red' && m.index === 1).visible, true);
 });
 
-test('consecutive cyan triggers retain the most extreme percentage closing distance, not the most extreme open', () => {
+test('prefix replay sees only known wick extremes and price-unit scaling preserves anchors', () => {
 	const bars = [
 		candle(0),
-		candle(1, { open: 40, high: 100, low: 30, close: 80 }),
-		candle(2, { open: 100, high: 110, low: 60, close: 70 }),
-		candle(3, { open: 50, high: 100, low: 45, close: 75, rollingBands: { vwap: 120, bandStd: 5 } })
+		candle(1, { high: 140 }),
+		candle(2, { high: 130 }),
+		candle(3, { high: 150 }),
+		candle(4)
 	];
-	const result = calculateSequentialVwaps(bars);
+	for (let length = 0; length <= bars.length; length++)
+		assert.deepEqual(
+			calculateSequentialVwaps(bars, { barCount: length }),
+			calculateSequentialVwaps(bars.slice(0, length))
+		);
+	assert.equal(calculateSequentialVwaps(bars, { barCount: 3 }).active.red.anchorIndex, 1);
+	assert.equal(calculateSequentialVwaps(bars).active.red.anchorIndex, 3);
+	const scaled = bars.map((b) => ({
+		...b,
+		open: b.open * 8,
+		high: b.high * 8,
+		low: b.low * 8,
+		close: b.close * 8,
+		rollingBands: {
+			...b.rollingBands,
+			vwap: b.rollingBands.vwap * 8,
+			upperBand: b.rollingBands.upperBand * 8,
+			lowerBand: b.rollingBands.lowerBand * 8
+		}
+	}));
+	const summary = (result) => result.markers.map((m) => [m.side, m.index, m.visible, m.status]);
 	assert.deepEqual(
-		resets(result, 'teal').map((m) => [m.index, m.deviationScore, m.trigger, m.visible]),
-		[[3, -37.5, 'close', true]]
-	);
-	assert.deepEqual(
-		result.segments.filter((s) => s.side === 'teal').map((s) => [s.anchorIndex, s.endIndex]),
-		[
-			[0, 2],
-			[3, 3]
-		]
+		summary(calculateSequentialVwaps(bars)),
+		summary(calculateSequentialVwaps(scaled))
 	);
 });
 
-test('fourteen days warm the selected 5m bands but cannot warm a 15m window', () => {
-	const store = new MarketDataStore();
-	const rows = Array.from({ length: 14 * 24 * 60 }, (_, i) => ({
-		candle_open_time: Date.UTC(2026, 9, 1) + i * 60000,
-		candle: { open: 100, high: 110 + (Math.floor(i / 5) % 2), low: 90, close: 100, volume: 10 }
-	}));
-	store.applyHistory(rows);
-	const five = store.bars;
-	assert.equal(five.length, 4032);
-	const result = calculateSequentialVwaps(five);
-	assert.equal(result.markers[0].index, 1439);
+test('startup extremes cannot participate before the full rolling window is ready', () => {
+	const rolling = new RollingBands();
+	const bars = Array.from({ length: 1442 }, (_, i) => {
+		const bar = candle(i, i === 0 ? { high: 500 } : i === 1441 ? { high: 145 } : {});
+		return { ...bar, rollingBands: rolling.update(bar) };
+	});
+	assert.equal(calculateSequentialVwaps(bars, { barCount: 1439 }).markers.length, 0);
+	const result = calculateSequentialVwaps(bars);
 	assert.ok(result.markers.every((m) => m.index >= 1439));
+	assert.equal(result.active.red.anchorIndex, 1441);
+	assert.equal(result.active.red.visible, true);
+});
+
+test('fourteen days warm selected 5m bands but not a 15m window', () => {
+	const store = new MarketDataStore();
+	store.applyHistory(
+		Array.from({ length: 14 * 24 * 60 }, (_, i) => ({
+			candle_open_time: Date.UTC(2026, 9, 1) + i * 60000,
+			candle: { open: 100, high: 110 + (Math.floor(i / 5) % 2), low: 90, close: 100, volume: 10 }
+		}))
+	);
+	assert.ok(calculateSequentialVwaps(store.bars).markers.every((m) => m.index >= 1439));
 	store.setTimeframe('15m');
-	assert.equal(store.bars.length, 1344);
 	assert.equal(calculateSequentialVwaps(store.bars).markers.length, 0);
 });
 
-test('percentage scores ignore volatility changes, including zero dispersion in a mature window', () => {
-	const bars = [
-		candle(0),
-		candle(1, { close: 105 }),
-		candle(2, { close: 104 }),
-		candle(3, { close: 106 })
-	];
-	const expected = calculateSequentialVwaps(bars);
+test('renderer puts provisional wick-extreme circles outside wicks and fills them after group confirmation', () => {
+	const circles = [];
+	const ctx = {
+		save() {},
+		restore() {},
+		rect() {},
+		clip() {},
+		setLineDash() {},
+		beginPath() {},
+		moveTo() {},
+		lineTo() {},
+		arc(x, y, r) {
+			circles.push({ x, y, r, filled: false });
+		},
+		stroke() {},
+		fill() {
+			circles.at(-1).filled = true;
+		}
+	};
+	const renderer = new SequentialVwapRenderer();
+	const render = (bars, revision) =>
+		renderer.render(
+			ctx,
+			bars,
+			{ getVisibleData: () => ({ fromIndex: 0, toIndex: bars.length - 1 }), indexToX: (i) => i },
+			{ priceToY: (v) => 300 - v },
+			{ y: 0, height: 300 },
+			400,
+			{ revision }
+		);
+	const bars = [candle(0), candle(1, { high: 150, low: 50 }), candle(2)];
+	render(bars, 1);
 	assert.deepEqual(
-		resets(expected, 'red').map((m) => [m.index, m.deviationScore]),
+		circles.map((c) => [c.x, c.y, c.filled]),
 		[
-			[1, 5],
-			[3, 6]
+			[1, 143, false],
+			[1, 257, false]
 		]
 	);
-	for (const bandStd of [0, 1e-15, 0.1, 1000, null, NaN]) {
-		const changed = bars.map((b) => ({ ...b, rollingBands: { ...b.rollingBands, bandStd } }));
-		assert.deepEqual(calculateSequentialVwaps(changed), expected);
-	}
+	circles.length = 0;
+	bars.push(candle(3));
+	render(bars, 2);
+	assert.deepEqual(
+		circles.map((c) => [c.x, c.y, c.filled]),
+		[
+			[1, 143, true],
+			[1, 257, true]
+		]
+	);
 });

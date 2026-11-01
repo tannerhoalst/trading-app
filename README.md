@@ -45,22 +45,22 @@ also triggers cleanup. The launcher allows up to 10 seconds for graceful shutdow
 any remaining processes it launched so they cannot keep the ports occupied.
 
 Use the market selector in the header to switch between **Bitcoin — BTC/USDT Perp** and
-**Ethena — ENA/USDT Perp**. Both markets collect continuously and independently backfill the
-same historical inputs. Binance perpetual candles remain the price source for the selected coin.
+**Ethena — ENA/USDT Perp**. Only the selected chart collects live data
+and downloads historical data (including raw-trade recovery). Binance perpetual candles remain the price source for the selected coin.
 Bitcoin keeps its existing `trade_data/` files; Ethena saves its history, checkpoints and archive
 cache under `trade_data/markets/ENAUSDT/`. First-time ENA history fills progressively.
 
 The top-level `markets = ["BTCUSDT", "ENAUSDT"]` configuration enables both markets. Each WebSocket
 connection selects one market with `/ws?symbol=ENAUSDT`; `/ws` retains the configured default.
 Open interest is measured in the selected base asset (BTC or ENA). ENA prices retain five decimals.
-The historical download throttle is shared across markets, so initial backfill takes longer with
-both enabled. Missing archives remain gaps; downloaded history is reused after restart.
+Historical downloads do not advance to another pair when the selected chart finishes. Missing
+archives remain gaps; downloaded history is reused after restart.
 
 
 The first launch may take longer while Rust compiles the optimized backend. Later launches reuse
 the build cache. The script does not connect or disconnect the VPN; connect it before starting.
 
-For an always-on ARM64 collector that survives logout and serves the compiled dashboard itself, see
+For an ARM64 backend service that survives logout and serves the compiled dashboard itself, see
 the [complete Raspberry Pi setup guide](RASPBERRY_PI_SETUP.md). The shorter
 [deployment reference](deploy/raspberry-pi/README.md) documents the production profile itself.
 
@@ -137,15 +137,22 @@ Binance has a directory because its connector includes trade pipelines, connecti
 REST history, and reconciliation. The other exchanges have their own modules alongside it.
 Common market state and frontend messages belong to `app/` and `api/`, respectively.
 
-Startup restores local minute files before starting live feeds. Remote price and indicator
+Startup registers configured market names only. The first chart connection initializes that pair
+and restores its checkpoint and local minute files before sending the initial chart snapshot. Unseen
+pairs do not open storage, load saved state, or start persistence/monitoring workers. Returning to a
+previously opened pair reuses its initialized state. Remote price and indicator
 history downloads only for the chart selected in the frontend. No remote history starts before a
 chart connects. Switching charts pauses the previous market after its in-flight request finishes,
 including between Binance candle pages, and preserves its progress. Completing a backfill never
 starts another market; periodic refreshes also wait until that market is selected. Closing all chart
 connections pauses history downloads. With multiple clients, the latest connected chart wins;
 closing it returns to the most recently connected chart still open. Existing caches are preserved.
-Live collection continues for both markets throughout, and exchange API outages cannot prevent
-local history from appearing. A shared supervisor owns the workers; an unexpected service exit or panic
+Live collection follows that same selection: sockets, REST polling, liquidation feeds, and ingest
+workers run only for the selected pair. Switching waits for the old collection session to stop before
+starting the new one. Closing all charts stops live collection too; a headless backend stays idle.
+Returning to a pair retains its chart/cache and starts fresh live observations. Periods spent away
+from a pair are not collected live; available historical data fills those gaps when that pair is selected.
+Exchange API outages cannot prevent local history from appearing. A shared supervisor owns the workers; an unexpected service exit or panic
 triggers shutdown and a nonzero process exit so the service manager can restart it. Shutdown joins
 workers before the final checkpoint, and periodic/final saves use the same writer and persistence
 cursor. Minute rows are saved to the weekly partition for their own timestamp.

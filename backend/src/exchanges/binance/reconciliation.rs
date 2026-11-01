@@ -6,8 +6,8 @@ pub(super) async fn detect_and_fill_gap(
     last_timestamp: u64,
     current_timestamp: u64,
 ) -> Result<()> {
-    if last_timestamp == 0 {
-        return Ok(()); // No previous data to compare
+    if last_timestamp == 0 || !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol) {
+        return Ok(()); // No recovery needed or this chart is not selected.
     }
 
     let gap_ms = current_timestamp.saturating_sub(last_timestamp);
@@ -31,7 +31,7 @@ pub(super) async fn detect_and_fill_gap(
         .await
     {
         Ok(trades) => {
-            info!(symbol = %ctx.binance.symbol, trades = trades.len(), "fetched spot trades to fill gap");
+            debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", trades = trades.len(), "raw trades fetched");
             let _ = process_historical_trades(
                 ctx,
                 trade_pipeline,
@@ -41,6 +41,7 @@ pub(super) async fn detect_and_fill_gap(
             .await;
             Ok(())
         }
+        Err(e @ TradingError::HistoryNotSelected(_)) => Err(e),
         Err(e) => {
             ctx.metrics.record_ws_error("historical", "gap_fill_failed");
             Err(e)
@@ -54,7 +55,7 @@ pub(super) async fn trigger_previous_day_reconciliation(
     trade_pipeline: TradePipeline,
     symbol: &str,
 ) {
-    if is_shutdown(&ctx.shutdown_rx) {
+    if is_shutdown(&ctx.shutdown_rx) || !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol) {
         return;
     }
 
@@ -144,11 +145,11 @@ pub(super) async fn trigger_previous_day_reconciliation(
                 let mut marker = ctx_handle.last_daily_backfill.lock().await;
                 *marker = Some(previous_day);
             }
+            Err(TradingError::HistoryNotSelected(_)) => {
+                debug!(event = "recovery.paused", symbol = %ctx_handle.binance.symbol, venue = "binance", market = "spot", reason = "chart_not_selected", "daily trade reconciliation paused");
+            }
             Err(e) => {
-                warn!(
-                    "Previous-day trade reconciliation attempt for {} failed; the next schedule or spot reconnect will retry: {}",
-                    previous_day, e
-                );
+                warn!(event = "recovery.failed", symbol = %ctx_handle.binance.symbol, venue = "binance", market = "spot", day = %previous_day, error = %e, "daily raw-trade reconciliation failed; retry scheduled");
                 send_system_event(
                     &ctx_handle,
                     "daily_backfill",
@@ -342,11 +343,11 @@ pub(super) async fn process_historical_trades(
     policy: TradeIngestPolicy,
 ) -> Option<u64> {
     if trades.is_empty() {
-        info!("No historical trades to process");
+        debug!(symbol = %ctx.binance.symbol, "no recovered trades to enqueue");
         return None;
     }
 
-    info!(symbol = %ctx.binance.symbol, trades = trades.len(), "queueing historical trades");
+    debug!(event = "recovery.enqueue", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", source = "rest", trades = trades.len(), "enqueueing recovered raw trades");
 
     let mut processed = 0usize;
     let mut skipped = 0usize;
@@ -387,9 +388,9 @@ pub(super) async fn process_historical_trades(
     }
 
     info!(
-        symbol = %ctx.binance.symbol,
-        "Queued {} historical trades ({} skipped)",
-        processed, skipped
+        event = "recovery.enqueued", symbol = %ctx.binance.symbol,
+        venue = "binance", market = "spot", source = "rest", processed, skipped,
+        "raw-trade recovery queued"
     );
 
     ctx.metrics.record_trade("historical", processed as f64);
@@ -400,6 +401,10 @@ pub(super) async fn restore_trade_tail(
     ctx: Arc<MarketContext>,
     spot_trade_pipeline: TradePipeline,
 ) {
+    if !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol) {
+        debug!(event = "recovery.skipped", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", reason = "chart_not_selected", "stored-trade recovery skipped");
+        return;
+    }
     // Step 1: Check stored data integrity and find gaps
     let mut last_stored_timestamp = 0u64;
     {
@@ -412,28 +417,26 @@ pub(super) async fn restore_trade_tail(
             // Find the last timestamp
             if let Some(last_trade) = trades.last() {
                 last_stored_timestamp = last_trade.timestamp;
-                info!("Last stored trade timestamp: {}", last_stored_timestamp);
+                debug!(symbol = %ctx.binance.symbol, last_stored_timestamp, "raw-trade tail loaded");
             }
 
             let gap_summary = summarize_stored_trade_gaps(&trades);
             if gap_summary.count > 0 {
-                info!(
+                debug!(
+                    symbol = %ctx.binance.symbol,
                     gap_count = gap_summary.count,
                     largest_gap_ms = gap_summary.largest_gap_ms,
                     "Archived spot-trade continuity audit complete; gaps do not affect the provenance-aware historical indicators"
                 );
             }
 
-            info!(
-                "Found {} stored spot trades; retaining them for storage continuity without replaying asymmetric analytics",
-                trades.len()
-            );
+            debug!(symbol = %ctx.binance.symbol, trades = trades.len(), "stored raw trades loaded for continuity checks");
         } else {
-            info!("No stored data found; starting fresh");
+            debug!(symbol = %ctx.binance.symbol, "no stored raw trades");
         }
     }
 
-    if is_shutdown(&ctx.shutdown_rx) {
+    if is_shutdown(&ctx.shutdown_rx) || !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol) {
         return;
     }
 
@@ -443,16 +446,7 @@ pub(super) async fn restore_trade_tail(
         let gap_ms = current_time.saturating_sub(last_stored_timestamp);
 
         if gap_ms > 60000 {
-            info!(
-                gap_ms,
-                "Stored spot-trade tail is behind real time; recovering it before live ingest"
-            );
-
-            // Backfill the gap
-            info!(
-                "Backfilling gap from {} to {}",
-                last_stored_timestamp, current_time
-            );
+            debug!(event = "recovery.started", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", gap_ms, "stored raw-trade recovery started");
 
             match detect_and_fill_gap(
                 &ctx,
@@ -462,8 +456,13 @@ pub(super) async fn restore_trade_tail(
             )
             .await
             {
-                Ok(()) => info!("Gap successfully filled"),
-                Err(e) => error!("Failed to fill gap: {}", e),
+                Ok(()) => {}
+                Err(TradingError::HistoryNotSelected(_)) => {
+                    debug!(symbol = %ctx.binance.symbol, "stored-trade recovery paused: chart not selected")
+                }
+                Err(e) => {
+                    warn!(event = "recovery.failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", error = %e, "stored-trade recovery failed")
+                }
             }
         }
     }

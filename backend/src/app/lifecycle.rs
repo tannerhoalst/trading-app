@@ -39,6 +39,11 @@ impl TaskSupervisor {
     pub fn trigger(&self) {
         self.inner.shutdown.send_replace(true);
     }
+    /// Propagate a supervised child-session failure to the application owner.
+    pub(crate) fn fail(&self) {
+        self.inner.failed.store(true, Ordering::Release);
+        self.trigger();
+    }
     pub fn failed(&self) -> bool {
         self.inner.failed.load(Ordering::Acquire)
     }

@@ -227,7 +227,7 @@ test('indicator labels and axes use premium and funding percentages', () => {
 test('four panes cover the canvas without overlaps', () => {
 	const chart = { height: 701 };
 	ChartRenderer.prototype.updatePanelHeights.call(chart);
-	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'funding', 'premium']);
+	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'premium', 'funding']);
 	let bottom = 0;
 	for (const panel of Object.values(chart.panels)) {
 		assert.equal(panel.y, bottom);

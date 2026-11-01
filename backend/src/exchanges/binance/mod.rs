@@ -147,7 +147,7 @@ fn is_non_positive_trade_payload(value: &Value) -> bool {
 
 /// Enhanced main entry point with robust reconnection and data continuity
 pub async fn start_binance_stream(ctx: Arc<MarketContext>) {
-    info!("Starting Binance streams with data integrity checks");
+    debug!(symbol = %ctx.binance.symbol, venue = "binance", "starting market-data streams");
     if is_shutdown(&ctx.shutdown_rx) {
         return;
     }
