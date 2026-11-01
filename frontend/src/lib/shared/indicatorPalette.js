@@ -16,8 +16,7 @@ export const SIGNAL_PALETTE = {
 export const CVD_BACKGROUND_STYLE = {
 	positiveColor: SIGNAL_PALETTE.red,
 	negativeColor: SIGNAL_PALETTE.cyan,
-	maxOpacity: SIGNAL_PALETTE.opacity,
-	intensityPower: 1.5
+	maxOpacity: SIGNAL_PALETTE.opacity
 };
 
 export const FUNDING_FILL_STYLE = {

@@ -71,13 +71,16 @@ tools separately when required.
 ## Storage behavior
 
 The Pi profile sets `persist_raw_trades = false`. Live trades from all configured exchanges still
-feed aggregate spot CVD, perpetual CVD, deviation bands, and open interest in memory. The
+feed aggregate spot CVD, perpetual CVD, and open interest for the selected chart in memory.
+Rolling bands, anchored VWAPs, and the CVD z-score background are calculated in the frontend
+from minute inputs; see the [indicator definitions](../../docs/indicators.md). The
 completed aggregate minute rows and current cumulative checkpoint remain durable across restarts.
 
 This compact mode avoids the large write rate and storage growth caused by retaining every Binance
-trade. It also disables Binance's raw daily archive reconciliation. Historical aggregate accuracy
-starts at the moment this always-on collector is first launched; no public API can reconstruct all
-four venues' exact historical taker flow retroactively.
+trade. It also disables Binance's raw daily archive reconciliation. Historical minute inputs can be reconstructed from public exchange/archive sources for the
+selected chart, subject to coverage and sampling limits; see
+[historical availability](../../docs/indicators.md#historical-availability). Collection pauses when
+no chart is selected.
 
 The raw `/api/trades/*` archive will be empty in compact mode. That does not affect dashboard
 candles or aggregate indicator history, which use the separate minute-history files.

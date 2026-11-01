@@ -4,9 +4,8 @@ import { formatGroupedInteger } from '../../shared/numberFormat.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { renderValueAxis } from './ValueAxis.js';
 import { renderCvdBackground } from './CvdBackground.js';
-import { renderCandles } from './Candles.js';
 
-/** Open interest over the trailing 1,440-candle perp-minus-spot CVD background. */
+/** Thin white open interest line over the trailing 1,440-candle perp-minus-spot CVD z-score background. */
 export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'openInterest', showMidline: false });
@@ -22,8 +21,8 @@ export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 
 	updateRange() {
 		const values = (this.timeScale?.getVisibleData()?.data ?? [])
-			.map(openInterestCandle)
-			.flatMap((candle) => (candle ? [candle.low, candle.high] : []));
+			.map((bar) => openInterestCandle(bar)?.close)
+			.filter(Number.isFinite);
 		this.currentMin = values.length ? Math.min(...values) : 0;
 		this.currentMax = values.length ? Math.max(...values) : 1;
 		if (this.currentMin === this.currentMax) {
@@ -63,17 +62,27 @@ export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 		ctx.clip();
 		renderCvdBackground(ctx, this.results, this.timeScale, visible, y, height);
 		ctx.setLineDash([]);
-		renderCandles(
-			ctx,
-			visible,
-			{ y },
-			{
-				width: x + width,
-				timeScale: this.timeScale,
-				priceScale: { priceToY: (value) => this.valueToPaneY(value, 0, height) }
-			},
-			openInterestCandle
-		);
+		// Match Funding Rate: a white, one-physical-pixel trace at any display density.
+		ctx.lineWidth = 1 / (ctx.getTransform?.().a || 1);
+		ctx.lineJoin = 'round';
+		ctx.strokeStyle = '#ffffff';
+		let previous = null;
+		for (let offset = 0; offset < visible.data.length; offset++) {
+			const value = openInterestCandle(visible.data[offset])?.close;
+			const pointX = this.timeScale.indexToX((visible.fromIndex ?? 0) + offset);
+			if (!Number.isFinite(value) || !Number.isFinite(pointX)) {
+				previous = null; // Missing or unverified OI breaks the trace.
+				continue;
+			}
+			const pointY = this.valueToPaneY(value, y, height);
+			if (previous) {
+				ctx.beginPath();
+				ctx.moveTo(previous.x, previous.y);
+				ctx.lineTo(pointX, pointY);
+				ctx.stroke();
+			}
+			previous = { x: pointX, y: pointY };
+		}
 		ctx.restore();
 	}
 

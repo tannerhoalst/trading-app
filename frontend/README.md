@@ -42,16 +42,28 @@ is a derived display buffer: it must not independently merge server snapshots or
 Historical snapshots replace earlier historical values. Only fields actually received live on the
 current connection take precedence; a reconnect releases the old live overrides while keeping the
 chart visible until the new snapshot arrives. Missing price candles can temporarily buffer indicator
-updates, with a five-minute expiry and a 2,048-entry limit. Retention is bounded to fourteen days;
-this is display history, not a warm-up requirement. The CVD calculation normalizes cumulative
-perp-minus-spot imbalance against the latest 1,440 candles of the selected timeframe. It immediately
-uses whatever valid data is available, with a flat range scored as zero. Fourteen days holds fewer
-than 1,440 candles on the 15m, 30m, and 1h timeframes; those use the available shorter history.
+updates, with a five-minute expiry and a 2,048-entry limit. Display history is bounded to fourteen
+days; the canonical store retains nineteen days plus five minutes for hidden price/trade-flow warmup.
+The CVD background uses the population z-score of cumulative perp-minus-spot quote delta over
+1,440 candles of the selected timeframe, including the forming candle. It uses available paired
+deltas immediately; missing pairs stay unavailable and flat windows score zero. Higher timeframes
+may have fewer than 1,440 observations in retained history.
+
+The background is transparent for `abs(z) <= 1`. Beyond that, red indicates above-mean imbalance
+and cyan below-mean imbalance. With `s = max(0, abs(z) - 1)`, opacity is `0.5 * s / (1 + s)`:
+25% at |z|=2, about 33% at |z|=3, approaching 50% without a hard cap. It is not divided by the
+largest z-score or rescaled to the visible viewport. `MarketDataStore` computes snapshots before
+clipping hidden history; `OpenInterestCvdRenderer` consumes them. `CvdBackground` blends mapped
+colors between centers and adds black stops at the +/-1 thresholds. Future candles do not recolor
+past snapshots, but historical input corrections can. See the
+[complete CVD definition](../docs/indicators.md#aggregate-cvd) for formulas and edge cases.
 
 Live updates replace their previous contribution and recalculate the affected timeframe bucket,
 including late corrections and corrections that reduce a high or raise a low. Full snapshots and
-retention changes rebuild the selected timeframe. The combined OI/CVD, tape speed and funding
-panels have separate renderer modules, with shared axis drawing.
+retention changes rebuild the selected timeframe. The combined Open Interest/CVD, Premium Index, and Funding Rate
+panels (top to bottom) have separate renderer modules, with shared axis drawing. Open Interest
+uses a one-physical-pixel white line over the CVD background. It plots verified interval closes,
+breaks at unavailable samples, and scales to visible closes; OHLC remains in the data model.
 
 The viewport follows live data until the user pans. While browsing history, timestamp anchors keep
 the view stable when older history arrives or retention removes old candles. Double-click returns

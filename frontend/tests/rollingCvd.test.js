@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	rollingCvd,
 	imbalanceColor,
+	imbalanceOpacity,
 	CVD_WINDOW_BARS,
 	tradeDeltaToBar
 } from '../src/lib/indicators/rollingCvd.js';
@@ -11,6 +12,20 @@ import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
 import { historicalRowToBar } from '../src/lib/market/protocol.js';
 import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
 import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
+
+const close = (actual, expected, tolerance = 1e-9) =>
+	assert.ok(
+		Math.abs(actual - expected) <= tolerance * Math.max(1, Math.abs(expected)),
+		`${actual} != ${expected}`
+	);
+
+const referenceZ = (values) => {
+	const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+	const std = Math.sqrt(
+		values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length
+	);
+	return std ? (values.at(-1) - mean) / std : 0;
+};
 
 const DAY = 86_400_000;
 const candle = (time, perp, spot = 0, interval = DAY) => ({
@@ -36,19 +51,21 @@ test('short history uses all observed cumulative values without a calendar cutof
 	assert.equal(results[4].difference, 5);
 	assert.equal(results[4].minD, 2);
 	assert.equal(results[4].maxD, 10);
-	assert.equal(results[4].score, -0.25);
+	close(results[4].meanD, 5.2);
+	close(results[4].score, referenceZ([10, 2, 6, 3, 5]));
 	// Elapsed time alone does not expire the original extreme.
 	assert.equal(results[5].difference, 4);
 	assert.equal(results[5].minD, 2);
 	assert.equal(results[5].maxD, 10);
-	assert.equal(results[5].score, -0.5);
+	close(results[5].score, referenceZ([10, 2, 6, 3, 5, 4]));
 	assert.equal(results[13].difference, 3);
 	assert.equal(results[13].minD, 2);
 	assert.equal(results[13].maxD, 10);
-	assert.equal(results[13].score, -0.75);
+	close(results[13].meanD, 4);
+	close(results[13].score, referenceZ([10, 2, 6, 3, 5, 4, 5, 3, 3, 3, 3, 3, 3, 3]));
 });
 
-test('extrema expire after exactly 1440 candles on every selectable timeframe', () => {
+test('distribution observations expire after exactly 1440 candles on every selectable timeframe', () => {
 	assert.equal(CVD_WINDOW_BARS, 1440);
 	for (const minutes of [1, 5, 15, 30, 60]) {
 		const interval = minutes * 60_000;
@@ -57,7 +74,7 @@ test('extrema expire after exactly 1440 candles on every selectable timeframe', 
 			candle(i * interval, i === 0 ? 10 : i === 1 ? -8 : 0, 0, interval)
 		);
 		const results = rollingCvd(bars);
-		assert.equal(results[count - 1].score, -1);
+		close(results[count - 1].score, -1 / Math.sqrt(count - 1));
 		assert.equal(results[count].score, 0);
 		assert.equal(results[count].difference, 2);
 	}
@@ -84,25 +101,24 @@ test('flat paths, one-sided paths, and subdued background opacity', () => {
 	assert.equal(rollingCvd([candle(0, 0, 3)])[0].score, 0);
 	assert.equal(rollingCvd([candle(0, 0), candle(DAY, -3)])[1].score, -1);
 	assert.equal(rollingCvd([candle(0, 0), candle(DAY, 3)])[1].score, 1);
-	assert.equal(imbalanceColor(1), 'rgba(208, 32, 48, 0.5)');
-	for (const score of [0, null, NaN, Infinity]) {
+	for (const score of [-1, -0.5, 0, 0.5, 1, null, NaN, Infinity]) {
 		assert.equal(imbalanceColor(score), 'rgba(0, 0, 0, 0)');
 	}
-	for (const magnitude of [0.25, 0.5, 0.6, 0.7, 0.8, 0.9]) {
-		for (const sign of [-1, 1]) {
-			const color = imbalanceColor(sign * magnitude);
-			assert.ok(color.startsWith(sign > 0 ? 'rgba(208, 32, 48, ' : 'rgba(37, 150, 190, '));
-			const opacity = Number(color.slice(color.lastIndexOf(',') + 1, -1));
-			assert.ok(opacity > 0 && opacity < 0.5 * magnitude);
-		}
+	for (const [magnitude, opacity] of [
+		[1.5, 1 / 6],
+		[2, 0.25],
+		[3, 1 / 3],
+		[5, 0.4]
+	]) {
+		for (const sign of [-1, 1]) close(imbalanceOpacity(sign * magnitude), opacity);
 	}
-	assert.equal(imbalanceColor(0.25), 'rgba(208, 32, 48, 0.0625)');
-	assert.equal(imbalanceColor(-1), 'rgba(37, 150, 190, 0.5)');
-	assert.equal(imbalanceColor(2), imbalanceColor(1));
-	assert.equal(imbalanceColor(-2), imbalanceColor(-1));
+	assert.equal(imbalanceColor(2), 'rgba(208, 32, 48, 0.25)');
+	assert.equal(imbalanceColor(-2), 'rgba(37, 150, 190, 0.25)');
+	assert.ok(imbalanceOpacity(3) > imbalanceOpacity(2));
+	assert.ok(imbalanceOpacity(1000) < 0.5);
 });
 
-test('matches independently computed cumulative imbalance extrema through expiry and gaps', () => {
+test('matches independently computed cumulative imbalance distribution through expiry and gaps', () => {
 	const bars = Array.from({ length: 3500 }, (_, i) =>
 		candle(i * 3_600_000, ((i * 17) % 41) - 20, ((i * 23) % 53) - 26, 3_600_000)
 	);
@@ -126,10 +142,19 @@ test('matches independently computed cumulative imbalance extrema through expiry
 		assert.equal(results[i].difference, raw);
 		assert.equal(results[i].minD, minD);
 		assert.equal(results[i].maxD, maxD);
-		assert.equal(
-			results[i].score,
-			raw === null ? null : maxD === minD ? 0 : (2 * (raw - minD)) / (maxD - minD) - 1
+		const mean = window.reduce((sum, value) => sum + value, 0) / window.length;
+		const std = Math.sqrt(
+			window.reduce((sum, value) => sum + (value - mean) ** 2, 0) / window.length
 		);
+		close(results[i].meanD, mean);
+		close(results[i].stdD, std);
+		if (raw === null) {
+			assert.equal(results[i].score, null);
+			assert.equal(results[i].zScore, null);
+		} else {
+			close(results[i].zScore, std ? (raw - mean) / std : 0);
+			close(results[i].score, std ? (raw - mean) / std : 0);
+		}
 	}
 });
 
@@ -188,7 +213,7 @@ test('wire deltas survive history, live merges, storage, and timeframe aggregati
 	assert.equal(aggregateCandles([first, second], '5m')[0].deltaComplete, false);
 });
 
-test('gradient background fills the panel height before OI candles', () => {
+test('gradient background fills the panel height before the thin white OI line', () => {
 	const series = new DataSeries();
 	series.loadBars([
 		{
@@ -244,21 +269,10 @@ test('gradient background fills the panel height before OI candles', () => {
 		{ kind: 'fill', x: 0, y: 50, width: 60, height: 100, color: 'gradient' }
 	);
 	assert.equal(typeof draws[0].color.addColorStop, 'function');
-	assert.deepEqual(
-		draws.slice(1).filter((draw) => draw.kind === 'line'),
-		[
-			{ kind: 'line', color: '#ffffff', width: 1 },
-			{ kind: 'line', color: '#ffffff', width: 1 },
-			{ kind: 'line', color: '#808080', width: 1 }
-		]
-	);
-	assert.deepEqual(
-		draws
-			.slice(1)
-			.filter((draw) => draw.kind === 'fill')
-			.map((draw) => draw.color),
-		['#ffffff', '#ffffff', '#808080']
-	);
+	assert.deepEqual(draws.slice(1), [
+		{ kind: 'line', color: '#ffffff', width: 1 },
+		{ kind: 'line', color: '#ffffff', width: 1 }
+	]);
 
 	const scores = indicator.results;
 	visible = { data: [series.bars[1]], fromIndex: 1 };
@@ -290,4 +304,54 @@ test('CVD coverage counts expire missing and partial samples without claiming co
 			[3, 3, false]
 		]
 	);
+});
+
+test('brightness uses actual z-scores without normalizing to the largest observation', () => {
+	const results = rollingCvd(
+		[0, 10, 20, 30, 100].map((value, i, values) => candle(i * DAY, value - (values[i - 1] ?? 0)))
+	);
+	const last = results.at(-1);
+	close(last.meanD, 32);
+	close(last.score, referenceZ([0, 10, 20, 30, 100]));
+	assert.equal(last.score, last.zScore);
+	const tail = rollingCvd(
+		[0, 10, 20, 30, 100, 32].map((value, i, values) =>
+			candle(i * DAY, value - (values[i - 1] ?? 0))
+		)
+	);
+	assert.equal(tail.at(-1).score, 0);
+	assert.equal(imbalanceColor(tail.at(-1).score), 'rgba(0, 0, 0, 0)');
+	const mirrored = rollingCvd([0, -10, -10, -10, -70].map((delta, i) => candle(i * DAY, delta)));
+	close(mirrored.at(-1).score, -last.score);
+	close(mirrored.at(-1).zScore, -last.zScore);
+	const spike = rollingCvd(
+		[...Array(20).fill(0), 100].map((delta, i) => candle(i * DAY, delta))
+	).at(-1);
+	assert.ok(spike.zScore > 2);
+	close(spike.score, Math.sqrt(20));
+	assert.ok(imbalanceOpacity(spike.score) > imbalanceOpacity(last.score));
+	assert.ok(imbalanceOpacity(spike.score) < 0.5);
+});
+
+test('large cumulative offsets and expired outliers retain finite centered moments', () => {
+	const deltas = [1e12, 1, -2, 3, -1, 1, -2, 1, 0, 0, 0, 0];
+	const ordinary = rollingCvd(
+		deltas.map((d, i) => candle(i * DAY, i ? d : 0)),
+		4
+	);
+	const shifted = rollingCvd(
+		deltas.map((d, i) => candle(i * DAY, d)),
+		4
+	);
+	for (let i = 0; i < shifted.length; i++) {
+		close(shifted[i].score, ordinary[i].score, 2e-4);
+		close(shifted[i].stdD, ordinary[i].stdD, 2e-4);
+	}
+	const expired = rollingCvd(
+		[1e12, -1e12, 0, 0, 0, 0].map((d, i) => candle(i * DAY, d)),
+		3
+	).at(-1);
+	assert.equal(expired.stdD, 0);
+	assert.equal(expired.zScore, 0);
+	assert.equal(expired.score, 0);
 });

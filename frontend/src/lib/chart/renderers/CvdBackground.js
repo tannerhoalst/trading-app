@@ -12,7 +12,7 @@ function scoreColor(score) {
 	return `rgb(${rgb.join(', ')})`;
 }
 
-/** Interpolate scores between candle centers without smoothing the underlying CVD. */
+/** Blend mapped z-score colors between centers, keeping the +/-1 region black; no CVD smoothing. */
 export function renderCvdBackground(ctx, results, timeScale, visible, y, height) {
 	if (!visible.data.length) return;
 	const halfBar = timeScale.getBarTotalWidth() / 2;
@@ -31,10 +31,15 @@ export function renderCvdBackground(ctx, results, timeScale, visible, y, height)
 		for (let i = 0; i < run.length; i++) {
 			const point = run[i];
 			const previous = run[i - 1];
-			if (previous && previous.score * point.score < 0) {
-				// Interpolating the signed score crosses neutral black, never purple.
-				const fraction = -previous.score / (point.score - previous.score);
-				addStop(previous.x + fraction * (point.x - previous.x), 0);
+			if (previous && previous.score !== point.score) {
+				// Keep the entire interpolated +/-1 region black, including same-sign
+				// transitions into it. A single zero stop would leak color into it.
+				const thresholds = point.score > previous.score ? [-1, 1] : [1, -1];
+				for (const threshold of thresholds) {
+					const fraction = (threshold - previous.score) / (point.score - previous.score);
+					if (fraction > 0 && fraction < 1)
+						addStop(previous.x + fraction * (point.x - previous.x), threshold);
+				}
 			}
 			addStop(point.x, point.score);
 		}

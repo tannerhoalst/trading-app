@@ -257,9 +257,10 @@ test('hidden CVD context warms every displayed 5m score, survives corrections an
 		);
 		let sum = 0;
 		const path = window.map((b) => (sum += b.perpDelta - b.spotDelta));
-		const lo = Math.min(...path),
-			hi = Math.max(...path);
-		assert.equal(first.rollingCvd.score, (2 * (path.at(-1) - lo)) / (hi - lo) - 1);
+		const mean = path.reduce((sum, value) => sum + value, 0) / path.length;
+		const std = Math.sqrt(path.reduce((sum, value) => sum + (value - mean) ** 2, 0) / path.length);
+		const expectedScore = (path.at(-1) - mean) / std;
+		assert.ok(Math.abs(first.rollingCvd.score - expectedScore) < 1e-9);
 		const prior = first.rollingCvd.score;
 		const hiddenMinute = (first.time - start) / 60000 - 5;
 		assert.equal(store.applyMessage(delta(hiddenMinute, 1e6)).kind, 'replace');

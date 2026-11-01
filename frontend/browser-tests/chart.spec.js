@@ -118,17 +118,21 @@ test('premium averages samples within the selected candle and replaces live corr
 	expect(errors).toEqual([]);
 });
 
-test('open interest renders white up and gray down candles on the selected timeframe', async ({
+test('open interest renders a thin white line without candle bodies on the selected timeframe', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
 		window.oiBodies = [];
+		window.oiLines = [];
 		const fillRect = CanvasRenderingContext2D.prototype.fillRect;
 		CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
 			const dpr = window.devicePixelRatio;
 			const width = this.canvas.width / dpr;
 			const height = this.canvas.height / dpr;
-			if (x === 0 && y === 0 && w === width && h === height && height > 300) window.oiBodies = [];
+			if (x === 0 && y === 0 && w === width && h === height && height > 300) {
+				window.oiBodies = [];
+				window.oiLines = [];
+			}
 			const top = Math.floor(height * 0.73);
 			const bottom = top + Math.floor(height * 0.09);
 			if (
@@ -142,6 +146,35 @@ test('open interest renders white up and gray down candles on the selected timef
 			)
 				window.oiBodies.push(this.fillStyle);
 			return fillRect.call(this, x, y, w, h);
+		};
+		const paths = new WeakMap();
+		for (const method of ['beginPath', 'moveTo', 'lineTo']) {
+			const original = CanvasRenderingContext2D.prototype[method];
+			CanvasRenderingContext2D.prototype[method] = function (...args) {
+				if (method === 'beginPath') paths.set(this, []);
+				else paths.get(this)?.push(args);
+				return original.apply(this, args);
+			};
+		}
+		const stroke = CanvasRenderingContext2D.prototype.stroke;
+		CanvasRenderingContext2D.prototype.stroke = function (...args) {
+			const path = paths.get(this) ?? [];
+			const dpr = window.devicePixelRatio;
+			const width = this.canvas.width / dpr;
+			const height = this.canvas.height / dpr;
+			const top = Math.floor(height * 0.73);
+			const bottom = top + Math.floor(height * 0.09);
+			if (
+				height > 300 &&
+				path.length === 2 &&
+				path.every(([x, y]) => x > 0 && x < width - 80 && y > top && y < bottom)
+			) {
+				window.oiLines.push({
+					color: this.strokeStyle,
+					physicalWidth: this.lineWidth * this.getTransform().a
+				});
+			}
+			return stroke.apply(this, args);
 		};
 	});
 	const { connections, errors } = await setup(page);
@@ -158,16 +191,27 @@ test('open interest renders white up and gray down candles on the selected timef
 		};
 	}
 	connections[0].send(JSON.stringify(payload));
-	const assertColors = async () => {
-		await expect
-			.poll(() => page.evaluate(() => [...new Set(window.oiBodies)].sort()))
-			.toEqual(['#808080', '#ffffff']);
+	const assertLine = async () => {
+		await expect.poll(() => page.evaluate(() => window.oiLines.length)).toBeGreaterThan(10);
+		const rendered = await page.evaluate(() => ({
+			lines: window.oiLines,
+			bodies: window.oiBodies
+		}));
+		expect(rendered.bodies).toEqual([]);
+		expect(
+			rendered.lines.every((line) => line.color === '#ffffff' && line.physicalWidth === 1)
+		).toBe(true);
 	};
-	await assertColors();
-	await page.screenshot({ path: test.info().outputPath('open-interest-candles.png') });
+	await assertLine();
+	await page.screenshot({ path: test.info().outputPath('open-interest-line.png') });
+	await page.evaluate(() => {
+		window.oiLines = [];
+		window.oiBodies = [];
+	});
 	await page.getByRole('button', { name: '5m', exact: true }).click();
 	await page.getByRole('button', { name: '1m', exact: true }).click();
-	await assertColors();
+	await assertLine();
+
 	expect(errors).toEqual([]);
 });
 

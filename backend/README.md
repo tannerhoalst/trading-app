@@ -15,6 +15,13 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 - Persist raw events, completed live metric rows, and cumulative metric checkpoints.
 - Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v14.
 
+The backend supplies aligned `trade_delta` minute totals and legacy weekly cumulative counters.
+The Open Interest background is calculated in the frontend from those minute totals, using a
+1,440-candle population z-score and a transparent +/-1 region. Its opacity gradually approaches
+50%; neither z-scores nor background colors are persisted or sent by the backend. See the
+[canonical CVD definition](../docs/indicators.md#aggregate-cvd) and
+[wire contract](docs/contracts.md#cvd-inputs-and-frontend-background).
+
 The service is read-only with respect to the exchange. It has no order-placement path.
 
 ## Run locally
@@ -28,8 +35,9 @@ From the repository root:
 This starts the backend and dashboard together. To run only the backend, use
 `cargo run --release --locked -p backend`.
 
-BTCUSDT and ENAUSDT (Ethena) collect concurrently, with separate snapshots, live channels and
-persistent data. BTC uses the existing storage root; ENA uses its `markets/ENAUSDT/` subdirectory.
+BTCUSDT and ENAUSDT (Ethena) have separate snapshots, live channels, and persistent data.
+Markets initialize lazily when first opened. Only the selected chart collects live data and downloads
+history; switching charts pauses the previous market. BTC uses the existing storage root; ENA uses its `markets/ENAUSDT/` subdirectory.
 The selector connects to `/ws?symbol=ENAUSDT` or `/ws?symbol=BTCUSDT`. Historical inputs and
 indicator formulas are identical, with asset-specific symbols, contract sizes and price precision.
 

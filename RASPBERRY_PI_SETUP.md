@@ -364,10 +364,16 @@ After the updated code is available in the repository, pull it on the Pi and rer
 with `/mnt/market-data` as shown above. This builds both dashboard and backend and restarts the
 service. Reload browser tabs afterward because the WebSocket protocol changed.
 
-This release starts fresh aggregate CVD/band checkpoints and minute history to exclude the old
-exchange set and volume-based weighting. Funding and aggregate price/bands now use each
-minute's fresh exchange open interest; CVD, liquidations, and total OI remain sums. Older files remain on the SSD, and Binance price history remains available. New
-aggregate observations persist across subsequent restarts.
+The earlier four-exchange migration introduced `indicator_state.v4.json` and schema 7 minute
+history, excluding older exchange sets and weighting methods. Current funding, premium, and
+aggregate prices use fresh base-asset open interest; CVD, liquidations, and total OI remain sums.
+Rolling bands and anchored VWAPs use candle OHLCV in the frontend. Older files remain on disk.
+
+The current Open Interest background uses a frontend 1,440-candle cumulative perp-minus-spot
+z-score: transparent within +/-1, red above +1, cyan below -1, with opacity gradually approaching
+50%. This display update does not reset saved history or change WebSocket schema 14. See the
+[current formulas](docs/indicators.md#aggregate-cvd). Only the selected chart collects live data
+and downloads history; a backend with no connected chart stays idle.
 
 ## Run locally on your computer
 

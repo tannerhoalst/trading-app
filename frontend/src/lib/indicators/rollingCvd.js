@@ -31,13 +31,11 @@ export function tradeDeltaToBar(delta, time) {
 	};
 }
 
-/** A display-only intensity curve: weak scores fade toward the black pane. */
+/** Keep ordinary deviations quiet; approach 50% opacity without a hard z-score cap. */
 export function imbalanceOpacity(score) {
 	if (!Number.isFinite(score)) return 0;
-	return (
-		CVD_BACKGROUND_STYLE.maxOpacity *
-		Math.min(1, Math.abs(score)) ** CVD_BACKGROUND_STYLE.intensityPower
-	);
+	const strength = Math.max(0, Math.abs(score) - 1);
+	return CVD_BACKGROUND_STYLE.maxOpacity * (strength / (1 + strength));
 }
 
 export function imbalanceColor(score) {
@@ -50,12 +48,11 @@ export function imbalanceColor(score) {
 }
 
 /**
- * PDF p. 4: normalize cumulative perp CVD minus spot CVD against its own
- * trailing 1,440-candle extrema, including the current candle. Apply this count
- * after timeframe aggregation, so the elapsed lookback scales with the timeframe.
- * Only observed candle values enter the range; no synthetic zero is inserted.
- * Sorted, unique candles use absolute deltas, so live replacements are idempotent.
- * Missing observations stay unavailable; partial history is usable immediately.
+ * Cumulative perp-minus-spot delta, centered on its trailing 1,440-candle mean.
+ * The display score is the population z-score, without range normalization.
+ * Brightness uses a quiet +/-1 region and a gradual, symmetric saturation curve.
+ * Aggregate timeframes first. Each candle uses only its own trailing history;
+ * missing pairs stay unavailable and partial history is usable immediately.
  */
 export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 	if (!Number.isInteger(windowBars) || windowBars < 2)
@@ -68,6 +65,8 @@ export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 	let minHead = 0;
 	let maxHead = 0;
 	let sampleCount = 0;
+	let mean = 0;
+	let m2 = 0;
 	let incompleteCount = 0;
 	const results = [];
 	for (let index = 0; index < bars.length; index++) {
@@ -80,16 +79,41 @@ export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 		const difference = available ? perpCvd - spotCvd : null;
 		raw.push(difference);
 		const cutoff = index - windowBars;
-		if (available) {
-			sampleCount++;
-			if (bar.deltaComplete !== true) incompleteCount++;
-		}
+		let rebuildMoments = index % windowBars === 0;
 		if (cutoff >= 0 && raw[cutoff] !== null) {
+			const oldM2 = m2;
+			const distance = raw[cutoff] - mean;
 			sampleCount--;
+			if (sampleCount) {
+				mean -= distance / sampleCount;
+				m2 -= distance * (raw[cutoff] - mean);
+				// Rebase after an extreme expires rather than keeping cancellation noise.
+				rebuildMoments ||= oldM2 > 0 && m2 <= oldM2 * 1e-10;
+			} else {
+				mean = 0;
+				m2 = 0;
+			}
 			if (bars[cutoff].deltaComplete !== true) incompleteCount--;
 		}
-		// Expire extrema, not the cumulative sums. Their arbitrary starting offset
-		// cancels from (raw - min) / (max - min).
+		if (available) {
+			sampleCount++;
+			const distance = difference - mean;
+			mean += distance / sampleCount;
+			m2 += distance * (difference - mean);
+			if (bar.deltaComplete !== true) incompleteCount++;
+		}
+		if (rebuildMoments) {
+			mean = 0;
+			m2 = 0;
+			let count = 0;
+			for (let j = Math.max(0, cutoff + 1); j <= index; j++) {
+				if (raw[j] === null) continue;
+				const distance = raw[j] - mean;
+				mean += distance / ++count;
+				m2 += distance * (raw[j] - mean);
+			}
+		}
+		// Expire window observations, never the cumulative sums.
 		while (minHead < minimum.length && minimum[minHead] <= cutoff) minHead++;
 		while (maxHead < maximum.length && maximum[maxHead] <= cutoff) maxHead++;
 		// Exclude the current candle when testing a fresh breakout of this same window.
@@ -103,11 +127,13 @@ export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 		}
 		const minD = minHead < minimum.length ? raw[minimum[minHead]] : null;
 		const maxD = maxHead < maximum.length ? raw[maximum[maxHead]] : null;
-		const score = !available
-			? null
-			: maxD === minD
-				? 0
-				: Math.max(-1, Math.min(1, (2 * (difference - minD)) / (maxD - minD) - 1));
+		if (sampleCount && minD === maxD) {
+			mean = minD;
+			m2 = 0;
+		}
+		const meanD = sampleCount ? mean : null;
+		const stdD = sampleCount ? Math.sqrt(Math.max(0, m2) / sampleCount) : null;
+		const zScore = !available ? null : stdD > 0 ? (difference - mean) / stdD : 0;
 		results.push({
 			time: bar.time,
 			spotCvd,
@@ -115,7 +141,10 @@ export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
 			difference,
 			minD,
 			maxD,
-			score,
+			meanD,
+			stdD,
+			zScore,
+			score: zScore,
 			previousMinD,
 			previousMaxD,
 			windowCount: Math.min(index + 1, windowBars),

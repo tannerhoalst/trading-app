@@ -84,26 +84,30 @@ markets and their history caches, while the shared archive-provider throttle sti
 speed. Historical downloads are restricted to the selected chart. Restart the launcher to apply configuration
 changes. The optional Pi deployment uses its own compact configuration.
 
-The combined OI/CVD pane plots aggregate open interest in the selected base asset as a white line over a perp-minus-spot
-CVD imbalance background. Following the PDF's Perp Imbalance Meter, cumulative perp CVD minus spot
-CVD is normalized against its observed minimum and maximum over the latest 1,440 candles of the
-selected timeframe, or fewer when available history is shorter.
-Muted red is positive and teal negative, with background opacity `0.45 × abs(score)^1.5` and
-gradients between candle centers. This visual styling adds no EMA or score delay. Partial history
-is usable immediately without a warm-up label; a flat range is transparent. Chart history and backfill
-remain fourteen days. OI accepts only samples with fresh values from all four venues.
-The lower panes are Open Interest, Funding Rate, and Premium Index, in that order, with equal heights.
+The combined OI/CVD pane plots aggregate open interest as a thin white line over a perp-minus-spot
+CVD imbalance background. Cumulative imbalance is centered on its trailing 1,440-candle mean.
+Its actual z-score controls brightness: values within +/-1 are transparent; positive deviations
+beyond +1 are red and negative deviations beyond -1 are cyan. With `s = max(0, abs(z) - 1)`,
+opacity is `0.5 × s / (1 + s)`, approaching 50% without a hard z-score cap or normalization
+against window extremes. Each candle retains its own historical score; gradients between
+centers preserve the neutral region and add no EMA or score delay. Partial history remains
+usable immediately; flat windows are transparent. Fourteen displayed days have five additional
+days of hidden warmup context.
+OI accepts only samples with fresh values from all four venues.
+The lower panes are Open Interest, Premium Index, and Funding Rate, with equal heights.
 Funding uses fresh base-asset open-interest weights and an eight-hour rate equivalent. Its white line
 has cyan fill above zero and red fill below zero; each candle retains its closing estimate.
 Premium Index averages OI-weighted mark/index premiums within each candle, with a white line,
 red fill above zero, and cyan fill below zero. Tape speed is no longer displayed.
-On startup, the backend automatically backfills the previous fourteen days in the background using
+For the selected chart, the backend backfills fourteen displayed days plus hidden price/trade-flow
+warmup in the background using
 Binance's public candle/OI endpoints and free CryptoHFTData archives for the other inputs.
 Validated hourly summaries are cached on disk and reused on restart. Historical OI and the OI
 profile are sampled; missing or rejected data stays unavailable. See the
 [backfill details](docs/indicators.md#historical-availability) for coverage and validation limits.
 
-The strategy specification is [`backend/pecker_dashboard.pdf`](backend/pecker_dashboard.pdf).
+The original reference is [`backend/pecker_dashboard.pdf`](backend/pecker_dashboard.pdf);
+current behavior deliberately differs, including the CVD z-score background.
 Indicator formulas and interpretation are documented in
 [`docs/indicators.md`](docs/indicators.md).
 Implementation coverage is tracked in [`docs/strategy-status.md`](docs/strategy-status.md).
@@ -115,8 +119,8 @@ guarded automated-trading system is in
 
 Dependency maintenance uses Dependabot update PRs, CI checks, and a daily npm security audit.
 Compatible updates can auto-merge once the required GitHub settings are enabled; Pi deployment
-remains manual. See [automatic dependency maintenance](RASPBERRY_PI_SETUP.md#automatic-dependency-maintenance)
-for the one-time setup.
+remains manual. See the [Dependabot configuration](.github/dependabot.yml) and
+[auto-merge workflow](.github/workflows/dependabot-automerge.yml) for the configured policy.
 
 ## Backend layout
 
@@ -165,8 +169,11 @@ This restructure keeps existing configuration, saved-file schemas, and WebSocket
 ## CVD background
 
 The Open Interest pane uses cumulative perpetual CVD minus cumulative spot CVD,
-normalized against its trailing 1,440-candle minimum and maximum. On the 5-minute
-chart this spans five days. Values above the range midpoint shade red; values
-below it shade cyan, fading toward black near the midpoint. Each candle uses only
-its own trailing history, including hidden warmup candles. Missing observations
-remain unavailable. A persistent trend can produce an extended stretch of one color.
+centered on its trailing 1,440-candle mean. On the 5-minute chart this spans five days.
+The actual z-score controls opacity: within +/-1 is transparent, beyond +1 is red, and below
+-1 is cyan. With `s = max(0, abs(z) - 1)`, opacity is `0.5 × s / (1 + s)`:
+25% at |z|=2, about 33% at |z|=3, and gradually approaching 50%. There is no normalization
+against the window maximum. Each candle uses only its own trailing history, including hidden
+warmup candles. Missing observations remain unavailable. A persistent trend can still produce
+an extended stretch of one color. See the [complete definition](docs/indicators.md#aggregate-cvd)
+for population variance, missing data, timeframe behavior, and rendering details.

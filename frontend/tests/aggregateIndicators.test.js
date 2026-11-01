@@ -19,7 +19,7 @@ const candle = (time, metrics = {}) => ({
 	...metrics
 });
 
-test('open interest pane scales to candle extrema and reads raw BTC values', () => {
+test('open interest line scales to verified closing values rather than intrabar extrema', () => {
 	const indicator = new OpenInterestCvdRenderer();
 	const data = [
 		{
@@ -35,8 +35,8 @@ test('open interest pane scales to candle extrema and reads raw BTC values', () 
 	];
 	indicator.setTimeScale({ getVisibleData: () => ({ data }) });
 	indicator.updateRange();
-	assert.equal(indicator.currentMin, 100_000);
-	assert.equal(indicator.currentMax, 120_000);
+	assert.equal(indicator.currentMin, 109_989);
+	assert.equal(indicator.currentMax, 110_011);
 	assert.equal(indicator.getCursorReadout(50, 100).text, '110,000');
 });
 
