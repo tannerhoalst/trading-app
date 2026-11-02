@@ -1,6 +1,6 @@
 import { CVD_BACKGROUND_STYLE, indicatorColorWithOpacity } from '../shared/indicatorPalette.js';
 
-export const CVD_WINDOW_BARS = 2016;
+export const CVD_WINDOW_BARS = 1440;
 export const TRADE_DELTA_FIELDS = [
 	'perpDelta',
 	'spotDelta',
@@ -48,7 +48,7 @@ export function imbalanceColor(score) {
 }
 
 /**
- * Cumulative perp-minus-spot delta, centered on its trailing 2,016-candle mean.
+ * Cumulative perp-minus-spot delta, centered on its trailing 1,440-candle mean.
  * The display score is the population z-score, without range normalization.
  * Brightness uses a quiet +/-1 region and a gradual, symmetric saturation curve.
  * Aggregate timeframes first. Each candle uses only its own trailing history;

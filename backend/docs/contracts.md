@@ -46,7 +46,7 @@ coverage gate. Volume denominators and trade counts are not used by the CVD back
 
 The frontend sums minute deltas into the selected timeframe, accumulates each leg, and computes
 `D = cumulativePerpDelta - cumulativeSpotDelta`. Each candle uses the mean and population standard
-deviation of finite D observations in its trailing 2,016 candle slots, including itself:
+deviation of finite D observations in its trailing 1,440 candle slots, including itself:
 `z = (D - meanD) / stdD`. A flat window gives zero. The score is not range-normalized or clipped
 at two standard deviations. With `s = max(0, abs(z) - 1)`, opacity is `0.5 * s / (1 + s)`;
 positive deviations beyond +1 are red and negative deviations below -1 are cyan. The +/-1 region

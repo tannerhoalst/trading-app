@@ -5,7 +5,7 @@ import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { renderValueAxis } from './ValueAxis.js';
 import { renderCvdBackground } from './CvdBackground.js';
 
-/** Thin white open interest line over the trailing 2,016-candle perp-minus-spot CVD z-score background. */
+/** Thin white open interest line over the trailing 1,440-candle perp-minus-spot CVD z-score background. */
 export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'openInterest', showMidline: false });

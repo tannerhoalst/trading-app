@@ -85,13 +85,13 @@ speed. Historical downloads are restricted to the selected chart. Restart the la
 changes. The optional Pi deployment uses its own compact configuration.
 
 The combined OI/CVD pane plots aggregate open interest as a thin white line over a perp-minus-spot
-CVD imbalance background. Cumulative imbalance is centered on its trailing 2,016-candle mean.
+CVD imbalance background. Cumulative imbalance is centered on its trailing 1,440-candle mean.
 Its actual z-score controls brightness: values within +/-1 are transparent; positive deviations
 beyond +1 are red and negative deviations beyond -1 are cyan. With `s = max(0, abs(z) - 1)`,
 opacity is `0.5 × s / (1 + s)`, approaching 50% without a hard z-score cap or normalization
 against window extremes. Each candle retains its own historical score; gradients between
 centers preserve the neutral region and add no EMA or score delay. Partial history remains
-usable immediately; flat windows are transparent. Fourteen displayed days have seven additional
+usable immediately; flat windows are transparent. Fourteen displayed days have five additional
 days of hidden warmup context.
 OI accepts only samples with fresh values from all four venues.
 The lower panes are Open Interest, Tape Speed, and Funding Rate, with equal heights.
@@ -171,7 +171,7 @@ backend and frontend together. See [backend architecture](backend/README.md#stat
 ## CVD background
 
 The Open Interest pane uses cumulative perpetual CVD minus cumulative spot CVD,
-centered on its trailing 2,016-candle mean. On the 5-minute chart this spans seven days.
+centered on its trailing 1,440-candle mean. On the 5-minute chart this spans five days.
 The actual z-score controls opacity: within +/-1 is transparent, beyond +1 is red, and below
 -1 is cyan. With `s = max(0, abs(z) - 1)`, opacity is `0.5 × s / (1 + s)`:
 25% at |z|=2, about 33% at |z|=3, and gradually approaching 50%. There is no normalization

@@ -18,7 +18,7 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 The backend supplies aligned `trade_delta` minute totals. Weekly cumulative counters remain in
 storage/checkpoints only; the chart uses a dedicated DTO without legacy fields.
 The Open Interest background is calculated in the frontend from those minute totals, using a
-2,016-candle population z-score and a transparent +/-1 region. Its opacity gradually approaches
+1,440-candle population z-score and a transparent +/-1 region. Its opacity gradually approaches
 50%; neither z-scores nor background colors are persisted or sent by the backend. See the
 [canonical CVD definition](../docs/indicators.md#aggregate-cvd) and
 [wire contract](docs/contracts.md#cvd-inputs-and-frontend-background).
@@ -217,7 +217,7 @@ Measure reconstruction with:
 cargo test -p backend measure_history_reconstruction_cost -- --ignored --nocapture
 ```
 
-The fixture compares a 21-day rebuild with an hour plus carry context. It is a local synthetic
+The fixture compares a 19-day rebuild with an hour plus carry context. It is a local synthetic
 measurement, not an exchange-download or end-to-end loading benchmark. Production metrics include
 `history_reconstruction_ms`, `history_reconstructed_rows_total`, `history_published_rows_total`,
 and `history_published_bytes_total`, labeled by symbol. Debug `history.published` events include

@@ -1,6 +1,6 @@
 const VWAP_BAND_MULTIPLIER = 2.5;
 
-export const ROLLING_BAND_WINDOW = 2016;
+export const ROLLING_BAND_WINDOW = 1440;
 const empty = () => ({ weight: 0, mean: 0, m2: 0, partialCount: 0, sampleCount: 0 });
 
 // Anchor records must never compete with scores calculated from a startup-sized window.

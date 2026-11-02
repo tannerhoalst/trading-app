@@ -144,7 +144,7 @@ test('tape counts survive history, absolute live corrections, refreshes and time
 
 test('hidden price history fully warms every displayed 5m band across all bucket alignments', () => {
 	const displayMinutes = 14 * 24 * 60,
-		retainedMinutes = 21 * 24 * 60 + 5;
+		retainedMinutes = 19 * 24 * 60 + 5;
 	for (let alignment = 0; alignment < 5; alignment++) {
 		const store = new MarketDataStore();
 		const rows = Array.from({ length: retainedMinutes }, (_, i) =>
@@ -161,15 +161,15 @@ test('hidden price history fully warms every displayed 5m band across all bucket
 		assert.ok(
 			bars.every(
 				(b) =>
-					b.rollingBands.windowCount === 2016 &&
-					b.rollingBands.sampleCount === 2016 &&
+					b.rollingBands.windowCount === 1440 &&
+					b.rollingBands.sampleCount === 1440 &&
 					!b.rollingBands.partial
 			)
 		);
 		// Independent calculation for the oldest plotted band, including its hidden 1,439 predecessors.
 		const first = bars[0].time;
 		const window = rows.filter(
-			(r) => r.candle_open_time >= first - 2015 * 300000 && r.candle_open_time < first + 300000
+			(r) => r.candle_open_time >= first - 1439 * 300000 && r.candle_open_time < first + 300000
 		);
 		let total = 0,
 			weight = 0;
@@ -194,14 +194,14 @@ test('hidden price history fully warms every displayed 5m band across all bucket
 		// Rolling retention/live updates never expose or discard the required hidden window.
 		for (let i = 0; i < 5; i++) store.applyMessage(candle(retainedMinutes + alignment + i, 110));
 		assert.ok(
-			store.bars.every((b) => b.rollingBands.sampleCount === 2016 && !b.rollingBands.partial)
+			store.bars.every((b) => b.rollingBands.sampleCount === 1440 && !b.rollingBands.partial)
 		);
 		assert.equal(store.minutes.size, retainedMinutes);
 		store.setTimeframe('1m');
 		assert.equal(store.bars.length, displayMinutes);
 		store.setTimeframe('5m');
 		assert.ok(
-			store.bars.every((b) => b.rollingBands.sampleCount === 2016 && !b.rollingBands.partial)
+			store.bars.every((b) => b.rollingBands.sampleCount === 1440 && !b.rollingBands.partial)
 		);
 	}
 });
@@ -222,7 +222,7 @@ test('hidden CVD context warms every displayed 5m score, survives corrections an
 	const { DataSeries } = await import('../src/lib/chart/core/DataSeries.js');
 	const { OpenInterestCvdRenderer } =
 		await import('../src/lib/chart/renderers/OpenInterestCvdRenderer.js');
-	const count = 21 * 24 * 60 + 5;
+	const count = 19 * 24 * 60 + 5;
 	for (let alignment = 0; alignment < 5; alignment++) {
 		const store = new MarketDataStore();
 		const rows = Array.from({ length: count }, (_, i) =>
@@ -243,17 +243,17 @@ test('hidden CVD context warms every displayed 5m score, survives corrections an
 		assert.ok(
 			store.bars.every(
 				(b) =>
-					b.rollingCvd.windowCount === 2016 &&
-					b.rollingCvd.sampleCount === 2016 &&
+					b.rollingCvd.windowCount === 1440 &&
+					b.rollingCvd.sampleCount === 1440 &&
 					!b.rollingCvd.partial
 			)
 		);
 		const first = store.bars[0];
 		assert.notEqual(first.rollingCvd.score, 0); // Display-only normalization would incorrectly start neutral.
 		assert.equal(rollingCvd(store.bars)[0].score, 0);
-		// Independently normalize the first displayed value using the hidden seven-day delta path.
+		// Independently normalize the first displayed value using the hidden five-day delta path.
 		const window = aggregateCandles([...store.minutes.values()], '5m').filter(
-			(b) => b.time >= first.time - 2015 * 300000 && b.time <= first.time
+			(b) => b.time >= first.time - 1439 * 300000 && b.time <= first.time
 		);
 		let sum = 0;
 		const path = window.map((b) => (sum += b.perpDelta - b.spotDelta));
@@ -298,7 +298,7 @@ test('hidden CVD context warms every displayed 5m score, survives corrections an
 			store.bars.map((b) => b.rollingCvd),
 			expected()
 		);
-		assert.ok(store.bars.every((b) => b.rollingCvd.sampleCount === 2016));
+		assert.ok(store.bars.every((b) => b.rollingCvd.sampleCount === 1440));
 		store.setTimeframe('1m');
 		assert.deepEqual(
 			store.bars.map((b) => b.rollingCvd),
@@ -314,14 +314,14 @@ test('hidden CVD context warms every displayed 5m score, survives corrections an
 
 test('price-only hidden history cannot count as observed CVD warmup', () => {
 	const store = new MarketDataStore();
-	const rows = Array.from({ length: 21 * 24 * 60 + 5 }, (_, i) => row(i));
-	for (const r of rows.slice(0, 7 * 24 * 60 + 5)) r.trade_delta = null;
+	const rows = Array.from({ length: 19 * 24 * 60 + 5 }, (_, i) => row(i));
+	for (const r of rows.slice(0, 5 * 24 * 60 + 5)) r.trade_delta = null;
 	store.applyHistory(rows);
 	const first = store.bars[0].rollingCvd;
-	assert.equal(first.windowCount, 2016);
+	assert.equal(first.windowCount, 1440);
 	assert.equal(first.sampleCount, 1);
 	assert.equal(first.partial, true);
 	assert.equal(first.score, 0);
-	assert.equal(store.bars[2015].rollingCvd.sampleCount, 2016);
-	assert.equal(store.bars[2015].rollingCvd.partial, false);
+	assert.equal(store.bars[1439].rollingCvd.sampleCount, 1440);
+	assert.equal(store.bars[1439].rollingCvd.partial, false);
 });

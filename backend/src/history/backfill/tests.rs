@@ -691,16 +691,19 @@ async fn live_archive_smoke() {
 
 #[test]
 fn cvd_archive_range_covers_hidden_5m_warmup_without_expanding_other_sources() {
+    assert_eq!(PRICE_HISTORY_MINUTES, 19 * 24 * 60 + 5);
     for minute in 0..60 {
         let now = TIME + 30 * 24 * HOUR + minute * MINUTE;
         let first_visible = (now - (14 * 24 * 60 - 1) * MINUTE) / (5 * MINUTE) * (5 * MINUTE);
-        let needed = first_visible - 2_015 * 5 * MINUTE;
+        let needed = first_visible - 1_439 * 5 * MINUTE;
         for spec in sources() {
             let start = source_start(now, spec.kind);
             assert_eq!(start % HOUR, 0);
             if spec.kind == Kind::Trades {
                 assert!(start <= needed);
-                assert!(now - start >= PRICE_HISTORY_MINUTES as u64 * MINUTE);
+                let expected_window = (19 * 24 * 60 + 5) * MINUTE;
+                assert_eq!(start, (now - expected_window) / HOUR * HOUR);
+                assert!(now - start < expected_window + HOUR);
             } else {
                 assert_eq!(start, (now - BACKFILL_WINDOW) / HOUR * HOUR);
             }
@@ -882,9 +885,9 @@ async fn batched_history_matches_full_reconstruction_and_publishes_only_changes(
 #[test]
 #[ignore = "manual reconstruction cost measurement"]
 fn measure_history_reconstruction_cost() {
-    let (rows, files) = dense_fixture(21 * 24);
+    let (rows, files) = dense_fixture(19 * 24);
     let start = std::time::Instant::now();
-    let full = reconstruct(&rows, &files, TIME, TIME + 21 * 24 * HOUR).0;
+    let full = reconstruct(&rows, &files, TIME, TIME + 19 * 24 * HOUR).0;
     let full_ms = start.elapsed().as_secs_f64() * 1_000.0;
     let changed = TIME + 10 * 24 * HOUR;
     let start = std::time::Instant::now();

@@ -47,11 +47,11 @@ Historical snapshots replace earlier historical values. Only fields actually rec
 current connection take precedence; a reconnect releases the old live overrides while keeping the
 chart visible until the new snapshot arrives. Missing price candles can temporarily buffer indicator
 updates, with a five-minute expiry and a 2,048-entry limit. Display history is bounded to fourteen
-days; the canonical store retains twenty-one days plus five minutes for hidden price/trade-flow warmup.
+days; the canonical store retains nineteen days plus five minutes for hidden price/trade-flow warmup.
 The CVD background uses the population z-score of cumulative perp-minus-spot quote delta over
-2,016 candles of the selected timeframe, including the forming candle. It uses available paired
+1,440 candles of the selected timeframe, including the forming candle. It uses available paired
 deltas immediately; missing pairs stay unavailable and flat windows score zero. Higher timeframes
-may have fewer than 2,016 observations in retained history.
+may have fewer than 1,440 observations in retained history.
 
 The background is transparent for `abs(z) <= 1`. Beyond that, red indicates above-mean imbalance
 and cyan below-mean imbalance. With `s = max(0, abs(z) - 1)`, opacity is `0.5 * s / (1 + s)`:

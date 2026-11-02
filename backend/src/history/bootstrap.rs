@@ -109,7 +109,7 @@ mod tests {
         for minute_offset in 0..5 {
             let end = 1_800_000_000_000 + minute_offset * MINUTE;
             let displayed_start = (end - (14 * 24 * 60 - 1) * MINUTE) / FIVE_MINUTES * FIVE_MINUTES;
-            let needed_start = displayed_start - 2_015 * FIVE_MINUTES;
+            let needed_start = displayed_start - 1_439 * FIVE_MINUTES;
             let fetched_start = price_history_start(end);
             assert!(fetched_start <= needed_start);
             assert_eq!(fetched_start % MINUTE, 0);

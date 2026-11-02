@@ -65,11 +65,11 @@ test('short history uses all observed cumulative values without a calendar cutof
 	close(results[13].score, referenceZ([10, 2, 6, 3, 5, 4, 5, 3, 3, 3, 3, 3, 3, 3]));
 });
 
-test('distribution observations expire after exactly 2016 candles on every selectable timeframe', () => {
-	assert.equal(CVD_WINDOW_BARS, 2016);
+test('distribution observations expire after exactly 1440 candles on every selectable timeframe', () => {
+	assert.equal(CVD_WINDOW_BARS, 1440);
 	for (const minutes of [1, 5, 15, 30, 60]) {
 		const interval = minutes * 60_000;
-		const count = 2016;
+		const count = 1440;
 		const bars = Array.from({ length: count + 1 }, (_, i) =>
 			candle(i * interval, i === 0 ? 10 : i === 1 ? -8 : 0, 0, interval)
 		);
@@ -81,19 +81,19 @@ test('distribution observations expire after exactly 2016 candles on every selec
 });
 
 test('missing candle slots count toward expiry without inventing imbalance observations', () => {
-	const missing = Array.from({ length: 2016 }, (_, i) => ({
+	const missing = Array.from({ length: 1440 }, (_, i) => ({
 		...candle((i + 1) * 60_000, 0),
 		spotDelta: null
 	}));
-	const results = rollingCvd([candle(0, 10), ...missing, candle(2017 * 60_000, -5)]);
-	assert.equal(results[2015].minD, 10);
-	assert.equal(results[2016].minD, null);
-	assert.equal(results[2016].maxD, null);
-	assert.equal(results[2016].score, null);
-	assert.equal(results[2017].difference, 5);
-	assert.equal(results[2017].minD, 5);
-	assert.equal(results[2017].maxD, 5);
-	assert.equal(results[2017].score, 0);
+	const results = rollingCvd([candle(0, 10), ...missing, candle(1441 * 60_000, -5)]);
+	assert.equal(results[1439].minD, 10);
+	assert.equal(results[1440].minD, null);
+	assert.equal(results[1440].maxD, null);
+	assert.equal(results[1440].score, null);
+	assert.equal(results[1441].difference, 5);
+	assert.equal(results[1441].minD, 5);
+	assert.equal(results[1441].maxD, 5);
+	assert.equal(results[1441].score, 0);
 });
 
 test('flat paths, one-sided paths, and subdued background opacity', () => {
@@ -133,7 +133,7 @@ test('matches independently computed cumulative imbalance distribution through e
 	});
 	for (let i = 0; i < bars.length; i++) {
 		const window = observations
-			.slice(Math.max(0, i - 2015), i + 1)
+			.slice(Math.max(0, i - 1439), i + 1)
 			.filter((bar) => bar.raw !== null)
 			.map((bar) => bar.raw);
 		const minD = Math.min(...window);

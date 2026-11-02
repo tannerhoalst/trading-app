@@ -72,7 +72,7 @@ normalization with a rolling distribution centered on the mean:
 - Sum aligned minute deltas into the selected chart timeframe, then accumulate perp and spot CVD.
 - At each candle, calculate `D = cumulativePerpDelta - cumulativeSpotDelta`.
 - Calculate the mean and population standard deviation of finite D observations in the trailing
-  2,016 candle slots, including the current candle.
+  1,440 candle slots, including the current candle.
 - Calculate `meanD = sum(D) / n` and `stdD = sqrt(sum((D - meanD)^2) / n)`
   over the finite observations, using population variance (`n`, not `n - 1`).
 - Calculate `z = (D - meanD) / stdD`.
@@ -91,9 +91,9 @@ or reversal signals. A persistent trend can still produce a long stretch of one 
 equal red/cyan frequency is not guaranteed. Positive means above the recent mean, not
 necessarily positive raw D. This display rule does not change coverage handling or lookback.
 
-The 2,016-candle count applies to every timeframe: 1.4 days at 1m, seven days at 5m, twenty-one days
-at 15m, forty-two days at 30m, eighty-four days at 1h, 336 days at 4h, and 2,016 days at 1d,
-subject to available retained history. These are candle counts, not a fixed seven-day horizon;
+The 1,440-candle count applies to every timeframe: one day at 1m, five days at 5m, fifteen days
+at 15m, thirty days at 30m, sixty days at 1h, 240 days at 4h, and 1,440 days at 1d,
+subject to available retained history. These are candle counts, not a fixed five-day horizon;
 absent time intervals do not create synthetic candles.
 Only the distribution window rolls; cumulative CVD does not reset at calendar boundaries and
 is not replaced with a rolling sum. An arbitrary starting offset cancels from the scores.
@@ -104,9 +104,9 @@ minute deltas rather than adding them twice.
 
 Each candle retains the score from its own trailing window. Future observations, panning, and
 zooming never rescale earlier colors. Historical input corrections can legitimately change them.
-The chart displays fourteen days while its store retains twenty-one days plus five minutes of
+The chart displays fourteen days while its store retains nineteen days plus five minutes of
 context. Scores are calculated on the full timeframe-aggregated history before clipping hidden
-warmup candles. Higher timeframes may have fewer than 2,016 observations available.
+warmup candles. Higher timeframes may have fewer than 1,440 observations available.
 Snapshots include `meanD`, `stdD`, `zScore`, display `score` (equal to `zScore`), `windowCount`,
 `sampleCount`, and `partial`. Missing pairs never count as valid samples; an incomplete candle
 makes its containing window partial. Archive reconstruction conservatively retains its partial
@@ -186,7 +186,7 @@ refresh automatically; OI and funding caches remain reusable.
 ## Rolling Deviation Bands
 
 Chart settings offers **Rolling Deviation Bands**, calculated in the frontend over the latest
-**2,016 candles on the selected timeframe**, including the forming candle.
+**1,440 candles on the selected timeframe**, including the forming candle.
 
 `typical_price = (high + low + close) / 3`
 
@@ -204,11 +204,11 @@ The retired calendar Deviation Bands option and its CVD-record anchored overlay 
 The backend no longer calculates or publishes legacy OI-weighted bands. Rolling bands depend only
 on candle OHLCV; the OI profile continues to use its own aggregate OI and price observations.
 
-There are no top-left band or anchored-VWAP legends. Until 2,016 candles are available,
+There are no top-left band or anchored-VWAP legends. Until 1,440 candles are available,
 bands use available history; incomplete inputs retain `partial` metadata without a chart caption.
-The window counts available aggregated candles. With continuous data, 2,016 candles span seven
-days on 5m, twenty-one days on 15m, and eighty-four days on 1h. The price download and minute buffers retain
-**twenty-one days plus five minutes**: fourteen displayed days, seven days of hidden 5m warmup,
+The window counts available aggregated candles. With continuous data, 1,440 candles span five
+days on 5m, fifteen days on 15m, and sixty days on 1h. The price download and minute buffers retain
+**nineteen days plus five minutes**: fourteen displayed days, five days of hidden 5m warmup,
 and a bucket of padding for minute/5m alignment. Rolling moments consume the hidden prefix
 before any candle is supplied to the chart. Thus every displayed 5m candle has a full window
 once the price download is complete and inputs are available. The hidden prefix never becomes
@@ -224,7 +224,7 @@ partial inputs. Warmup and incomplete-history metadata are not drawn as chart te
 
 Rolling Deviation Bands calculates one active red VWAP and one active cyan VWAP on the selected
 timeframe. Restarts use the outer gray bands and the previous same-color VWAP; percentage-distance
-records no longer trigger anchors. The gray bands keep their 2,016-candle window and ±2.5 standard
+records no longer trigger anchors. The gray bands keep their 1,440-candle window and ±2.5 standard
 deviation outer bounds.
 
 - Red: the candle's high must be strictly above its outer upper band and the previous red VWAP.
@@ -312,9 +312,9 @@ false open-interest activity. The point of control and value area use absolute O
 ## Historical availability
 
 Opening a chart enables collection and historical downloads for that selected market only.
-About twenty-one days of price candles are restored without delaying live collection. Seven days plus one 5m alignment bucket are hidden warmup context for the displayed
+About nineteen days of price candles are restored without delaying live collection. Five days plus one 5m alignment bucket are hidden warmup context for the displayed
 fourteen-day chart. The backend snapshot and frontend canonical minute store retain that whole
-range. Spot/perpetual trade-flow backfill uses the same twenty-one-day-plus-five-minute range,
+range. Spot/perpetual trade-flow backfill uses the same nineteen-day-plus-five-minute range,
 rounded outward to whole archive hours, so hidden CVD context is restored as well. Other
 indicator archives (OI, funding) remain limited to fourteen days. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
 configuration omits the setting. Set it to `false` to collect locally only.

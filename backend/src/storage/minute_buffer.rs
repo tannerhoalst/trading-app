@@ -2,9 +2,9 @@ use crate::domain::{FundingMetrics, MetricSource, OpenInterestOhlc, TotalData};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-// Fourteen displayed days plus 2,016 prior 5m candles and one bucket of alignment padding.
+// Fourteen displayed days plus 1,440 prior 5m candles and one bucket of alignment padding.
 // Keep in sync with frontend/src/lib/market/retention.js.
-pub(crate) const PRICE_HISTORY_MINUTES: usize = 21 * 24 * 60 + 5;
+pub(crate) const PRICE_HISTORY_MINUTES: usize = 14 * 24 * 60 + 1_440 * 5 + 5;
 
 /// Bounded one-minute state used for history snapshots and live chart updates.
 #[derive(Debug, Clone, Serialize)]
@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(rows.len(), PRICE_HISTORY_MINUTES);
         assert_eq!(rows[0].candle_open_time_secs, 60);
         let displayed_start = rows.last().unwrap().candle_open_time_secs - (14 * 24 * 60 - 1) * 60;
-        assert!(displayed_start - rows[0].candle_open_time_secs >= 2_016 * 5 * 60);
+        assert!(displayed_start - rows[0].candle_open_time_secs >= 1_440 * 5 * 60);
     }
 
     #[test]

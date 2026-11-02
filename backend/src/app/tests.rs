@@ -147,7 +147,7 @@ async fn local_price_restore_includes_hidden_warmup_before_display_history() {
     let app = app(directory.path());
     let market = app.market_context(&TaskSupervisor::new());
     let now = current_unix_time() / 60_000 * 60_000;
-    for days in [1, 20, 22] {
+    for days in [1, 18, 20] {
         let saved = row(now - days * 24 * 60 * 60_000);
         let session = market
             .state
@@ -172,7 +172,7 @@ async fn local_price_restore_includes_hidden_warmup_before_display_history() {
     let rows = market.state.buffer.lock().await.get_all_data();
     assert_eq!(
         rows[0].candle_open_time_secs,
-        (now - 20 * 24 * 60 * 60_000) / 1_000
+        (now - 18 * 24 * 60 * 60_000) / 1_000
     );
 }
 
