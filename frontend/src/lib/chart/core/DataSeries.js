@@ -1,14 +1,12 @@
 import { CHART_HISTORY_MINUTES } from '../../market/retention.js';
 import { TRADE_DELTA_FIELDS } from '../../indicators/rollingCvd.js';
-import { DERIVATIVE_FIELDS } from '../../market/barFields.js';
+import { FUNDING_FIELDS } from '../../market/barFields.js';
 
 const INDICATOR_FIELDS = [
 	...TRADE_DELTA_FIELDS,
-	...DERIVATIVE_FIELDS,
+	...FUNDING_FIELDS,
 	'openInterest',
 	'openInterestOhlc',
-	'perpCvd',
-	'spotCvd',
 	'rollingBands',
 	'rollingCvd'
 ];
@@ -179,9 +177,7 @@ export class DataSeries {
 					rollingBands: null,
 					rollingCvd: null,
 					openInterest: null,
-					openInterestOhlc: null,
-					perpCvd: previous.perpCvd,
-					spotCvd: previous.spotCvd
+					openInterestOhlc: null
 				};
 				for (const field of INDICATOR_FIELDS) {
 					if (!(field in placeholder))

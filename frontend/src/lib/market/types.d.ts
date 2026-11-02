@@ -38,29 +38,8 @@ export interface MarketBar extends Candle {
 	tradeCount?: number | null;
 	deltaComplete?: boolean;
 	deltaEndTime?: number;
-	perpCvd?: number | null;
-	spotCvd?: number | null;
 	fundingRate?: number | null;
 	fundingVenues?: number;
-	premiumIndex?: number | null;
-	premiumSamples?: number;
-	premiumVenues?: number;
-	premiumComponents?: Array<{
-		mark_price: number;
-		index_price: number;
-		mark_time: number;
-		index_time: number;
-		open_interest: number;
-		open_interest_time: number;
-		premium: number;
-	} | null>;
-	premiumCoverageChanged?: boolean;
-	premiumIntervalMs?: number;
-	liquidations?: number | null;
-	longLiquidations?: number | null;
-	shortLiquidations?: number | null;
-	liquidationVenues?: number;
-	liquidationPartial?: boolean;
 }
 
 export type LivePatch = Partial<MarketBar> & Pick<MarketBar, 'time'>;

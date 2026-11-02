@@ -2,7 +2,7 @@
 use crate::{
     api::publish::broadcast_historical_snapshot,
     app::market::MarketContext,
-    domain::time::{current_unix_time, wire_time},
+    domain::time::{current_unix_time, UnixSeconds},
     domain::{DataProvenance, HistoricalMinute, MetricSource, TotalData},
     error::Result,
     storage::{minute_buffer::PRICE_HISTORY_MINUTES, minutes},
@@ -14,33 +14,31 @@ const WEEK: u64 = 7 * 24 * 60 * MINUTE;
 pub(crate) async fn restore_local(ctx: &MarketContext) -> Result<usize> {
     let now = current_unix_time();
     let start = price_history_start(now);
-    let first_session = ctx.builder.lock().await.session_start_for(start);
-    let data_dir = ctx.storage.lock().await.data_dir();
+    let first_session = ctx.state.builder.lock().await.session_start_for(start);
+    let data_dir = ctx.state.storage.lock().await.data_dir();
     let rows = tokio::task::spawn_blocking(move || {
         let mut rows = Vec::new();
         let mut session = first_session;
         while session <= now {
             let path = minutes::minute_rows_path(&data_dir, session);
             match minutes::load(&path, session) {
-                Ok(saved) => rows.extend(
-                    saved
-                        .into_iter()
-                        .filter(|row| (start..=now).contains(&wire_time(row.candle_open_time))),
-                ),
+                Ok(saved) => rows.extend(saved.into_iter().filter(|row| {
+                    (start..=now).contains(&UnixSeconds(row.candle_open_time_secs).to_millis().0)
+                })),
                 Err(error) => {
                     tracing::warn!(%error, path = %path.display(), "persisted history unavailable")
                 }
             }
             session = session.saturating_add(WEEK);
         }
-        rows.sort_by_key(|row| row.candle_open_time);
+        rows.sort_by_key(|row| row.candle_open_time_secs);
         rows
     })
     .await
     .map_err(|e| crate::error::TradingError::SystemError(e.to_string()))?;
     let count = rows.len();
-    ctx.builder.lock().await.seed_enriched_history(&rows);
-    ctx.buffer.lock().await.replace_all(rows);
+    ctx.state.builder.lock().await.seed_enriched_history(&rows);
+    ctx.state.buffer.lock().await.replace_all(rows);
     Ok(count)
 }
 
@@ -60,7 +58,7 @@ pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>, pass: &super::schedule
     {
         Ok(candles) => {
             let remote = price_rows(&candles, start);
-            let mut buffer = ctx.buffer.lock().await;
+            let mut buffer = ctx.state.buffer.lock().await;
             // Preserve every existing enriched row, including archives and late corrections.
             let merged = minutes::merge(remote, buffer.get_all_data());
             buffer.replace_all(merged);
@@ -84,15 +82,15 @@ fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalDa
         .iter()
         .filter(|minute| minute.open_time_ms >= output_start_ms)
         .map(|minute| TotalData {
-            candle_open_time: minute.open_time_ms / 1_000,
-            current_time: minute.open_time_ms.saturating_add(59_999),
+            candle_open_time_secs: minute.open_time_ms / 1_000,
+            current_time_ms: minute.open_time_ms.saturating_add(59_999),
             candle: minute.candle.clone(),
             open_interest: 0.0,
             open_interest_ohlc: None,
             trade_delta: None,
             cumulative_perp_volume_delta: 0.0,
             cumulative_spot_volume_delta: 0.0,
-            derivatives: Default::default(),
+            funding: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::FuturesKline,
                 ..DataProvenance::default()
@@ -111,7 +109,7 @@ mod tests {
         for minute_offset in 0..5 {
             let end = 1_800_000_000_000 + minute_offset * MINUTE;
             let displayed_start = (end - (14 * 24 * 60 - 1) * MINUTE) / FIVE_MINUTES * FIVE_MINUTES;
-            let needed_start = displayed_start - 1_439 * FIVE_MINUTES;
+            let needed_start = displayed_start - 2_015 * FIVE_MINUTES;
             let fetched_start = price_history_start(end);
             assert!(fetched_start <= needed_start);
             assert_eq!(fetched_start % MINUTE, 0);

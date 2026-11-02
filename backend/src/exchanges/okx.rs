@@ -58,7 +58,7 @@ pub(crate) fn parse_okx(
     updates
 }
 
-use crate::domain::derivatives::{FundingObservation, LiquidatedSide, Liquidation};
+use crate::domain::funding::FundingObservation;
 use crate::exchanges::http::{first, number, symbol, timestamp};
 pub(crate) fn parse_funding(
     instrument: Instrument,
@@ -77,68 +77,6 @@ pub(crate) fn parse_funding(
         (number(rate, "fundingRate")?, hours)
     };
     FundingObservation::new(rate, hours, now)
-}
-
-pub(crate) fn parse_liquidations(
-    instrument: Instrument,
-    value: &Value,
-    contract_base: Option<f64>,
-) -> Vec<Liquidation> {
-    let mut events = Vec::new();
-    let mut add =
-        |item: &Value, time_key: &str, notional: Option<f64>, side: Option<LiquidatedSide>| {
-            if let (Some(time), Some(notional), Some(side)) =
-                (timestamp(item, time_key), notional, side)
-            {
-                events.push(Liquidation {
-                    time,
-                    notional,
-                    side,
-                    key: item.to_string(),
-                });
-            }
-        };
-
-    if value.pointer("/arg/channel").and_then(Value::as_str) != Some("liquidation-orders") {
-        return events;
-    }
-    for item in value
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if !symbol(item, "instId", instrument.okx_perp()) {
-            continue;
-        }
-        for detail in item
-            .get("details")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            add(
-                detail,
-                "ts",
-                number(detail, "bkPx")
-                    .zip(number(detail, "sz"))
-                    .zip(contract_base)
-                    .map(|((p, q), size)| p * q * size),
-                match detail.get("posSide").and_then(Value::as_str) {
-                    Some("long") => Some(LiquidatedSide::Long),
-                    Some("short") => Some(LiquidatedSide::Short),
-                    Some("net") => match detail.get("side").and_then(Value::as_str) {
-                        Some("sell") => Some(LiquidatedSide::Long),
-                        Some("buy") => Some(LiquidatedSide::Short),
-                        _ => None,
-                    },
-                    _ => None,
-                },
-            );
-        }
-    }
-
-    events
 }
 
 pub(crate) async fn contract_size(

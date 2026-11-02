@@ -4,7 +4,7 @@ export const TRADING_SESSION_COLORS = Object.freeze({
 	newYork: '#16a34a',
 	asiaLondonOverlap: '#9333ea',
 	londonNewYorkOverlap: '#0891b2',
-	offSession: '#ffff00'
+	offSession: 'transparent'
 });
 
 export const REGIONAL_SESSION_TIME_ZONES = Object.freeze({

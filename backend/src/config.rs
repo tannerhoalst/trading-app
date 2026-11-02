@@ -81,7 +81,9 @@ pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub ws_port: u16,
-    pub ws_lag_disconnect_threshold: u32,
+    // Accept the retired option in existing files without keeping it in emitted configuration.
+    #[serde(default, rename = "ws_lag_disconnect_threshold", skip_serializing)]
+    _legacy_ws_lag_disconnect_threshold: Option<serde::de::IgnoredAny>,
     /// Optional compiled frontend directory served by the API listener.
     #[serde(default)]
     pub frontend_dir: Option<PathBuf>,
@@ -221,7 +223,7 @@ impl Default for Config {
                 host: "127.0.0.1".to_string(),
                 port: 3000,
                 ws_port: 3001,
-                ws_lag_disconnect_threshold: 5,
+                _legacy_ws_lag_disconnect_threshold: None,
                 frontend_dir: None,
             },
             binance: BinanceConfig {
@@ -415,11 +417,7 @@ impl Config {
                 "Server port and WebSocket port must be different".to_string(),
             ));
         }
-        if self.server.ws_lag_disconnect_threshold == 0 {
-            return Err(TradingError::ConfigError(
-                "server.ws_lag_disconnect_threshold must be greater than 0".to_string(),
-            ));
-        }
+
         if self.security.tls_cert_path.is_some() ^ self.security.tls_key_path.is_some() {
             return Err(TradingError::ConfigError(
                 "Both security.tls_cert_path and security.tls_key_path must be set together"
@@ -698,5 +696,15 @@ mod tests {
         let mut config = Config::default();
         config.security.admin_token = Some("   ".to_string());
         assert!(config.validate().is_err());
+    }
+    #[test]
+    fn retired_lag_threshold_is_accepted_but_not_emitted() {
+        let mut saved = serde_json::to_value(Config::default()).unwrap();
+        saved["server"]["ws_lag_disconnect_threshold"] = serde_json::json!(5);
+        let restored: Config = serde_json::from_value(saved).unwrap();
+        restored.validate().unwrap();
+        assert!(serde_json::to_value(restored).unwrap()["server"]
+            .get("ws_lag_disconnect_threshold")
+            .is_none());
     }
 }

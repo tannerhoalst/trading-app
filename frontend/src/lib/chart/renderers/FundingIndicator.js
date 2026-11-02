@@ -2,7 +2,7 @@ import { CHART_FONT_FAMILY, axisLabelCenter, drawAxisSeparator } from './axisSty
 import { IndicatorRenderer } from './IndicatorRenderer.js';
 import { AXIS_VALUE_LABEL_HEIGHT, drawAxisValueLabel } from './AxisValueLabel.js';
 import { generateInteriorTicks, selectSpacedAxisLabels } from '../core/axisTicks.js';
-import { renderFundingArea } from './FundingArea.js';
+import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
 
 const AXIS_STEPS = 4;
 const VERTICAL_PADDING = 5;
@@ -23,7 +23,7 @@ export function fundingPercentRange(basisPointValues) {
 	return { min, max };
 }
 
-/** White line with a signed, subtle area fill between the curve and zero. */
+/** Thin signed line: green above zero, red below zero, white at zero. */
 export class FundingIndicator extends IndicatorRenderer {
 	constructor(options = {}) {
 		super({
@@ -91,7 +91,6 @@ export class FundingIndicator extends IndicatorRenderer {
 		const visible = this.timeScale?.getVisibleData();
 		const bars = this.visibleFundingBars(visible);
 		this.updateRange(bars.map((bar) => bar.basisPoints));
-		renderFundingArea(ctx, this, x, y, chartWidth, height, bars);
 		this.renderFundingLine(ctx, x, y, chartWidth, height, bars);
 		this.renderYAxis(ctx, x + chartWidth, y, this.yAxisWidth, height, bars);
 	}
@@ -124,7 +123,10 @@ export class FundingIndicator extends IndicatorRenderer {
 		ctx.lineWidth = 1 / (ctx.getTransform?.().a || 1);
 		ctx.lineJoin = 'round';
 		ctx.strokeStyle = this.color;
-		const segment = (fromX, fromY, toX, toY) => {
+		const color = (value) =>
+			value > 0 ? INDICATOR_PALETTE.green : value < 0 ? INDICATOR_PALETTE.red : this.color;
+		const segment = (fromX, fromY, toX, toY, strokeColor) => {
+			ctx.strokeStyle = strokeColor;
 			ctx.beginPath();
 			ctx.moveTo(fromX, fromY);
 			ctx.lineTo(toX, toY);
@@ -137,7 +139,21 @@ export class FundingIndicator extends IndicatorRenderer {
 			if (current.index !== previous.index + 1) continue;
 			const previousY = this.percentToPaneY(previous.percent, y, height);
 			const currentY = this.percentToPaneY(current.percent, y, height);
-			segment(previous.x, previousY, current.x, currentY);
+			if (previous.percent * current.percent < 0) {
+				const fraction = -previous.percent / (current.percent - previous.percent);
+				const zeroX = previous.x + fraction * (current.x - previous.x);
+				const zeroY = this.percentToPaneY(0, y, height);
+				segment(previous.x, previousY, zeroX, zeroY, color(previous.percent));
+				segment(zeroX, zeroY, current.x, currentY, color(current.percent));
+			} else {
+				segment(
+					previous.x,
+					previousY,
+					current.x,
+					currentY,
+					color(current.percent || previous.percent)
+				);
+			}
 		}
 		ctx.restore();
 	}

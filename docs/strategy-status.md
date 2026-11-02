@@ -12,15 +12,14 @@ Active data products:
 - rolling deviation bands with outer-band wick-extreme anchored VWAPs
 - aggregate open-interest profile
 - OI-weighted funding rate, normalized to eight hours
-- OI-weighted mark–index premium, displayed as percent
-- reported selected-market perpetual liquidations per candle (retained data; no chart pane)
+- combined spot/perpetual trade counts per candle, displayed as the orange Tape Speed line
 
-Trade-based, funding, and premium aggregates use Binance, Bybit, OKX, and Hyperliquid subject to freshness,
-validation, and venue-specific connection/rate policies. Liquidations use Binance, Bybit, and OKX;
-Hyperliquid market-wide liquidation data is unavailable through its standard public WebSocket. No order placement, account access,
+Trade-based and funding aggregates use Binance, Bybit, OKX, and Hyperliquid subject to freshness,
+validation, and venue-specific connection/rate policies. Premium Index and liquidation collection
+have been removed. No order placement, account access,
 position management, or live trading is implemented.
 
-The lower panes are Open Interest, Premium Index, and Funding Rate, in that order.
+The lower panes are Open Interest, Tape Speed, and Funding Rate, in that order.
 Only the selected chart collects live data and downloads history.
 
 See [indicators.md](./indicators.md) for definitions and

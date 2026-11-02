@@ -38,15 +38,53 @@ impl Default for CircuitBreakerConfig {
     }
 }
 
-/// Internal state for circuit breaker
+/// Each phase owns only the counters that are meaningful in that phase.
+#[derive(Debug)]
+enum Phase {
+    Closed {
+        failures: u32,
+        last_failure: Option<Instant>,
+    },
+    Open {
+        since: Instant,
+    },
+    HalfOpen {
+        successes: u32,
+        in_flight: u32,
+    },
+}
+impl Phase {
+    fn status(&self) -> CircuitState {
+        match self {
+            Self::Closed { .. } => CircuitState::Closed,
+            Self::Open { .. } => CircuitState::Open,
+            Self::HalfOpen { .. } => CircuitState::HalfOpen,
+        }
+    }
+}
 #[derive(Debug)]
 struct CircuitBreakerState {
-    state: CircuitState,
-    failure_count: u32,
-    success_count: u32,
-    last_failure_time: Option<Instant>,
-    last_state_change: Instant,
-    half_open_requests: u32,
+    phase: Phase,
+    generation: u64,
+}
+
+/// Admission belongs to one circuit generation. Dropping a cancelled request releases its probe.
+struct RequestPermit<'a> {
+    breaker: &'a CircuitBreaker,
+    generation: Option<u64>,
+}
+impl RequestPermit<'_> {
+    fn finish(mut self, outcome: bool) {
+        self.breaker
+            .complete(self.generation.take().unwrap(), Some(outcome));
+    }
+}
+impl Drop for RequestPermit<'_> {
+    fn drop(&mut self) {
+        if let Some(generation) = self.generation.take() {
+            self.breaker.complete(generation, None);
+        }
+    }
 }
 
 /// Thread-safe circuit breaker for protecting external service calls
@@ -80,265 +118,269 @@ impl CircuitBreaker {
             name: name.into(),
             config,
             state: Arc::new(RwLock::new(CircuitBreakerState {
-                state: CircuitState::Closed,
-                failure_count: 0,
-                success_count: 0,
-                last_failure_time: None,
-                last_state_change: Instant::now(),
-                half_open_requests: 0,
+                phase: Phase::Closed {
+                    failures: 0,
+                    last_failure: None,
+                },
+                generation: 0,
             })),
             metrics: Arc::new(parking_lot::Mutex::new(CircuitBreakerMetrics::default())),
         }
     }
 
-    /// Check if request should be allowed
-    pub fn should_allow(&self) -> Result<()> {
+    fn acquire(&self) -> Result<RequestPermit<'_>> {
         let mut state = self.state.write();
+        let mut metrics = self.metrics.lock();
         let now = Instant::now();
-
-        // Update metrics
+        metrics.total_requests += 1;
+        if matches!(state.phase, Phase::Open { since } if now.duration_since(since) >= self.config.timeout_duration)
         {
-            let mut metrics = self.metrics.lock();
-            metrics.total_requests += 1;
+            self.transition(
+                &mut state,
+                &mut metrics,
+                Phase::HalfOpen {
+                    successes: 0,
+                    in_flight: 0,
+                },
+            );
         }
-
-        // Check if we should transition states
-        self.check_state_transition(&mut state, now);
-
-        match state.state {
-            CircuitState::Closed => Ok(()),
-            CircuitState::Open => {
-                let mut metrics = self.metrics.lock();
-                metrics.rejected_requests += 1;
-                Err(TradingError::CircuitBreakerOpen(format!(
-                    "Circuit breaker '{}' is open",
-                    self.name
-                )))
-            }
-            CircuitState::HalfOpen => {
-                if state.half_open_requests < self.config.half_open_max_requests {
-                    state.half_open_requests += 1;
-                    Ok(())
-                } else {
-                    let mut metrics = self.metrics.lock();
-                    metrics.rejected_requests += 1;
-                    Err(TradingError::CircuitBreakerOpen(format!(
-                        "Circuit breaker '{}' half-open limit reached",
-                        self.name
-                    )))
+        let allowed = match &mut state.phase {
+            Phase::Closed {
+                failures,
+                last_failure,
+            } => {
+                if last_failure
+                    .is_some_and(|last| now.duration_since(last) > self.config.window_duration)
+                {
+                    *failures = 0;
+                    *last_failure = None;
                 }
+                true
             }
+            Phase::HalfOpen { in_flight, .. }
+                if *in_flight < self.config.half_open_max_requests =>
+            {
+                *in_flight += 1;
+                true
+            }
+            _ => false,
+        };
+        if !allowed {
+            metrics.rejected_requests += 1;
+            return Err(TradingError::CircuitBreakerOpen(format!(
+                "Circuit breaker '{}' rejects requests in {:?}",
+                self.name,
+                state.phase.status()
+            )));
         }
+        Ok(RequestPermit {
+            breaker: self,
+            generation: Some(state.generation),
+        })
     }
 
-    /// Record a successful request
-    pub fn record_success(&self) {
+    fn complete(&self, generation: u64, outcome: Option<bool>) {
         let mut state = self.state.write();
         let mut metrics = self.metrics.lock();
-        metrics.successful_requests += 1;
-
-        match state.state {
-            CircuitState::HalfOpen => {
-                state.success_count += 1;
-                state.half_open_requests = state.half_open_requests.saturating_sub(1);
-
-                if state.success_count >= self.config.success_threshold {
-                    self.transition_to_closed(&mut state, &mut metrics);
-                }
-            }
-            CircuitState::Closed => {
-                // Reset failure count on success in closed state
-                state.failure_count = 0;
-            }
-            _ => {}
+        match outcome {
+            Some(true) => metrics.successful_requests += 1,
+            Some(false) => metrics.failed_requests += 1,
+            None => {} // Cancellation / chart deselection is not an exchange outcome.
         }
-    }
-
-    /// Record a failed request
-    pub fn record_failure(&self) {
-        let mut state = self.state.write();
-        let mut metrics = self.metrics.lock();
+        // A late request cannot close a newer open circuit or consume a new probe's slot.
+        if state.generation != generation {
+            return;
+        }
         let now = Instant::now();
-
-        metrics.failed_requests += 1;
-        state.last_failure_time = Some(now);
-
-        match state.state {
-            CircuitState::Closed => {
-                state.failure_count += 1;
-
-                if state.failure_count >= self.config.failure_threshold {
-                    self.transition_to_open(&mut state, &mut metrics, now);
+        let next = match &mut state.phase {
+            Phase::Closed {
+                failures,
+                last_failure,
+            } => {
+                match outcome {
+                    Some(true) => {
+                        *failures = 0;
+                        *last_failure = None;
+                    }
+                    Some(false) => {
+                        if last_failure.is_some_and(|last| {
+                            now.duration_since(last) > self.config.window_duration
+                        }) {
+                            *failures = 0;
+                        }
+                        *failures = failures.saturating_add(1);
+                        *last_failure = Some(now);
+                    }
+                    None => {}
+                }
+                (*failures >= self.config.failure_threshold && outcome == Some(false))
+                    .then_some(Phase::Open { since: now })
+            }
+            Phase::HalfOpen {
+                successes,
+                in_flight,
+            } => {
+                *in_flight = in_flight.saturating_sub(1);
+                match outcome {
+                    Some(false) => Some(Phase::Open { since: now }),
+                    Some(true) => {
+                        *successes += 1;
+                        (*successes >= self.config.success_threshold).then_some(Phase::Closed {
+                            failures: 0,
+                            last_failure: None,
+                        })
+                    }
+                    None => None,
                 }
             }
-            CircuitState::HalfOpen => {
-                state.half_open_requests = state.half_open_requests.saturating_sub(1);
-                self.transition_to_open(&mut state, &mut metrics, now);
-            }
-            _ => {}
+            Phase::Open { .. } => None,
+        };
+        if let Some(next) = next {
+            self.transition(&mut state, &mut metrics, next);
         }
     }
 
-    /// Execute a function with circuit breaker protection
+    fn transition(
+        &self,
+        state: &mut CircuitBreakerState,
+        metrics: &mut CircuitBreakerMetrics,
+        next: Phase,
+    ) {
+        tracing::info!(event = "circuit.transition", circuit = %self.name, from = ?state.phase.status(), to = ?next.status(), "circuit breaker changed state");
+        state.generation = state.generation.wrapping_add(1);
+        state.phase = next;
+        metrics.state_changes += 1;
+    }
+
+    /// Execute with a cancellation-safe admission permit.
     pub async fn call<F, T, Fut>(&self, f: F) -> Result<T>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
     {
-        self.should_allow()?;
-
-        match f().await {
-            Ok(result) => {
-                self.record_success();
-                Ok(result)
-            }
-            Err(e @ TradingError::HistoryNotSelected(_)) => {
-                // A local scheduling decision is neither an exchange failure nor a success.
-                let mut state = self.state.write();
-                state.half_open_requests = state.half_open_requests.saturating_sub(1);
-                Err(e)
-            }
-            Err(e) => {
-                self.record_failure();
-                Err(e)
-            }
+        let permit = self.acquire()?;
+        let result = f().await;
+        match &result {
+            Ok(_) => permit.finish(true),
+            Err(TradingError::HistoryNotSelected(_)) => drop(permit),
+            Err(_) => permit.finish(false),
         }
+        result
     }
-
-    /// Get current state
     pub fn current_state(&self) -> CircuitState {
-        self.state.read().state
+        self.state.read().phase.status()
     }
-
-    /// Get metrics
     pub fn metrics(&self) -> CircuitBreakerMetrics {
         *self.metrics.lock()
-    }
-
-    /// Check if state should transition
-    fn check_state_transition(&self, state: &mut CircuitBreakerState, now: Instant) {
-        match state.state {
-            CircuitState::Open => {
-                if now.duration_since(state.last_state_change) >= self.config.timeout_duration {
-                    self.transition_to_half_open(state);
-                }
-            }
-            CircuitState::Closed => {
-                // Check if failures are outside the window
-                if let Some(last_failure) = state.last_failure_time {
-                    if now.duration_since(last_failure) > self.config.window_duration {
-                        state.failure_count = 0;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn transition_to_open(
-        &self,
-        state: &mut CircuitBreakerState,
-        metrics: &mut CircuitBreakerMetrics,
-        now: Instant,
-    ) {
-        tracing::warn!(
-            "Circuit breaker '{}' transitioning to OPEN state",
-            self.name
-        );
-        state.state = CircuitState::Open;
-        state.last_state_change = now;
-        state.failure_count = 0;
-        state.success_count = 0;
-        metrics.state_changes += 1;
-    }
-
-    fn transition_to_half_open(&self, state: &mut CircuitBreakerState) {
-        tracing::info!(
-            "Circuit breaker '{}' transitioning to HALF-OPEN state",
-            self.name
-        );
-        state.state = CircuitState::HalfOpen;
-        state.last_state_change = Instant::now();
-        state.success_count = 0;
-        state.failure_count = 0;
-        state.half_open_requests = 0;
-    }
-
-    fn transition_to_closed(
-        &self,
-        state: &mut CircuitBreakerState,
-        metrics: &mut CircuitBreakerMetrics,
-    ) {
-        tracing::info!(
-            "Circuit breaker '{}' transitioning to CLOSED state",
-            self.name
-        );
-        state.state = CircuitState::Closed;
-        state.last_state_change = Instant::now();
-        state.failure_count = 0;
-        state.success_count = 0;
-        metrics.state_changes += 1;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn deselected_history_does_not_fail_or_exhaust_half_open_probes() {
-        let cb = CircuitBreaker::with_config(
-            "selection",
+    fn breaker() -> CircuitBreaker {
+        CircuitBreaker::with_config(
+            "test",
             CircuitBreakerConfig {
                 failure_threshold: 1,
+                success_threshold: 2,
                 timeout_duration: Duration::ZERO,
                 half_open_max_requests: 1,
                 ..CircuitBreakerConfig::default()
             },
-        );
-        cb.record_failure();
+        )
+    }
+    fn open(cb: &CircuitBreaker) {
+        cb.acquire().unwrap().finish(false);
+    }
+
+    #[tokio::test]
+    async fn deselection_and_cancellation_release_probes_without_counting_outcomes() {
+        let cb = breaker();
+        open(&cb);
         for _ in 0..3 {
             let result: Result<()> = cb
                 .call(|| async { Err(TradingError::HistoryNotSelected("ENAUSDT".into())) })
                 .await;
             assert!(matches!(result, Err(TradingError::HistoryNotSelected(_))));
-            assert_eq!(cb.current_state(), CircuitState::HalfOpen);
+            let pending = cb.call(std::future::pending::<Result<()>>);
+            assert!(tokio::time::timeout(Duration::from_millis(1), pending)
+                .await
+                .is_err());
         }
+        assert_eq!(cb.current_state(), CircuitState::HalfOpen);
         assert_eq!(cb.metrics().failed_requests, 1);
         assert_eq!(cb.metrics().successful_requests, 0);
         assert_eq!(cb.metrics().rejected_requests, 0);
+        assert!(cb.call(|| async { Ok(()) }).await.is_ok());
+    }
+    #[test]
+    fn success_and_failure_only_affect_the_admitting_generation() {
+        let cb = breaker();
+        let late_closed = cb.acquire().unwrap();
+        open(&cb);
+        let probe = cb.acquire().unwrap();
+        late_closed.finish(true);
+        assert_eq!(cb.current_state(), CircuitState::HalfOpen);
+        assert!(cb.acquire().is_err()); // The late completion did not release the current probe.
+        probe.finish(true);
+        assert_eq!(cb.current_state(), CircuitState::HalfOpen);
+        cb.acquire().unwrap().finish(true);
+        assert_eq!(cb.current_state(), CircuitState::Closed);
+    }
+    #[test]
+    fn old_probe_cancellation_cannot_release_a_new_generations_slot() {
+        let cb = CircuitBreaker::with_config(
+            "generations",
+            CircuitBreakerConfig {
+                half_open_max_requests: 2,
+                ..breaker().config
+            },
+        );
+        open(&cb);
+        let old = cb.acquire().unwrap();
+        cb.acquire().unwrap().finish(false); // Reopen while the first probe is pending.
+        let new1 = cb.acquire().unwrap();
+        let new2 = cb.acquire().unwrap();
+        drop(old);
+        assert!(cb.acquire().is_err());
+        drop(new1);
+        assert!(cb.acquire().is_ok());
+        drop(new2);
+    }
+    #[test]
+    fn a_slow_failure_does_not_count_failures_outside_the_window() {
+        let cb = CircuitBreaker::with_config(
+            "window",
+            CircuitBreakerConfig {
+                failure_threshold: 2,
+                ..CircuitBreakerConfig::default()
+            },
+        );
+        cb.acquire().unwrap().finish(false);
+        let slow = cb.acquire().unwrap();
+        cb.state.write().phase = Phase::Closed {
+            failures: 1,
+            last_failure: Some(Instant::now() - cb.config.window_duration - Duration::from_secs(1)),
+        };
+        slow.finish(false);
+        assert_eq!(cb.current_state(), CircuitState::Closed);
+        cb.acquire().unwrap().finish(false);
+        assert_eq!(cb.current_state(), CircuitState::Open);
     }
 
-    #[tokio::test]
-    async fn test_circuit_breaker_transitions() {
-        let config = CircuitBreakerConfig {
-            failure_threshold: 2,
-            success_threshold: 2,
-            window_duration: Duration::from_secs(60),
-            timeout_duration: Duration::from_millis(100),
-            half_open_max_requests: 1,
-        };
-
-        let cb = CircuitBreaker::with_config("test", config);
-
-        // Initially closed
-        assert_eq!(cb.current_state(), CircuitState::Closed);
-
-        // Record failures to open circuit
-        cb.record_failure();
-        cb.record_failure();
+    #[test]
+    fn open_circuit_rejects_requests_until_timeout() {
+        let cb = CircuitBreaker::with_config(
+            "open",
+            CircuitBreakerConfig {
+                timeout_duration: Duration::from_secs(60),
+                ..breaker().config
+            },
+        );
+        open(&cb);
+        assert!(cb.acquire().is_err());
         assert_eq!(cb.current_state(), CircuitState::Open);
-
-        // Should reject requests when open
-        assert!(cb.should_allow().is_err());
-
-        // Wait for timeout to transition to half-open
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(cb.should_allow().is_ok());
-
-        // Record success to close circuit
-        cb.record_success();
-        cb.record_success();
-        assert_eq!(cb.current_state(), CircuitState::Closed);
+        assert_eq!(cb.metrics().state_changes, 1);
     }
 }

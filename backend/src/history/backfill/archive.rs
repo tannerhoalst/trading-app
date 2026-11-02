@@ -49,11 +49,6 @@ pub(super) fn newest(slot: &mut Option<Timed>, value: Timed) {
 
 pub(super) fn remember_oi(minute: &mut Minute, sample: Timed) {
     newest(&mut minute.oi, sample);
-    let slot = crate::domain::premium::sample_slot(sample.time) as u8;
-    let entry = minute.oi_samples.entry(slot).or_insert(sample);
-    if sample.time >= entry.time {
-        *entry = sample;
-    }
 }
 
 pub(super) fn decode(
@@ -98,7 +93,6 @@ pub(super) fn summarize(
         source: source_index,
         unit,
         minutes: BTreeMap::new(),
-        liquidations: Vec::new(),
         observations: 0,
     };
     let mut ids = HashMap::new();
@@ -177,37 +171,6 @@ pub(super) fn summarize(
                 summary.observations += 1;
             }
             Kind::Funding => {
-                // Price pairs are independent of funding. In particular, do not
-                // discard a valid mark/index row merely because funding is null.
-                if let (Some(mark), Some(index), Some(time)) = (
-                    number(&row, "mark_price"),
-                    number(&row, "index_price"),
-                    timestamp(&row, "event_time"),
-                ) {
-                    if time <= received
-                        && received - time <= crate::domain::premium::MAX_PRICE_AGE_MS
-                    {
-                        if let Some(pair) =
-                            crate::domain::premium::PremiumObservation::new(mark, index, time, time)
-                        {
-                            let minute = summary
-                                .minutes
-                                .entry(received / MINUTE * MINUTE)
-                                .or_default();
-                            let slot = crate::domain::premium::sample_slot(received) as u8;
-                            let entry = minute.premium_samples.entry(slot).or_insert(pair);
-                            if pair.mark_time >= entry.mark_time {
-                                *entry = pair;
-                            }
-                            if minute
-                                .premium
-                                .is_none_or(|old| pair.mark_time >= old.mark_time)
-                            {
-                                minute.premium = Some(pair);
-                            }
-                        }
-                    }
-                }
                 let Some(rate) = number(&row, "funding_rate") else {
                     continue;
                 };
@@ -229,29 +192,7 @@ pub(super) fn summarize(
                 }
                 summary.observations += 1;
             }
-            Kind::Liquidations => {
-                let time = timestamp(&row, "trade_time").ok_or("invalid liquidation time")?;
-                if time > received + 5_000 || time + 4 * HOUR < hour {
-                    continue;
-                }
-                let price = positive(&row, "average_price")?;
-                let quantity = positive(&row, "filled_quantity")? * unit;
-                if !(price * quantity).is_finite() || price * quantity > 10_000_000_000.0 {
-                    return Err("invalid liquidation notional".into());
-                }
-                let long = match string(&row, "side") {
-                    Some("SELL") => true,
-                    Some("BUY") => false,
-                    _ => return Err("invalid normalized liquidation side".into()),
-                };
-                summary.liquidations.push(Liquidation {
-                    time,
-                    price,
-                    quantity,
-                    long,
-                });
-                summary.observations += 1;
-            }
+            Kind::Retired => return Err("retired archive source".into()),
         }
     }
     Ok(summary)

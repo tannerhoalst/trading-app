@@ -1,7 +1,7 @@
 //! One serialized writer for periodic saves and the final post-shutdown checkpoint.
-use super::market::MarketContext;
+use super::market::MarketState;
 use crate::{
-    domain::time::{current_unix_time, wire_time},
+    domain::time::{current_unix_time, UnixSeconds},
     error::{Result, TradingError},
     storage::{checkpoints, minutes},
 };
@@ -21,38 +21,39 @@ impl Persistence {
             cursor: Mutex::new(None),
         }
     }
-    pub async fn save(&self, ctx: &MarketContext) -> Result<()> {
+    pub async fn save(&self, state: &MarketState) -> Result<()> {
         let mut cursor = self.cursor.lock().await;
         let now = current_unix_time();
-        let rows = ctx.buffer.lock().await.completed_live_rows_after(
+        let rows = state.buffer.lock().await.completed_live_rows_after(
             *cursor,
             now,
             self.candle_interval_secs,
         );
-        let builder = ctx.builder.lock().await;
+        let builder = state.builder.lock().await;
         let checkpoint = builder.indicator_checkpoint(now);
         let rows = rows
             .into_iter()
             .map(|row| {
                 (
-                    builder.session_start_for(wire_time(row.candle_open_time)),
+                    builder.session_start_for(UnixSeconds(row.candle_open_time_secs).to_millis().0),
                     row,
                 )
             })
             .collect::<Vec<_>>();
         drop(builder);
         for (session, row) in rows {
-            let time = row.candle_open_time;
-            let derivatives = row.derivatives;
+            let time = row.candle_open_time_secs;
+            let funding = row.funding;
             let path = minutes::minute_rows_path(&self.directory, session);
             tokio::task::spawn_blocking(move || minutes::append(&path, session, now, &row))
                 .await
                 .map_err(|e| TradingError::SystemError(e.to_string()))??;
             *cursor = Some(cursor.unwrap_or(0).max(time));
-            ctx.buffer
+            state
+                .buffer
                 .lock()
                 .await
-                .mark_derivatives_persisted(time, derivatives);
+                .mark_funding_persisted(time, funding);
         }
         if checkpoint.session_start_ms != 0 {
             let path = checkpoints::checkpoint_path(&self.directory);

@@ -112,18 +112,21 @@ pub async fn start_aggregate_streams(ctx: Arc<MarketContext>) {
     );
 
     for adapter in Adapter::ALL {
-        ctx.tasks
+        ctx.session
+            .tasks
             .service(adapter.name(), run_adapter_forever(ctx.clone(), adapter));
     }
-    ctx.tasks
+    ctx.session
+        .tasks
         .service("aggregate publisher", run_aggregate_publisher(ctx.clone()));
-    ctx.tasks
-        .service("derivatives", super::derivatives::start(ctx.clone()));
-    crate::app::lifecycle::wait_for_shutdown(&mut ctx.shutdown_rx.clone()).await;
+    ctx.session
+        .tasks
+        .service("funding", super::funding::start(ctx.clone()));
+    crate::app::lifecycle::wait_for_shutdown(&mut ctx.session.shutdown_rx.clone()).await;
 }
 
 async fn run_adapter_forever(ctx: Arc<MarketContext>, adapter: Adapter) {
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
     // Hyperliquid spot metadata has REST weight 20. Resolve once per process, not per reconnect.
     let hyperliquid_spot = if matches!(adapter, Adapter::Hyperliquid) {
         loop {
@@ -335,7 +338,7 @@ fn exchange_control_error(value: &Value) -> Option<String> {
 async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
     for trade in updates.trades {
         {
-            let mut aggregate = ctx.market_aggregator.lock().await;
+            let mut aggregate = ctx.session.market_aggregator.lock().await;
             if !aggregate.record_trade(trade) {
                 continue;
             }
@@ -344,7 +347,7 @@ async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
             MarketKind::Spot => TradeType::Spot,
             MarketKind::Perpetual => TradeType::Perp,
         };
-        let mut builder = ctx.builder.lock().await;
+        let mut builder = ctx.state.builder.lock().await;
         let _ = builder.process_supplemental_trade(
             trade.price,
             trade.quantity_base,
@@ -354,7 +357,7 @@ async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
         );
     }
     if !updates.open_interest.is_empty() || !updates.perpetual_prices.is_empty() {
-        let mut aggregate = ctx.market_aggregator.lock().await;
+        let mut aggregate = ctx.session.market_aggregator.lock().await;
         for (venue, value, timestamp_ms) in updates.open_interest {
             let accepted = aggregate.update_open_interest(venue, value, timestamp_ms);
             metrics::counter!(
@@ -371,7 +374,7 @@ async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
 }
 
 async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
     let mut interval =
         tokio::time::interval(Duration::from_millis(ctx.aggregation.publish_interval_ms));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -389,7 +392,7 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
         }
         let now = current_unix_time();
         let snapshot = {
-            let mut aggregate = ctx.market_aggregator.lock().await;
+            let mut aggregate = ctx.session.market_aggregator.lock().await;
             for feed in aggregate.venue_health(now) {
                 let healthy = feed.spot_fresh && feed.perpetual_fresh && feed.open_interest_fresh;
                 ctx.health.update_component_with_metrics(
@@ -447,35 +450,37 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
             announced = true;
         }
 
-        let candle_open_time = (now / 60_000) * 60;
+        let candle_open_time_secs = (now / 60_000) * 60;
         let oi_changed = last_open_interest.is_none_or(|(minute, previous)| {
-            minute != candle_open_time || (previous - snapshot.open_interest_base).abs() > 0.000_001
+            minute != candle_open_time_secs
+                || (previous - snapshot.open_interest_base).abs() > 0.000_001
         });
         if oi_changed {
-            let ohlc = ctx.builder.lock().await.update_open_interest(
+            let ohlc = ctx.state.builder.lock().await.update_open_interest(
                 snapshot.open_interest_base,
                 now,
                 snapshot.open_interest_venue_count == Venue::ALL.len(),
             );
             if let Some(ohlc) = ohlc {
-                ctx.buffer
+                ctx.state
+                    .buffer
                     .lock()
                     .await
-                    .update_open_interest_for_candle(candle_open_time, ohlc);
+                    .update_open_interest_for_candle(candle_open_time_secs, ohlc);
                 let message = WebSocketMessage::OpenInterestUpdate {
-                    time: crate::domain::time::wire_time(candle_open_time),
+                    time: crate::domain::time::UnixSeconds(candle_open_time_secs).to_millis(),
                     value: snapshot.open_interest_base,
                     ohlc,
                 };
                 if let Ok(json) = message.to_json() {
-                    let _ = ctx.live_tx.send(json);
+                    let _ = ctx.publisher.live_tx.send(json);
                 }
-                last_open_interest = Some((candle_open_time, snapshot.open_interest_base));
+                last_open_interest = Some((candle_open_time_secs, snapshot.open_interest_base));
             }
         }
 
         let profile_snapshot = {
-            let mut profile = ctx.open_interest_profile.lock().await;
+            let mut profile = ctx.state.open_interest_profile.lock().await;
             if last_profile_venue_mask != Some(snapshot.profile_venue_mask) {
                 let _ = profile.rebase(snapshot.profile_open_interest_base, now);
                 last_profile_venue_mask = Some(snapshot.profile_venue_mask);
@@ -493,23 +498,21 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
         if let Some(profile) = profile_snapshot {
             let message = WebSocketMessage::OpenInterestProfileUpdate { profile };
             if let Ok(json) = message.to_json() {
-                let _ = ctx.live_tx.send(json);
+                let _ = ctx.publisher.live_tx.send(json);
             }
         }
 
         let current = {
-            let builder = ctx.builder.lock().await;
+            let builder = ctx.state.builder.lock().await;
             builder.get_current_candle_data()
         };
         if let Some(current) = current {
             let message = WebSocketMessage::CvdUpdate {
-                time: crate::domain::time::wire_time(current.candle_open_time),
+                time: crate::domain::time::UnixSeconds(current.candle_open_time_secs).to_millis(),
                 trade_delta: current.trade_delta,
-                perp_cvd: current.cumulative_perp_volume_delta,
-                spot_cvd: current.cumulative_spot_volume_delta,
             };
             if let Ok(json) = message.to_json() {
-                let _ = ctx.live_tx.send(json);
+                let _ = ctx.publisher.live_tx.send(json);
             }
         }
     }

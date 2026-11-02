@@ -1,12 +1,12 @@
 use crate::{
     api::protocol::{HistoricalPayload, WebSocketMessage},
-    app::market::MarketContext,
-    domain::{time::wire_time, TotalData},
+    app::market::{MarketContext, MarketPublisher},
+    domain::{time::UnixSeconds, TotalData},
     error::{Result, TradingError},
 };
 use serde_json::Value;
 pub(crate) async fn send_system_event(
-    ctx: &MarketContext,
+    publisher: &MarketPublisher,
     event: &str,
     status: &str,
     details: Option<String>,
@@ -20,19 +20,15 @@ pub(crate) async fn send_system_event(
     };
 
     if let Ok(json) = message.to_json() {
-        let _ = ctx.live_tx.send(json);
+        let _ = publisher.live_tx.send(json);
     }
 }
 
 pub(crate) async fn broadcast_historical_snapshot(ctx: &MarketContext) -> Result<()> {
-    let mut snapshot = {
-        let buffer = ctx.buffer.lock().await;
+    let snapshot = {
+        let buffer = ctx.state.buffer.lock().await;
         buffer.get_deduplicated_candles()
     };
-    for item in &mut snapshot {
-        item.candle_open_time = wire_time(item.candle_open_time);
-        item.current_time = wire_time(item.current_time);
-    }
 
     let payload = HistoricalPayload::new(snapshot);
 
@@ -40,15 +36,15 @@ pub(crate) async fn broadcast_historical_snapshot(ctx: &MarketContext) -> Result
         TradingError::SystemError(format!("Failed to serialize historical payload: {}", e))
     })?;
 
-    let _ = ctx.live_tx.send(json);
+    let _ = ctx.publisher.live_tx.send(json);
 
     Ok(())
 }
 
 /// Broadcasts complete updates for all indicators when data changes
-pub(crate) async fn broadcast_all_updates(ctx: &MarketContext, total_data: &TotalData) {
+pub(crate) async fn broadcast_all_updates(publisher: &MarketPublisher, total_data: &TotalData) {
     use crate::api::protocol::WebSocketMessage;
-    let time = wire_time(total_data.candle_open_time);
+    let time = UnixSeconds(total_data.candle_open_time_secs).to_millis();
     // Send candle update
     let candle_msg = WebSocketMessage::CandleUpdate {
         time,
@@ -60,17 +56,15 @@ pub(crate) async fn broadcast_all_updates(ctx: &MarketContext, total_data: &Tota
     };
 
     if let Ok(json) = candle_msg.to_json() {
-        let _ = ctx.live_tx.send(json);
+        let _ = publisher.live_tx.send(json);
     }
 
     let cvd_msg = WebSocketMessage::CvdUpdate {
         time,
         trade_delta: total_data.trade_delta,
-        perp_cvd: total_data.cumulative_perp_volume_delta,
-        spot_cvd: total_data.cumulative_spot_volume_delta,
     };
 
     if let Ok(json) = cvd_msg.to_json() {
-        let _ = ctx.live_tx.send(json);
+        let _ = publisher.live_tx.send(json);
     }
 }

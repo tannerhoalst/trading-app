@@ -82,7 +82,7 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
             row.provenance.open_interest = crate::domain::MetricSource::Unavailable;
         }
         row.provenance.mark_persisted();
-        rows.insert(row.candle_open_time, row);
+        rows.insert(row.candle_open_time_secs, row);
     }
     Ok(rows.into_values().collect())
 }
@@ -91,19 +91,17 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
 pub fn merge(remote: Vec<TotalData>, persisted: Vec<TotalData>) -> Vec<TotalData> {
     let mut rows = remote
         .into_iter()
-        .map(|row| (row.candle_open_time, row))
+        .map(|row| (row.candle_open_time_secs, row))
         .collect::<BTreeMap<_, _>>();
     for row in persisted {
-        rows.insert(row.candle_open_time, row);
+        rows.insert(row.candle_open_time_secs, row);
     }
     rows.into_values().collect()
 }
 
 fn valid_row(row: &TotalData) -> bool {
-    let time_ms = if row.candle_open_time < 1_000_000_000_000 {
-        row.candle_open_time.saturating_mul(1_000)
-    } else {
-        row.candle_open_time
+    let Some(time_ms) = row.candle_open_time_secs.checked_mul(1_000) else {
+        return false;
     };
     time_ms > 0
         && row.candle.open.is_finite()
@@ -123,8 +121,8 @@ mod tests {
 
     fn row(time: u64, close: f64) -> TotalData {
         TotalData {
-            candle_open_time: time,
-            current_time: time * 1_000,
+            candle_open_time_secs: time,
+            current_time_ms: time * 1_000,
             candle: Candle {
                 open: close,
                 high: close,
@@ -137,7 +135,7 @@ mod tests {
             trade_delta: None,
             cumulative_perp_volume_delta: 2.0,
             cumulative_spot_volume_delta: 3.0,
-            derivatives: Default::default(),
+            funding: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::LiveStream,
                 open_interest: MetricSource::LiveStream,
@@ -292,14 +290,16 @@ mod tests {
         old["premium"] =
             serde_json::json!({"basis_bps": -5.0, "perp_price": 99.95, "spot_price": 100.0});
         old["provenance"]["premium"] = serde_json::json!("persisted_live");
+        old["derivatives"] = serde_json::json!({"premium_index": 0.01, "liquidations": 12.0});
         let decoded: TotalData = serde_json::from_value(old).unwrap();
         let serialized = serde_json::to_value(&decoded).unwrap();
         assert!(serialized.get("premium").is_none());
         assert!(serialized["provenance"].get("premium").is_none());
-        assert_eq!(decoded.derivatives.funding_rate, None);
-        assert_eq!(decoded.derivatives.premium_index, None);
-        assert_eq!(decoded.derivatives.premium_components, [None; 4]);
-        assert_eq!(decoded.derivatives.liquidations, None);
+        assert_eq!(decoded.funding.funding_rate, None);
+        assert_eq!(
+            serialized["derivatives"],
+            serde_json::json!({"funding_rate": null, "funding_venues": 0})
+        );
         assert_eq!(decoded.open_interest_ohlc, None);
         append(&path, session, session + 1, &live).unwrap();
         live.open_interest_ohlc = Some(crate::domain::OpenInterestOhlc {
@@ -309,29 +309,12 @@ mod tests {
             low: 0.5,
             close: 1.0,
         });
-        live.derivatives.funding_rate = Some(-0.0001);
-        live.derivatives.funding_venues = 3;
-        live.derivatives.premium_index = Some(-0.001);
-        live.derivatives.premium_samples = 12;
-        live.derivatives.premium_venues = 1;
-        live.derivatives.premium_coverage_changed = true;
-        live.derivatives.premium_components[0] = Some(crate::domain::premium::PremiumComponent {
-            observation: crate::domain::premium::PremiumObservation::new(
-                99.9, 100.0, session, session,
-            )
-            .unwrap(),
-            open_interest: 100.0,
-            open_interest_time: session,
-            premium: -0.001,
-        });
-        live.derivatives.liquidations = Some(250.0);
-        live.derivatives.long_liquidations = Some(100.0);
-        live.derivatives.short_liquidations = Some(150.0);
-        live.derivatives.liquidation_venues = 3;
+        live.funding.funding_rate = Some(-0.0001);
+        live.funding.funding_venues = 3;
         append(&path, session, session + 2, &live).unwrap();
         let loaded = load(&path, session).unwrap();
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].derivatives, live.derivatives);
+        assert_eq!(loaded[0].funding, live.funding);
         assert_eq!(loaded[0].open_interest_ohlc, live.open_interest_ohlc);
     }
 }

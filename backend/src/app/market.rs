@@ -7,7 +7,7 @@ use crate::{
     ingestion::aggregation::MarketAggregator,
     metrics::MetricsCollector,
     rate_limiter::RateLimiterManager,
-    storage::{minute_buffer::RollingWeeklyData, DataStorage},
+    storage::{minute_buffer::MinuteHistory, DataStorage},
 };
 use chrono::{NaiveDate, NaiveTime};
 use std::sync::{
@@ -15,28 +15,20 @@ use std::sync::{
     Arc,
 };
 use tokio::sync::{broadcast, watch, Mutex};
-pub struct MarketContext {
+/// Resources retained when the selected chart changes.
+#[derive(Clone)]
+pub struct MarketState {
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
-    pub buffer: Arc<Mutex<RollingWeeklyData>>,
+    pub buffer: Arc<Mutex<MinuteHistory>>,
     pub storage: Arc<Mutex<DataStorage>>,
     pub futures_storage: Arc<Mutex<DataStorage>>,
-    pub live_tx: broadcast::Sender<String>,
     pub open_interest_profile: Arc<Mutex<OpenInterestProfile>>,
-    pub metrics: Arc<MetricsCollector>,
-    pub health: Arc<crate::health::HealthManager>,
-    pub api_breaker: Arc<CircuitBreaker>,
-    pub rate_limiter: Arc<RateLimiterManager>,
-    pub spot_fetcher: Arc<HistoricalDataFetcher>,
-    pub futures_fetcher: Arc<HistoricalDataFetcher>,
-    pub market_aggregator: Arc<Mutex<MarketAggregator>>,
-    pub binance: BinanceConfig,
-    pub aggregation: AggregationConfig,
-    pub persist_raw_trades: bool,
-    pub daily_reconciliation_settings: DailyReconciliationSettings,
     pub last_daily_backfill: Arc<Mutex<Option<NaiveDate>>>,
-    pub daily_backfill_in_progress: Arc<Mutex<bool>>,
+}
+/// Fresh observations, connection bookkeeping and task ownership for one selection.
+pub struct CollectionSession {
+    pub market_aggregator: Arc<Mutex<MarketAggregator>>,
     pub daily_reconciliation_task_started: AtomicBool,
-    pub pipeline_buffer_size: usize,
     pub tasks: super::lifecycle::TaskSupervisor,
     pub shutdown_rx: watch::Receiver<bool>,
     pub last_open_interest_ts: AtomicU64,
@@ -46,12 +38,43 @@ pub struct MarketContext {
     pub last_futures_pong_ts: AtomicU64,
     pub last_open_interest_backfill_ts: AtomicU64,
 }
+/// Publishing needs a channel, not access to exchange connections or mutable indicators.
+#[derive(Clone)]
+pub struct MarketPublisher {
+    pub live_tx: broadcast::Sender<String>,
+}
+impl MarketPublisher {
+    pub fn send(&self, message: &crate::api::protocol::WebSocketMessage) {
+        match message.to_json() {
+            Ok(json) => {
+                let _ = self.live_tx.send(json);
+            }
+            Err(error) => tracing::error!(%error, "cannot serialize chart update"),
+        }
+    }
+}
+pub struct MarketContext {
+    pub state: MarketState,
+    pub session: CollectionSession,
+    pub publisher: MarketPublisher,
+    pub metrics: Arc<MetricsCollector>,
+    pub health: Arc<crate::health::HealthManager>,
+    pub api_breaker: Arc<CircuitBreaker>,
+    pub rate_limiter: Arc<RateLimiterManager>,
+    pub spot_fetcher: Arc<HistoricalDataFetcher>,
+    pub futures_fetcher: Arc<HistoricalDataFetcher>,
+    pub binance: BinanceConfig,
+    pub aggregation: AggregationConfig,
+    pub persist_raw_trades: bool,
+    pub daily_reconciliation_settings: DailyReconciliationSettings,
+    pub pipeline_buffer_size: usize,
+}
 
 /// Dependencies and settings required to construct the shared market context.
 /// Keeping these named makes wiring changes explicit and avoids positional-argument mistakes.
 pub struct MarketContextArgs {
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
-    pub buffer: Arc<Mutex<RollingWeeklyData>>,
+    pub buffer: Arc<Mutex<MinuteHistory>>,
     pub storage: Arc<Mutex<DataStorage>>,
     pub futures_storage: Arc<Mutex<DataStorage>>,
     pub live_tx: broadcast::Sender<String>,
@@ -101,12 +124,12 @@ impl MarketContext {
     /// Start a fresh live session while retaining the market's saved chart and storage state.
     pub(crate) fn collection_session(&self, tasks: &super::lifecycle::TaskSupervisor) -> Self {
         let mut session = Self::new(MarketContextArgs {
-            builder: self.builder.clone(),
-            buffer: self.buffer.clone(),
-            storage: self.storage.clone(),
-            futures_storage: self.futures_storage.clone(),
-            live_tx: self.live_tx.clone(),
-            open_interest_profile: self.open_interest_profile.clone(),
+            builder: self.state.builder.clone(),
+            buffer: self.state.buffer.clone(),
+            storage: self.state.storage.clone(),
+            futures_storage: self.state.futures_storage.clone(),
+            live_tx: self.publisher.live_tx.clone(),
+            open_interest_profile: self.state.open_interest_profile.clone(),
             metrics: self.metrics.clone(),
             health: self.health.clone(),
             api_breaker: self.api_breaker.clone(),
@@ -126,7 +149,7 @@ impl MarketContext {
             tasks: tasks.clone(),
             shutdown_rx: tasks.subscribe(),
         });
-        session.last_daily_backfill = self.last_daily_backfill.clone();
+        session.state.last_daily_backfill = self.state.last_daily_backfill.clone();
         session
     }
 
@@ -154,35 +177,38 @@ impl MarketContext {
             shutdown_rx,
         } = args;
         Self {
-            builder,
-            buffer,
-            storage,
-            futures_storage,
-            live_tx,
-            open_interest_profile,
+            state: MarketState {
+                builder,
+                buffer,
+                storage,
+                futures_storage,
+                open_interest_profile,
+                last_daily_backfill: Arc::new(Mutex::new(None)),
+            },
+            session: CollectionSession {
+                market_aggregator,
+                daily_reconciliation_task_started: AtomicBool::new(false),
+                tasks,
+                shutdown_rx,
+                last_open_interest_ts: AtomicU64::new(0),
+                last_spot_ping_ts: AtomicU64::new(0),
+                last_spot_pong_ts: AtomicU64::new(0),
+                last_futures_ping_ts: AtomicU64::new(0),
+                last_futures_pong_ts: AtomicU64::new(0),
+                last_open_interest_backfill_ts: AtomicU64::new(0),
+            },
+            publisher: MarketPublisher { live_tx },
             metrics,
             health,
             api_breaker,
             rate_limiter,
             spot_fetcher,
             futures_fetcher,
-            market_aggregator,
             binance,
             aggregation,
             persist_raw_trades,
             daily_reconciliation_settings,
-            last_daily_backfill: Arc::new(Mutex::new(None)),
-            daily_backfill_in_progress: Arc::new(Mutex::new(false)),
-            daily_reconciliation_task_started: AtomicBool::new(false),
             pipeline_buffer_size,
-            tasks,
-            shutdown_rx,
-            last_open_interest_ts: AtomicU64::new(0),
-            last_spot_ping_ts: AtomicU64::new(0),
-            last_spot_pong_ts: AtomicU64::new(0),
-            last_futures_ping_ts: AtomicU64::new(0),
-            last_futures_pong_ts: AtomicU64::new(0),
-            last_open_interest_backfill_ts: AtomicU64::new(0),
         }
     }
 }

@@ -19,20 +19,6 @@ export const CVD_BACKGROUND_STYLE = {
 	maxOpacity: SIGNAL_PALETTE.opacity
 };
 
-export const FUNDING_FILL_STYLE = {
-	positiveColor: SIGNAL_PALETTE.cyan,
-	negativeColor: SIGNAL_PALETTE.red,
-	maxOpacity: SIGNAL_PALETTE.opacity,
-	fadePower: 2
-};
-
-export const PREMIUM_FILL_STYLE = {
-	positiveColor: SIGNAL_PALETTE.red,
-	negativeColor: SIGNAL_PALETTE.cyan,
-	maxOpacity: SIGNAL_PALETTE.opacity,
-	fadePower: 2
-};
-
 export function indicatorColorWithOpacity(color, opacity) {
 	const rgb = [1, 3, 5].map((offset) => Number.parseInt(color.slice(offset, offset + 2), 16));
 	return `rgba(${rgb.join(', ')}, ${opacity})`;

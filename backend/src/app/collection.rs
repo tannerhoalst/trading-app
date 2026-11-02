@@ -54,10 +54,7 @@ fn mark_idle(market: &MarketContext) {
     );
     // Deliberately paused feeds must not keep reporting a previous stale-data warning.
     for venue in crate::domain::Venue::ALL {
-        for component in ["market", "premium", "funding", "liquidations"] {
-            if component == "liquidations" && venue == crate::domain::Venue::Hyperliquid {
-                continue; // There is no Hyperliquid liquidation subscription.
-            }
+        for component in ["market", "funding"] {
             market.health.update_component(
                 format!("{component}_{}", venue.as_str()),
                 crate::health::HealthStatus::Healthy,
@@ -87,7 +84,9 @@ async fn run_selected(
         let requested = charts.selected();
         if active.as_ref().map(|(instrument, _)| *instrument) != requested {
             if let Some((instrument, tasks)) = active.take() {
-                stop_session(instrument, &tasks).await;
+                if !stop_session(instrument, &tasks).await {
+                    owner.incomplete_shutdown();
+                }
                 stopped(instrument);
                 if tasks.failed() {
                     owner.fail();
@@ -126,7 +125,9 @@ async fn run_selected(
         }
     }
     if let Some((instrument, tasks)) = active {
-        stop_session(instrument, &tasks).await;
+        if !stop_session(instrument, &tasks).await {
+            owner.incomplete_shutdown();
+        }
         stopped(instrument);
         if tasks.failed() {
             owner.fail();
@@ -134,15 +135,19 @@ async fn run_selected(
     }
 }
 
-async fn stop_session(instrument: Instrument, tasks: &TaskSupervisor) {
+async fn stop_session(instrument: Instrument, tasks: &TaskSupervisor) -> bool {
     tasks.trigger();
     // Cancels sockets/REST work and joins every child, including pipeline writers.
-    tasks.join().await;
+    if let Err(error) = tasks.join().await {
+        tracing::error!(%error, "market session did not drain");
+        return false;
+    }
     tracing::info!(
         event = "collection.stopped",
         symbol = instrument.symbol(),
         "live collection stopped"
     );
+    true
 }
 
 #[cfg(test)]

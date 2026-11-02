@@ -85,20 +85,21 @@ speed. Historical downloads are restricted to the selected chart. Restart the la
 changes. The optional Pi deployment uses its own compact configuration.
 
 The combined OI/CVD pane plots aggregate open interest as a thin white line over a perp-minus-spot
-CVD imbalance background. Cumulative imbalance is centered on its trailing 1,440-candle mean.
+CVD imbalance background. Cumulative imbalance is centered on its trailing 2,016-candle mean.
 Its actual z-score controls brightness: values within +/-1 are transparent; positive deviations
 beyond +1 are red and negative deviations beyond -1 are cyan. With `s = max(0, abs(z) - 1)`,
 opacity is `0.5 × s / (1 + s)`, approaching 50% without a hard z-score cap or normalization
 against window extremes. Each candle retains its own historical score; gradients between
 centers preserve the neutral region and add no EMA or score delay. Partial history remains
-usable immediately; flat windows are transparent. Fourteen displayed days have five additional
+usable immediately; flat windows are transparent. Fourteen displayed days have seven additional
 days of hidden warmup context.
 OI accepts only samples with fresh values from all four venues.
-The lower panes are Open Interest, Premium Index, and Funding Rate, with equal heights.
-Funding uses fresh base-asset open-interest weights and an eight-hour rate equivalent. Its white line
-has cyan fill above zero and red fill below zero; each candle retains its closing estimate.
-Premium Index averages OI-weighted mark/index premiums within each candle, with a white line,
-red fill above zero, and cyan fill below zero. Tape speed is no longer displayed.
+The lower panes are Open Interest, Tape Speed, and Funding Rate, with equal heights.
+Funding uses fresh base-asset open-interest weights and an eight-hour rate equivalent. Its thin line
+is green above zero and red below zero, with no shaded fill; each candle retains its closing estimate.
+Tape Speed restores the original combined spot/perpetual trade count per displayed candle, with
+an orange one-physical-pixel line and no fill. Counts sum across the selected timeframe; missing
+counts break the line. Premium Index data remains calculated and retained but has no chart pane.
 For the selected chart, the backend backfills fourteen displayed days plus hidden price/trade-flow
 warmup in the background using
 Binance's public candle/OI endpoints and free CryptoHFTData archives for the other inputs.
@@ -129,7 +130,7 @@ The backend remains one Rust service. Code is grouped by responsibility under `b
 | Directory | Responsibility |
 | --- | --- |
 | `app/` | Configuration, CLI commands, shared state, worker supervision, startup and shutdown |
-| `domain/` | Exchange-neutral trades, candles, provenance, funding/liquidation observations, and time helpers |
+| `domain/` | Exchange-neutral trades, candles, provenance, funding observations, and time helpers |
 | `exchanges/` | Binance, Bybit, OKX, and Hyperliquid protocols, parsing, metadata, and unit conversion |
 | `ingestion/` | Live feed orchestration and aggregation of normalized observations |
 | `indicators/` | Candle calculations, shared band formulas, and the OI profile |
@@ -151,7 +152,7 @@ including between Binance candle pages, and preserves its progress. Completing a
 starts another market; periodic refreshes also wait until that market is selected. Closing all chart
 connections pauses history downloads. With multiple clients, the latest connected chart wins;
 closing it returns to the most recently connected chart still open. Existing caches are preserved.
-Live collection follows that same selection: sockets, REST polling, liquidation feeds, and ingest
+Live collection follows that same selection: sockets, REST polling and ingest
 workers run only for the selected pair. Switching waits for the old collection session to stop before
 starting the new one. Closing all charts stops live collection too; a headless backend stays idle.
 Returning to a pair retains its chart/cache and starts fresh live observations. Periods spent away
@@ -161,15 +162,16 @@ triggers shutdown and a nonzero process exit so the service manager can restart 
 workers before the final checkpoint, and periodic/final saves use the same writer and persistence
 cursor. Minute rows are saved to the weekly partition for their own timestamp.
 
-The `/health/detailed` response includes per-venue market freshness, premium and funding freshness, liquidation
-subscription availability, indicator persistence, and archive-backfill status. Archive gaps remain
+The `/health/detailed` response includes per-venue market freshness, funding freshness, indicator persistence, and archive-backfill status. Archive gaps remain
 visible in health and provenance without changing the frontend's immediate-display behavior.
-This restructure keeps existing configuration, saved-file schemas, and WebSocket schema 14.
+Saved-file schemas and configuration remain compatible. Chart protocol schema 15 uses explicit
+millisecond timestamps, funding-specific messages, and changed-minute history updates; rebuild
+backend and frontend together. See [backend architecture](backend/README.md#state-ownership-history-updates-and-shutdown).
 
 ## CVD background
 
 The Open Interest pane uses cumulative perpetual CVD minus cumulative spot CVD,
-centered on its trailing 1,440-candle mean. On the 5-minute chart this spans five days.
+centered on its trailing 2,016-candle mean. On the 5-minute chart this spans seven days.
 The actual z-score controls opacity: within +/-1 is transparent, beyond +1 is red, and below
 -1 is cyan. With `s = max(0, abs(z) - 1)`, opacity is `0.5 × s / (1 + s)`:
 25% at |z|=2, about 33% at |z|=3, and gradually approaching 50%. There is no normalization

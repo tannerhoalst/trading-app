@@ -44,17 +44,17 @@ fn ethena_adapters_accept_only_the_selected_market_and_normalize_units() {
 }
 
 #[test]
-fn ethena_funding_and_liquidations_use_ethena_symbols_and_intervals() {
+fn ethena_funding_uses_ethena_symbols_and_intervals() {
     let ena = Instrument::Ethena;
     let rate = json!({"symbol":"ENAUSDT","lastFundingRate":"0.0001"});
     let info = json!([{"symbol":"BTCUSDT","fundingIntervalHours":8},{"symbol":"ENAUSDT","fundingIntervalHours":4}]);
     assert_eq!(
-        binance::derivatives::parse_funding(ena, &rate, &info, 1234)
+        binance::funding::parse_funding(ena, &rate, &info, 1234)
             .unwrap()
             .rate_8h,
         0.0002
     );
-    assert!(binance::derivatives::parse_funding(Instrument::Bitcoin, &rate, &info, 1234).is_none());
+    assert!(binance::funding::parse_funding(Instrument::Bitcoin, &rate, &info, 1234).is_none());
     let rate = json!({"result":{"list":[{"symbol":"ENAUSDT","fundingRate":"0.0001","fundingIntervalHour":"4"}]}});
     assert_eq!(
         bybit::parse_funding(ena, &rate, &json!(null), 1234)
@@ -69,10 +69,4 @@ fn ethena_funding_and_liquidations_use_ethena_symbols_and_intervals() {
             .rate_8h,
         0.0008
     );
-    let event = json!({"arg":{"channel":"liquidation-orders"},"data":[{"instId":"ENA-USDT-SWAP","details":[{"posSide":"long","ts":"1234","bkPx":"0.2","sz":"5"}]}]});
-    assert_eq!(
-        okx::parse_liquidations(ena, &event, Some(10.0))[0].notional,
-        10.0
-    );
-    assert!(okx::parse_liquidations(Instrument::Bitcoin, &event, Some(10.0)).is_empty());
 }

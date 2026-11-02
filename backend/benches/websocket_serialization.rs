@@ -4,7 +4,7 @@ use std::hint::black_box;
 
 fn bench_websocket_serialization(c: &mut Criterion) {
     let msg = WebSocketMessage::CandleUpdate {
-        time: 1700000000000,
+        time: backend::domain::time::UnixMillis(1700000000000),
         open: 100.0,
         high: 110.0,
         low: 90.0,

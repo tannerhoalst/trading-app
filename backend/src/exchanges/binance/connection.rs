@@ -4,7 +4,7 @@ use futures_util::SinkExt;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::{sleep, timeout, Instant};
 use tokio_tungstenite::{
     connect_async, tungstenite::protocol::Message, MaybeTlsStream, WebSocketStream,
@@ -15,21 +15,29 @@ use crate::error::TradingError;
 use crate::exchanges::binance::history::HistoricalDataFetcher;
 use crate::storage::StoredTrade;
 
+#[derive(Debug, Clone)]
+enum ConnectionPhase {
+    Disconnected,
+    Connected { since: Instant },
+}
+
+/// Successfully fetched interval, with an exclusive lower and inclusive upper bound.
+#[derive(Debug, Clone, Copy)]
+struct RecoveryWindow {
+    from: u64,
+    to: u64,
+}
+
 /// Tracks the state of a WebSocket connection
 #[derive(Debug, Clone)]
 pub struct ConnectionState {
     /// Last successfully received trade timestamp
     pub last_trade_timestamp: u64,
-    /// Connection start time
-    pub connected_at: Instant,
+    phase: ConnectionPhase,
     /// Number of reconnection attempts
     pub reconnect_attempts: u32,
     /// Total trades processed in this session
     pub trades_processed: u64,
-    /// Whether we're currently filling a gap
-    pub filling_gap: bool,
-    /// Upper bound of the last successful gap fill window (timestamp ms)
-    pub last_gap_fill_end: u64,
 }
 
 impl Default for ConnectionState {
@@ -42,19 +50,27 @@ impl ConnectionState {
     pub fn new() -> Self {
         Self {
             last_trade_timestamp: 0,
-            connected_at: Instant::now(),
+            phase: ConnectionPhase::Disconnected,
             reconnect_attempts: 0,
             trades_processed: 0,
-            filling_gap: false,
-            last_gap_fill_end: 0,
         }
     }
 
-    /// Resets the state for a new connection
-    pub fn reset_for_reconnect(&mut self) {
-        self.connected_at = Instant::now();
+    fn connected(&mut self) {
+        self.phase = ConnectionPhase::Connected {
+            since: Instant::now(),
+        };
         self.trades_processed = 0;
-        self.filling_gap = false;
+    }
+
+    fn begin_reconnect(&mut self, reset_after_seconds: u64) {
+        let previous = std::mem::replace(&mut self.phase, ConnectionPhase::Disconnected);
+        if let ConnectionPhase::Connected { since } = previous {
+            if since.elapsed().as_secs() >= reset_after_seconds {
+                self.reconnect_attempts = 0;
+            }
+        }
+        self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
     }
 
     /// Updates the last trade timestamp
@@ -67,7 +83,10 @@ impl ConnectionState {
 
     /// Calculates connection uptime in seconds
     pub fn uptime_seconds(&self) -> u64 {
-        self.connected_at.elapsed().as_secs()
+        match self.phase {
+            ConnectionPhase::Connected { since } => since.elapsed().as_secs(),
+            ConnectionPhase::Disconnected => 0,
+        }
     }
 }
 
@@ -82,6 +101,150 @@ mod tests {
     use axum::{routing::get, Router};
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
+
+    fn test_manager(base_url: String, config: ReconnectionConfig) -> ConnectionManager {
+        ConnectionManager::with_config(
+            "ws://unused",
+            "TEST",
+            "BTCUSDT",
+            Arc::new(HistoricalDataFetcher::new(
+                MarketKind::Spot,
+                Arc::new(CircuitBreaker::new("test")),
+                Arc::new(MetricsCollector::new()),
+                base_url,
+            )),
+            config,
+        )
+    }
+
+    #[test]
+    fn reconnect_backoff_counts_only_connected_time() {
+        let mut state = ConnectionState::new();
+        assert_eq!(state.uptime_seconds(), 0);
+        state.reconnect_attempts = 5;
+        state.begin_reconnect(0); // Even a zero threshold cannot treat disconnected as stable.
+        assert_eq!(state.reconnect_attempts, 6);
+        state.connected();
+        state.begin_reconnect(300); // An unstable socket preserves backoff.
+        assert_eq!(state.reconnect_attempts, 7);
+        state.phase = ConnectionPhase::Connected {
+            since: Instant::now() - Duration::from_secs(301),
+        };
+        state.begin_reconnect(300);
+        assert_eq!(state.reconnect_attempts, 1);
+        state.begin_reconnect(0); // A failed reconnect does not reset it again.
+        assert_eq!(state.reconnect_attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn cancelled_recovery_releases_ownership_without_committing_coverage() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let requests = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let handler_requests = requests.clone();
+        let handler_entered = entered.clone();
+        let app = Router::new().route(
+            "/api/v3/aggTrades",
+            get(move || {
+                let requests = handler_requests.clone();
+                let entered = handler_entered.clone();
+                async move {
+                    if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                        entered.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    axum::Json(serde_json::json!([]))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manager = Arc::new(test_manager(
+            format!("http://{}", listener.local_addr().unwrap()),
+            ReconnectionConfig::default(),
+        ));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let fetching = manager.clone();
+        let task = tokio::spawn(async move { fetching.fill_gap(1000, 2000).await });
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        assert!(manager.recovery.try_lock().is_err());
+        assert!(manager.fill_gap(1000, 2000).await.unwrap().is_empty());
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(manager.recovery.try_lock().unwrap().is_none());
+        manager.fill_gap(1000, 2000).await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(manager.recovery.lock().await.unwrap().to, 2000);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recovery_commits_only_fetched_intervals_and_preserves_boundaries() {
+        use std::collections::HashMap;
+        let queries = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = queries.clone();
+        let app = Router::new().route(
+            "/api/v3/aggTrades",
+            get(
+                move |axum::extract::Query(query): axum::extract::Query<
+                    HashMap<String, String>,
+                >| {
+                    let recorded = recorded.clone();
+                    async move {
+                        let start: u64 = query["startTime"].parse().unwrap();
+                        let end: u64 = query["endTime"].parse().unwrap();
+                        recorded.lock().unwrap().push((start, end));
+                        axum::Json([1500, 2000, 2001, 2500].into_iter()
+                    .filter(|t| *t >= start && *t <= end)
+                    .map(|t| serde_json::json!({"a":t, "p":"100", "q":"1", "T":t, "m":false}))
+                    .collect::<Vec<_>>())
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let manager = test_manager(
+            format!("http://{}", listener.local_addr().unwrap()),
+            ReconnectionConfig {
+                max_backfill_window_ms: 2000,
+                ..ReconnectionConfig::default()
+            },
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        assert!(matches!(
+            manager.fill_gap(0, 3000).await,
+            Err(TradingError::DataGap(..))
+        ));
+        assert!(manager.recovery.try_lock().unwrap().is_none());
+        let first = manager.fill_gap(1000, 2000).await.unwrap();
+        assert_eq!(
+            first.iter().map(|t| t.timestamp).collect::<Vec<_>>(),
+            vec![1500, 2000]
+        );
+        let second = manager.fill_gap(1500, 2500).await.unwrap();
+        assert_eq!(
+            second.iter().map(|t| t.timestamp).collect::<Vec<_>>(),
+            vec![2001, 2500]
+        );
+        assert!(manager.fill_gap(1000, 2500).await.unwrap().is_empty()); // Already covered.
+        manager.fill_gap(500, 900).await.unwrap(); // Earlier gaps must still be fetched.
+        assert_eq!(
+            *queries.lock().unwrap(),
+            vec![(1001, 2000), (2001, 2500), (501, 900)]
+        );
+        assert_eq!(manager.calculate_delay(1), manager.config.initial_delay_ms);
+        assert_eq!(
+            manager.calculate_delay(u32::MAX),
+            manager.config.max_delay_ms
+        );
+        server.abort();
+    }
 
     #[tokio::test]
     async fn test_handle_reconnection_after_disconnect() {
@@ -169,8 +332,11 @@ mod tests {
         let err = result.expect_err("expected rate limit error");
         assert!(matches!(err, TradingError::RateLimitExceeded(_)));
 
-        let state = manager.get_state().await;
-        assert!(!state.filling_gap);
+        let recovery = manager
+            .recovery
+            .try_lock()
+            .expect("failed request released recovery");
+        assert!(recovery.is_none());
 
         server.abort();
     }
@@ -218,6 +384,8 @@ pub struct ConnectionManager {
     url: String,
     /// Connection state
     state: Arc<RwLock<ConnectionState>>,
+    /// The scoped lock owns recovery; dropping a cancelled fetch releases it automatically.
+    recovery: Mutex<Option<RecoveryWindow>>,
     /// Reconnection configuration
     config: ReconnectionConfig,
     /// Historical data fetcher
@@ -248,6 +416,7 @@ impl ConnectionManager {
         Self {
             url: url.into(),
             state: Arc::new(RwLock::new(ConnectionState::new())),
+            recovery: Mutex::new(None),
             config,
             historical_fetcher,
             symbol: symbol.into(),
@@ -283,6 +452,7 @@ impl ConnectionManager {
         })?
         .map_err(|e| TradingError::WebSocketError(format!("Connection failed: {}", e)))?;
 
+        self.state.write().await.connected();
         info!(event = "feed.connected", symbol = %self.symbol, venue = "binance", market = self.market(), feed = "trades", "market-data stream connected");
         Ok(ws_stream)
     }
@@ -290,7 +460,10 @@ impl ConnectionManager {
     /// Calculates the reconnection delay based on attempt number
     fn calculate_delay(&self, attempts: u32) -> u64 {
         let delay = (self.config.initial_delay_ms as f64
-            * self.config.backoff_factor.powi(attempts as i32)) as u64;
+            * self
+                .config
+                .backoff_factor
+                .powf(f64::from(attempts.saturating_sub(1)))) as u64;
         delay.min(self.config.max_delay_ms)
     }
 
@@ -305,68 +478,35 @@ impl ConnectionManager {
             return Ok(Vec::new());
         }
 
-        let (effective_from, gap_duration) = {
-            let mut state = self.state.write().await;
-            if state.filling_gap {
-                debug!(symbol = %self.symbol, venue = "binance", market = self.market(), "raw-trade recovery already in progress");
-                return Ok(Vec::new());
-            }
-
-            let mut effective_from = from_timestamp;
-            if state.last_gap_fill_end > 0 && effective_from <= state.last_gap_fill_end {
-                effective_from = state.last_gap_fill_end.saturating_add(1);
-            }
-
-            if effective_from >= to_timestamp {
-                debug!(symbol = %self.symbol, venue = "binance", market = self.market(), "raw-trade recovery already covered");
-                return Ok(Vec::new());
-            }
-
-            let gap_duration = to_timestamp.saturating_sub(effective_from);
-            if gap_duration > self.config.max_backfill_window_ms {
-                state.last_gap_fill_end = state.last_gap_fill_end.max(to_timestamp);
-                warn!(event = "recovery.gap_unrecoverable", symbol = %self.symbol, venue = "binance", market = self.market(), gap_ms = gap_duration, max_gap_ms = self.config.max_backfill_window_ms, "raw-trade gap exceeds recovery window");
-                return Err(TradingError::DataGap(effective_from, to_timestamp));
-            }
-
-            state.filling_gap = true;
-            (effective_from, gap_duration)
+        let Ok(mut recovery) = self.recovery.try_lock() else {
+            debug!(symbol = %self.symbol, venue = "binance", market = self.market(), "raw-trade recovery already in progress");
+            return Ok(Vec::new());
         };
+        // A later completed interval must not hide an earlier, still-missing gap.
+        let previous =
+            recovery.filter(|window| from_timestamp >= window.from && from_timestamp <= window.to);
+        let effective_from = previous.map_or(from_timestamp, |window| window.to);
+        if effective_from >= to_timestamp {
+            return Ok(Vec::new());
+        }
+        let gap_duration = to_timestamp - effective_from;
+        if gap_duration > self.config.max_backfill_window_ms {
+            warn!(event = "recovery.gap_unrecoverable", symbol = %self.symbol, venue = "binance", market = self.market(), gap_ms = gap_duration, max_gap_ms = self.config.max_backfill_window_ms, "raw-trade gap exceeds recovery window");
+            return Err(TradingError::DataGap(effective_from, to_timestamp));
+        }
 
         debug!(event = "recovery.started", symbol = %self.symbol, venue = "binance", market = self.market(), gap_ms = gap_duration, "raw-trade recovery started");
-
-        let result = if gap_duration < 300000 {
-            // Less than 5 minutes
-            // For small gaps, use recent trades endpoint
-            self.historical_fetcher
-                .fetch_recent_trades(&self.symbol, 500)
-                .await
-                .map(|trades| {
-                    trades
-                        .into_iter()
-                        .filter(|t| t.timestamp > effective_from && t.timestamp <= to_timestamp)
-                        .collect::<Vec<_>>()
-                })
-        } else {
-            // For larger gaps, use historical range endpoint
-            self.historical_fetcher
-                .fetch_trades_range(&self.symbol, effective_from, to_timestamp)
-                .await
-                .map(|trades| {
-                    trades
-                        .into_iter()
-                        .filter(|t| t.timestamp > effective_from && t.timestamp <= to_timestamp)
-                        .collect::<Vec<_>>()
-                })
-        };
-
-        // Clear gap filling flag
-        {
-            let mut state = self.state.write().await;
-            state.filling_gap = false;
-            if result.is_ok() {
-                state.last_gap_fill_end = state.last_gap_fill_end.max(to_timestamp);
-            }
+        // Even a short busy-market gap can exceed 500 trades. Only a paginated range can
+        // establish coverage. The fetcher accepts inclusive bounds; our lower bound is exclusive.
+        let result = self
+            .historical_fetcher
+            .fetch_trades_range(&self.symbol, effective_from + 1, to_timestamp)
+            .await;
+        if result.is_ok() {
+            *recovery = Some(RecoveryWindow {
+                from: previous.map_or(from_timestamp, |window| window.from),
+                to: to_timestamp,
+            });
         }
 
         match &result {
@@ -389,7 +529,7 @@ impl ConnectionManager {
         // Increment attempt counter and capture state needed for logging/gap detection
         let (delay, last_timestamp, attempts) = {
             let mut state = self.state.write().await;
-            state.reconnect_attempts += 1;
+            state.begin_reconnect(self.config.reset_after_seconds);
             let delay = self.calculate_delay(state.reconnect_attempts);
             let attempts = state.reconnect_attempts;
             (delay, state.last_trade_timestamp, attempts)
@@ -404,9 +544,9 @@ impl ConnectionManager {
         let ws_stream = self.connect().await?;
 
         // Check for data gap
-        let current_time = current_unix_time();
+        let current_time_ms = current_unix_time();
         let gap = if last_timestamp > 0 {
-            current_time.saturating_sub(last_timestamp)
+            current_time_ms.saturating_sub(last_timestamp)
         } else {
             0
         };
@@ -414,20 +554,9 @@ impl ConnectionManager {
 
         if gap >= 1000 && self.historical_fetcher.history_allowed(&self.symbol) {
             // Failures are logged by fill_gap; keep the live socket usable regardless.
-            if let Ok(trades) = self.fill_gap(last_timestamp, current_time).await {
+            if let Ok(trades) = self.fill_gap(last_timestamp, current_time_ms).await {
                 gap_trades = trades;
             }
-        }
-
-        // Reset state for new connection
-        let mut state = self.state.write().await;
-        let previous_uptime = state.uptime_seconds();
-        state.reset_for_reconnect();
-
-        // Reset attempt counter if we've been stable for long enough
-        if previous_uptime >= self.config.reset_after_seconds {
-            state.reconnect_attempts = 0;
-            debug!(symbol = %self.symbol, venue = "binance", market = self.market(), uptime_secs = previous_uptime, "reconnect counter reset");
         }
 
         Ok(ReconnectionOutcome {

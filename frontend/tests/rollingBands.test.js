@@ -34,15 +34,15 @@ test('rolling bands use volume-weighted HLC3 with the same inner/outer multiplie
 	assert.equal(result.windowCount, 2);
 	assert.equal(result.partial, true);
 });
-test('exactly the latest 1440 candles remain and width contracts when old volatility expires', () => {
+test('exactly the latest 2016 candles remain and width contracts when old volatility expires', () => {
 	const calc = new RollingBands();
 	calc.update(bar(0, 200));
 	let result;
 	for (let i = 1; i < ROLLING_BAND_WINDOW; i++) result = calc.update(bar(i, 100));
 	assert.ok(result.bandStd > 0);
 	assert.equal(result.partial, false);
-	assert.equal(result.windowCount, 1440);
-	result = calc.update(bar(1440, 100));
+	assert.equal(result.windowCount, 2016);
+	result = calc.update(bar(2016, 100));
 	assert.equal(result.vwap, 100);
 	assert.equal(result.bandStd, 0);
 	assert.equal(result.upperBand, result.lowerBand);
@@ -81,7 +81,7 @@ test('tree summaries agree with a direct two-pass calculation after many evictio
 		inputs.push(input);
 		const result = calc.update(input);
 		if (i % 239 !== 0) continue;
-		const window = inputs.slice(-1440);
+		const window = inputs.slice(-2016);
 		const weight = window.reduce((sum, value) => sum + value.volume, 0);
 		const mean = window.reduce((sum, value) => sum + value.close * value.volume, 0) / weight;
 		const variance =
@@ -139,19 +139,19 @@ test('late corrections, live volume changes and chart storage preserve independe
 test('readiness counts traded samples, rejects partial inputs and does not advance on live replacements', () => {
 	const calc = new RollingBands();
 	let result;
-	for (let i = 0; i < 1440; i++) result = calc.update(bar(i, 100 + (i % 2), i === 0 ? 0 : 1));
-	assert.equal(result.windowCount, 1440);
-	assert.equal(result.sampleCount, 1439);
+	for (let i = 0; i < 2016; i++) result = calc.update(bar(i, 100 + (i % 2), i === 0 ? 0 : 1));
+	assert.equal(result.windowCount, 2016);
+	assert.equal(result.sampleCount, 2015);
 	assert.equal(isRollingBandReady(result), false);
-	result = calc.update(bar(1439, 105, 2));
-	assert.equal(result.sampleCount, 1439);
+	result = calc.update(bar(2015, 105, 2));
+	assert.equal(result.sampleCount, 2015);
 	assert.equal(isRollingBandReady(result), false);
-	result = calc.update(bar(1440, 100));
-	assert.equal(result.sampleCount, 1440);
+	result = calc.update(bar(2016, 100));
+	assert.equal(result.sampleCount, 2016);
 	assert.equal(isRollingBandReady(result), true);
-	result = calc.update(bar(1440, 100, 1, { bandInputPartial: true }));
-	assert.equal(result.sampleCount, 1440);
+	result = calc.update(bar(2016, 100, 1, { bandInputPartial: true }));
+	assert.equal(result.sampleCount, 2016);
 	assert.equal(isRollingBandReady(result), false);
-	result = calc.update(bar(1440, 100, 1, { bandInputPartial: false }));
+	result = calc.update(bar(2016, 100, 1, { bandInputPartial: false }));
 	assert.equal(isRollingBandReady(result), true);
 });

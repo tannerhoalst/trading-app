@@ -8,7 +8,7 @@ pub(super) async fn start_enhanced_spot_stream(
 ) {
     let trade_pipeline = trade_pipeline.clone();
     let mut pending_stream: Option<WebSocketStream<MaybeTlsStream<TcpStream>>> = None;
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
 
     loop {
         if is_shutdown(&shutdown_rx) {
@@ -37,12 +37,7 @@ pub(super) async fn start_enhanced_spot_stream(
                             }
                             pending_stream = Some(outcome.stream);
 
-                            trigger_previous_day_reconciliation(
-                                ctx.clone(),
-                                trade_pipeline.clone(),
-                                &ctx.binance.symbol,
-                            )
-                            .await;
+                            trigger_previous_day_reconciliation(ctx.clone()).await;
                         }
                         Err(err) => {
                             warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", error = %err, "market-data connection failed");
@@ -60,13 +55,13 @@ pub(super) async fn start_enhanced_spot_stream(
             // Check for gap and fill if needed
             let state = connection_manager.get_state().await;
             if state.last_trade_timestamp > 0 {
-                let current_time = current_unix_time();
-                let gap = current_time.saturating_sub(state.last_trade_timestamp);
+                let current_time_ms = current_unix_time();
+                let gap = current_time_ms.saturating_sub(state.last_trade_timestamp);
 
                 if gap >= 1000 {
                     // Recovery failures are logged by the connection manager.
                     if let Ok(trades) = connection_manager
-                        .fill_gap(state.last_trade_timestamp, current_time)
+                        .fill_gap(state.last_trade_timestamp, current_time_ms)
                         .await
                     {
                         if let Some(last_ts) = process_historical_trades(
@@ -83,12 +78,7 @@ pub(super) async fn start_enhanced_spot_stream(
                 }
             }
 
-            trigger_previous_day_reconciliation(
-                ctx.clone(),
-                trade_pipeline.clone(),
-                &ctx.binance.symbol,
-            )
-            .await;
+            trigger_previous_day_reconciliation(ctx.clone()).await;
         }
 
         // Set up health monitoring
@@ -139,7 +129,7 @@ pub(super) async fn start_enhanced_spot_stream(
                         }
                         Some(Ok(Message::Pong(_))) => {
                             ctx.metrics.record_ws_message("spot_pong");
-                            ctx.last_spot_pong_ts
+                            ctx.session.last_spot_pong_ts
                                 .store(current_unix_time(), Ordering::Relaxed);
                         }
                         Some(Ok(Message::Close(frame))) => {
@@ -165,8 +155,8 @@ pub(super) async fn start_enhanced_spot_stream(
                 _ = health_check_interval.tick() => {
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", "checking feed health");
                     let now = current_unix_time();
-                    let last_ping = ctx.last_spot_ping_ts.load(Ordering::Relaxed);
-                    let last_pong = ctx.last_spot_pong_ts.load(Ordering::Relaxed);
+                    let last_ping = ctx.session.last_spot_ping_ts.load(Ordering::Relaxed);
+                    let last_pong = ctx.session.last_spot_pong_ts.load(Ordering::Relaxed);
                     let pong_timeout_ms = connection_manager
                         .pong_timeout_secs()
                         .saturating_mul(1000);
@@ -182,7 +172,7 @@ pub(super) async fn start_enhanced_spot_stream(
                         ctx.metrics.record_ws_error("spot", "health_ping_failed");
                         break;
                     }
-                    ctx.last_spot_ping_ts.store(now, Ordering::Relaxed);
+                    ctx.session.last_spot_ping_ts.store(now, Ordering::Relaxed);
                     // The connection is implicitly healthy if we're still receiving messages
                     let state = connection_manager.get_state().await;
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", uptime_secs = state.uptime_seconds(), trades_processed = state.trades_processed, "feed status");
@@ -214,12 +204,7 @@ pub(super) async fn start_enhanced_spot_stream(
                 }
                 pending_stream = Some(outcome.stream);
 
-                trigger_previous_day_reconciliation(
-                    ctx.clone(),
-                    trade_pipeline.clone(),
-                    &ctx.binance.symbol,
-                )
-                .await;
+                trigger_previous_day_reconciliation(ctx.clone()).await;
             }
             Err(e) => {
                 warn!(event = "feed.connection_failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", error = %e, "market-data connection failed");
@@ -248,16 +233,16 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
     let trade_tx = spawn_futures_trade_pipeline(ctx.clone(), connection_manager.clone());
     let open_interest_tx = spawn_open_interest_pipeline(ctx.clone());
     let mut pending_stream: Option<WebSocketStream<MaybeTlsStream<TcpStream>>> = None;
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
 
     spawn_open_interest_backfill_monitor(ctx.clone(), open_interest_tx.clone());
 
     // Spawn background task for open interest updates
     {
         let ctx_handle = ctx.clone();
-        let mut shutdown_rx = ctx.shutdown_rx.clone();
+        let mut shutdown_rx = ctx.session.shutdown_rx.clone();
         let open_interest_tx = open_interest_tx.clone();
-        ctx.tasks.clone().service("Binance OI polling", async move {
+        ctx.session.tasks.clone().service("Binance OI polling", async move {
             let mut interval = tokio::time::interval(Duration::from_secs(5));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut consecutive_failures = 0u32;
@@ -422,7 +407,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                 }
                                 Some(Ok(Message::Pong(_))) => {
                                     ctx.metrics.record_ws_message("futures_pong");
-                                    ctx.last_futures_pong_ts
+                                    ctx.session.last_futures_pong_ts
                                         .store(current_unix_time(), Ordering::Relaxed);
                                 }
                                 Some(Ok(Message::Close(frame))) => {
@@ -447,8 +432,8 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                 _ = health_check_interval.tick() => {
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", "checking feed health");
                     let now = current_unix_time();
-                    let last_ping = ctx.last_futures_ping_ts.load(Ordering::Relaxed);
-                    let last_pong = ctx.last_futures_pong_ts.load(Ordering::Relaxed);
+                    let last_ping = ctx.session.last_futures_ping_ts.load(Ordering::Relaxed);
+                    let last_pong = ctx.session.last_futures_pong_ts.load(Ordering::Relaxed);
                     let pong_timeout_ms = connection_manager
                         .pong_timeout_secs()
                         .saturating_mul(1000);
@@ -464,7 +449,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                         ctx.metrics.record_ws_error("futures", "health_ping_failed");
                         break;
                     }
-                    ctx.last_futures_ping_ts
+                    ctx.session.last_futures_ping_ts
                         .store(now, Ordering::Relaxed);
                     let state = connection_manager.get_state().await;
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", uptime_secs = state.uptime_seconds(), trades_processed = state.trades_processed, "feed status");

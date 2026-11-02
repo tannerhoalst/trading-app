@@ -17,8 +17,8 @@ fn app(directory: &std::path::Path) -> AppContext {
 }
 fn row(time_ms: u64) -> TotalData {
     TotalData {
-        candle_open_time: time_ms / 1_000,
-        current_time: time_ms + 59_999,
+        candle_open_time_secs: time_ms / 1_000,
+        current_time_ms: time_ms + 59_999,
         candle: Candle {
             open: 100.0,
             high: 100.0,
@@ -38,7 +38,7 @@ fn row(time_ms: u64) -> TotalData {
         }),
         cumulative_perp_volume_delta: 5.0,
         cumulative_spot_volume_delta: 2.0,
-        derivatives: Default::default(),
+        funding: Default::default(),
         provenance: DataProvenance {
             candle: MetricSource::LiveStream,
             perp_cvd: MetricSource::LiveStream,
@@ -56,10 +56,11 @@ async fn local_history_restores_without_a_working_exchange_api() {
     let now = current_unix_time();
     let saved = row(now / 60_000 * 60_000 - 60_000);
     let session = market
+        .state
         .builder
         .lock()
         .await
-        .session_start_for(saved.candle_open_time * 1_000);
+        .session_start_for(saved.candle_open_time_secs * 1_000);
     minutes::append(
         &minutes::minute_rows_path(directory.path(), session),
         session,
@@ -75,7 +76,7 @@ async fn local_history_restores_without_a_working_exchange_api() {
     .unwrap()
     .unwrap();
     assert_eq!(count, 1);
-    let rows = market.buffer.lock().await.get_all_data();
+    let rows = market.state.buffer.lock().await.get_all_data();
     assert_eq!(rows[0].trade_delta.unwrap().spot, 2.0);
     assert_eq!(rows[0].trade_delta.unwrap().perp, 5.0);
     assert_eq!(rows[0].provenance.candle, MetricSource::PersistedLive);
@@ -87,20 +88,21 @@ async fn saves_all_pending_minutes_in_their_own_week_and_late_corrections() {
     let app = app(directory.path());
     let market = app.market_context(&TaskSupervisor::new());
     let now = current_unix_time();
-    let session = market.builder.lock().await.session_start_for(now) - 7 * 24 * 60 * 60_000;
+    let session = market.state.builder.lock().await.session_start_for(now) - 7 * 24 * 60 * 60_000;
     // Rows on either side of a historical weekly boundary, both already closed.
     let previous = session - 7 * 24 * 60 * 60_000;
     let before = row(session - 120_000);
     let after = row((session + 60_000).min(now / 60_000 * 60_000 - 60_000));
     let second = row(session - 60_000);
     market
+        .state
         .buffer
         .lock()
         .await
         .replace_all(vec![before.clone(), second, after.clone()]);
     let writer = Persistence::new(directory.path().to_path_buf(), 60);
     // Concurrent callers use one writer and cannot race on the checkpoint's temporary file.
-    let (first, second) = tokio::join!(writer.save(&market), writer.save(&market));
+    let (first, second) = tokio::join!(writer.save(&market.state), writer.save(&market.state));
     first.unwrap();
     second.unwrap();
     let previous_path = minutes::minute_rows_path(directory.path(), previous);
@@ -114,20 +116,21 @@ async fn saves_all_pending_minutes_in_their_own_week_and_late_corrections() {
             .count(),
         2
     );
-    let metrics = crate::domain::DerivativeMetrics {
+    let metrics = crate::domain::FundingMetrics {
         funding_rate: Some(0.002),
         ..Default::default()
     };
     market
+        .state
         .buffer
         .lock()
         .await
-        .update_derivatives(before.candle_open_time, metrics);
-    writer.save(&market).await.unwrap();
+        .update_funding(before.candle_open_time_secs, metrics);
+    writer.save(&market.state).await.unwrap();
     let restored = minutes::load(&previous_path, previous).unwrap();
-    assert_eq!(restored[0].derivatives.funding_rate, Some(0.002));
+    assert_eq!(restored[0].funding.funding_rate, Some(0.002));
     // A final pass must not duplicate already persisted rows.
-    writer.save(&market).await.unwrap();
+    writer.save(&market.state).await.unwrap();
     assert_eq!(
         std::fs::read_to_string(&previous_path)
             .unwrap()
@@ -144,13 +147,14 @@ async fn local_price_restore_includes_hidden_warmup_before_display_history() {
     let app = app(directory.path());
     let market = app.market_context(&TaskSupervisor::new());
     let now = current_unix_time() / 60_000 * 60_000;
-    for days in [1, 18, 20] {
+    for days in [1, 20, 22] {
         let saved = row(now - days * 24 * 60 * 60_000);
         let session = market
+            .state
             .builder
             .lock()
             .await
-            .session_start_for(saved.candle_open_time * 1_000);
+            .session_start_for(saved.candle_open_time_secs * 1_000);
         minutes::append(
             &minutes::minute_rows_path(directory.path(), session),
             session,
@@ -165,10 +169,10 @@ async fn local_price_restore_includes_hidden_warmup_before_display_history() {
             .unwrap(),
         2
     );
-    let rows = market.buffer.lock().await.get_all_data();
+    let rows = market.state.buffer.lock().await.get_all_data();
     assert_eq!(
-        rows[0].candle_open_time,
-        (now - 18 * 24 * 60 * 60_000) / 1_000
+        rows[0].candle_open_time_secs,
+        (now - 20 * 24 * 60 * 60_000) / 1_000
     );
 }
 
@@ -195,14 +199,17 @@ async fn bitcoin_and_ethena_history_restore_from_separate_storage() {
             close: price,
             volume: 1.0,
         };
-        market.buffer.lock().await.replace_all(vec![saved]);
-        let path = market.storage.lock().await.data_dir();
+        market.state.buffer.lock().await.replace_all(vec![saved]);
+        let path = market.state.storage.lock().await.data_dir();
         if instrument == Instrument::Bitcoin {
             assert_eq!(path, directory.path());
         } else {
             assert_eq!(path, directory.path().join("markets/ENAUSDT"));
         }
-        Persistence::new(path, 60).save(&market).await.unwrap();
+        Persistence::new(path, 60)
+            .save(&market.state)
+            .await
+            .unwrap();
     }
     for instrument in Instrument::ALL {
         let app = AppContext::for_instrument(&config, instrument).unwrap();
@@ -213,7 +220,7 @@ async fn bitcoin_and_ethena_history_restore_from_separate_storage() {
                 .unwrap(),
             1
         );
-        let rows = market.buffer.lock().await.get_all_data();
+        let rows = market.state.buffer.lock().await.get_all_data();
         assert_eq!(
             rows[0].candle.close,
             if instrument == Instrument::Bitcoin {
@@ -333,41 +340,49 @@ async fn collection_session_keeps_saved_state_but_resets_live_observations_and_j
     let previous = market.collection_session(&TaskSupervisor::new());
     let now = current_unix_time();
     previous
+        .session
         .market_aggregator
         .lock()
         .await
         .update_open_interest(Venue::Binance, 100.0, now);
-    previous.last_open_interest_ts.store(now, Ordering::Relaxed);
     previous
+        .session
+        .last_open_interest_ts
+        .store(now, Ordering::Relaxed);
+    previous
+        .session
         .daily_reconciliation_task_started
         .store(true, Ordering::Relaxed);
-    *previous.daily_backfill_in_progress.lock().await = true;
     let next_tasks = TaskSupervisor::new();
     let next = market.collection_session(&next_tasks);
-    assert!(Arc::ptr_eq(&previous.builder, &next.builder));
-    assert!(Arc::ptr_eq(&previous.buffer, &next.buffer));
-    assert!(Arc::ptr_eq(&previous.storage, &next.storage));
+    assert!(Arc::ptr_eq(&previous.state.builder, &next.state.builder));
+    assert!(Arc::ptr_eq(&previous.state.buffer, &next.state.buffer));
+    assert!(Arc::ptr_eq(&previous.state.storage, &next.state.storage));
     assert!(Arc::ptr_eq(
-        &previous.last_daily_backfill,
-        &next.last_daily_backfill
+        &previous.state.last_daily_backfill,
+        &next.state.last_daily_backfill
     ));
     assert!(!Arc::ptr_eq(
-        &previous.market_aggregator,
-        &next.market_aggregator
+        &previous.session.market_aggregator,
+        &next.session.market_aggregator
     ));
     assert!(next
+        .session
         .market_aggregator
         .lock()
         .await
         .venue_health(now)
         .iter()
         .all(|venue| !venue.open_interest_fresh));
-    assert_eq!(next.last_open_interest_ts.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        next.session.last_open_interest_ts.load(Ordering::Relaxed),
+        0
+    );
     assert!(!next
+        .session
         .daily_reconciliation_task_started
         .load(Ordering::Relaxed));
-    assert!(!*next.daily_backfill_in_progress.lock().await);
     next_tasks.trigger();
-    assert!(*next.shutdown_rx.borrow());
-    assert!(!*market.shutdown_rx.borrow());
+    assert!(*next.session.shutdown_rx.borrow());
+    assert!(!*market.session.shutdown_rx.borrow());
 }

@@ -41,7 +41,7 @@ use crate::{
     metrics::MetricsCollector,
     rate_limiter::RateLimiterManager,
     storage::checkpoints as indicator_state,
-    storage::minute_buffer::RollingWeeklyData,
+    storage::minute_buffer::MinuteHistory,
     storage::{DataStorage, StorageSettings},
 };
 
@@ -100,7 +100,7 @@ pub(super) struct AppContext {
     pub(super) spot_fetcher: Arc<HistoricalDataFetcher>,
     pub(super) futures_fetcher: Arc<HistoricalDataFetcher>,
     pub(super) builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
-    pub(super) buffer: Arc<Mutex<RollingWeeklyData>>,
+    pub(super) buffer: Arc<Mutex<MinuteHistory>>,
     pub(super) live_tx: broadcast::Sender<String>,
     pub(super) open_interest_profile: Arc<Mutex<OpenInterestProfile>>,
 }
@@ -221,7 +221,7 @@ impl AppContext {
         ));
 
         let builder = Arc::new(Mutex::new(create_indicator_builder(&config)?));
-        let buffer = Arc::new(Mutex::new(RollingWeeklyData::new()));
+        let buffer = Arc::new(Mutex::new(MinuteHistory::new()));
         let (live_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
 
         Ok(Self {

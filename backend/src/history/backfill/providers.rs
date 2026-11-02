@@ -20,6 +20,9 @@ pub(super) async fn download(
     binance: &crate::config::BinanceConfig,
 ) -> Result<Option<FileSummary>> {
     let spec = sources()[source];
+    if spec.kind == Kind::Retired {
+        return Err("retired archive source".into());
+    }
     if spec.venue == 0 && spec.kind == Kind::Trades {
         return binance_klines(client, source, hour, binance)
             .await
@@ -150,7 +153,6 @@ async fn binance_klines(
         source,
         unit: 1.0,
         minutes: BTreeMap::new(),
-        liquidations: vec![],
         observations: 0,
     };
     for row in rows {
@@ -245,7 +247,6 @@ async fn binance_open_interest(
         source,
         unit: 1.0,
         minutes: BTreeMap::new(),
-        liquidations: vec![],
         observations: 0,
     };
     for row in rows {
@@ -299,7 +300,7 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let source = sources()
             .iter()
-            .position(|s| s.venue == 2 && s.kind == Kind::Liquidations)
+            .position(|s| s.venue == 2 && s.kind == Kind::Funding)
             .unwrap();
         let hour = 1_790_812_800_000;
         let missing = download_archive(

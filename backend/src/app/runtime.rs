@@ -266,16 +266,34 @@ pub async fn run() -> Result<()> {
     };
     tracing::info!(event = "runtime.stopping", "trading backend shutting down");
     lifecycle.trigger();
-    lifecycle.join().await;
+    lifecycle
+        .join()
+        .await
+        .map_err(|error| error::TradingError::SystemError(error.into()))?;
     let mut save_error = None;
     for ready in markets.initialized() {
         let app = &ready.app;
-        if let Err(error) = ready.persistence.save(&ready.market).await {
+        if let Err(error) = lifecycle
+            .finish_write(
+                "final minute checkpoint",
+                ready.persistence.save(&ready.market.state),
+            )
+            .await
+            .map_err(|error| error::TradingError::SystemError(error.into()))?
+        {
             tracing::error!(symbol = %app.config.binance.symbol, %error, "failed to persist final market state");
             save_error = Some(error);
         }
         for storage in [&app.storage, &app.futures_storage] {
-            let flushed = storage.lock().await.flush();
+            let storage = storage.clone();
+            let flushed = lifecycle
+                .finish_write("final raw-trade flush", async move {
+                    tokio::task::spawn_blocking(move || storage.blocking_lock().flush())
+                        .await
+                        .map_err(|error| error::TradingError::SystemError(error.to_string()))?
+                })
+                .await
+                .map_err(|error| error::TradingError::SystemError(error.into()))?;
             if let Err(error) = flushed {
                 tracing::warn!(symbol = %app.config.binance.symbol, %error, "failed to flush trade storage");
                 save_error = Some(error);
@@ -351,7 +369,7 @@ pub(super) async fn start_market(
                 metrics.update_system_metrics();
                 let storage_bytes = DataStorage::dir_size_bytes(&storage_dir);
                 metrics.set_storage_size_bytes(storage_bytes);
-                match persistence.save(&market).await {
+                match persistence.save(&market.state).await {
                     Ok(()) => health.update_component(
                         "indicator_persistence",
                         HealthStatus::Healthy,
@@ -371,7 +389,7 @@ pub(super) async fn start_market(
                 }
             }
         });
-        lifecycle.register("persistence and metrics", handle);
+        lifecycle.register_writer("persistence and metrics", handle);
     }
 
     let history = crate::history::backfill::run(market.clone(), history_scheduler);

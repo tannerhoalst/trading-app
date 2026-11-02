@@ -59,7 +59,6 @@ pub enum TradeType {
 pub struct EnhancedCandlestickBuilder {
     current_candle: Option<Candle>,
     current_interval_time: Option<u64>,
-    previous_candles: Vec<Candle>,
     interval: Duration,
     session_start: NaiveTime,
     active_session_start_ms: u64,
@@ -83,7 +82,6 @@ impl EnhancedCandlestickBuilder {
         Self {
             current_candle: None,
             current_interval_time: None,
-            previous_candles: Vec::with_capacity(1_440),
             interval: Duration::from_secs(interval_secs),
             session_start: config.weekly_session_start_utc,
             active_session_start_ms: 0,
@@ -102,27 +100,17 @@ impl EnhancedCandlestickBuilder {
         weekly_session_anchor_ms(timestamp_ms, self.session_start)
     }
 
-    pub fn seed_price_history(&mut self, candles: &[Candle]) {
-        self.previous_candles = candles.iter().rev().take(1_440).cloned().collect();
-        self.previous_candles.reverse();
-    }
-
     pub fn seed_enriched_history(&mut self, rows: &[TotalData]) {
         let Some(latest) = rows.last() else {
             return;
         };
-        let candles = rows
-            .iter()
-            .map(|row| row.candle.clone())
-            .collect::<Vec<_>>();
-        self.seed_price_history(&candles);
         if latest.provenance.open_interest.is_available() {
             if let Some(ohlc) = latest
                 .open_interest_ohlc
                 .filter(|candle| candle.coverage_complete)
             {
                 self.open_interest_candles
-                    .entry(latest.candle_open_time)
+                    .entry(latest.candle_open_time_secs)
                     .or_insert(ohlc);
             }
         }
@@ -299,10 +287,7 @@ impl EnhancedCandlestickBuilder {
             }
             Some(current) if current < interval_start => {
                 let finalized = self.current_candle.take()?;
-                self.previous_candles.push(finalized.clone());
-                if self.previous_candles.len() > 1_440 {
-                    self.previous_candles.remove(0);
-                }
+
                 let row = self.row(current, finalized);
                 self.start_candle(interval_start, price, quantity_base);
                 Some(row)
@@ -331,24 +316,30 @@ impl EnhancedCandlestickBuilder {
         });
     }
 
-    fn row(&self, candle_open_time: u64, candle: Candle) -> TotalData {
-        let (perp_cvd, spot_cvd) = self.cvd_at_close(candle_open_time);
+    fn row(&self, candle_open_time_secs: u64, candle: Candle) -> TotalData {
+        let (perp_cvd, spot_cvd) = self.cvd_at_close(candle_open_time_secs);
         TotalData {
-            candle_open_time,
-            current_time: current_unix_time(),
+            candle_open_time_secs,
+            current_time_ms: current_unix_time(),
             candle,
             open_interest: self
                 .open_interest_candles
-                .get(&candle_open_time)
+                .get(&candle_open_time_secs)
                 .map_or(0.0, |candle| candle.close),
-            open_interest_ohlc: self.open_interest_candles.get(&candle_open_time).copied(),
-            trade_delta: self.trade_deltas.get(&candle_open_time).copied(),
+            open_interest_ohlc: self
+                .open_interest_candles
+                .get(&candle_open_time_secs)
+                .copied(),
+            trade_delta: self.trade_deltas.get(&candle_open_time_secs).copied(),
             cumulative_perp_volume_delta: perp_cvd,
             cumulative_spot_volume_delta: spot_cvd,
-            derivatives: Default::default(),
+            funding: Default::default(),
             provenance: DataProvenance {
                 candle: MetricSource::LiveStream,
-                open_interest: if self.open_interest_candles.contains_key(&candle_open_time) {
+                open_interest: if self
+                    .open_interest_candles
+                    .contains_key(&candle_open_time_secs)
+                {
                     MetricSource::LiveStream
                 } else {
                     MetricSource::Unavailable

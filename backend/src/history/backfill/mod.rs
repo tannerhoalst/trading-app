@@ -5,7 +5,7 @@ use crate::domain::Instrument;
 use crate::history::scheduler::{HistoryPass, HistoryScheduler};
 
 use crate::{
-    api::publish::broadcast_historical_snapshot,
+    api::protocol::{ChartMinute, HistoricalPayload},
     app::market::MarketContext,
     domain::{Candle, DataProvenance, MetricSource, OpenInterestOhlc, TotalData, TradeDelta},
     storage::minute_buffer::PRICE_HISTORY_MINUTES,
@@ -27,11 +27,14 @@ use std::{
 mod archive;
 mod cache;
 mod providers;
+mod publication;
 mod reconstruct;
 use crate::exchanges::okx::contract_size;
 use archive::decode;
 use cache::{cache_path, cached_contract_size, save_cache};
 use providers::download;
+use publication::Publication;
+#[cfg(test)]
 use reconstruct::reconstruct;
 #[cfg(test)]
 mod tests;
@@ -53,7 +56,8 @@ enum Kind {
     Trades,
     Oi,
     Funding,
-    Liquidations,
+    /// Reserved cache IDs 4, 9 and 14; never fetched or loaded.
+    Retired,
 }
 #[derive(Clone, Copy, Debug)]
 struct Source {
@@ -88,7 +92,7 @@ impl Source {
             Kind::Trades => "trades",
             Kind::Oi => "open_interest",
             Kind::Funding => "mark_price",
-            Kind::Liquidations => "liquidations",
+            Kind::Retired => unreachable!("retired archive source"),
         }
     }
     fn unit(self, okx_contract_base: f64) -> f64 {
@@ -120,7 +124,7 @@ fn sources() -> Vec<Source> {
             result.push(Source {
                 venue,
                 spot: false,
-                kind: Kind::Liquidations,
+                kind: Kind::Retired,
             });
         }
     }
@@ -150,12 +154,6 @@ struct Funding {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Minute {
     #[serde(default)]
-    premium_samples: BTreeMap<u8, crate::domain::premium::PremiumObservation>,
-    #[serde(default)]
-    oi_samples: BTreeMap<u8, Timed>,
-    #[serde(default)]
-    premium: Option<crate::domain::premium::PremiumObservation>,
-    #[serde(default)]
     trade_count: Option<u64>,
     #[serde(default)]
     candle: Option<Candle>,
@@ -168,112 +166,14 @@ struct Minute {
     price_range: Option<[f64; 2]>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Liquidation {
-    time: u64,
-    price: f64,
-    quantity: f64,
-    long: bool,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
 struct FileSummary {
     version: u8,
     hour: u64,
     source: usize,
     unit: f64,
     minutes: BTreeMap<u64, Minute>,
-    liquidations: Vec<Liquidation>,
     /// Empty trade files do not certify that a feed was connected and observed zero trades.
     observations: usize,
-}
-
-async fn publish(
-    ctx: &MarketContext,
-    files: &BTreeMap<(u64, usize), FileSummary>,
-    start: u64,
-    end: u64,
-) {
-    let mut by_time: BTreeMap<_, _> = ctx
-        .buffer
-        .lock()
-        .await
-        .get_all_data()
-        .into_iter()
-        .map(|row| (row.candle_open_time, row))
-        .collect();
-    // An initial price-bootstrap outage must not leave a healthy backfill worker with no
-    // rows to enrich. The independently fetched official Binance minute candles can fill it.
-    for file in files.values().filter(|file| file.source == 0) {
-        for (&time, minute) in &file.minutes {
-            if let Some(candle) = &minute.candle {
-                by_time.entry(time / 1_000).or_insert_with(|| TotalData {
-                    candle_open_time: time / 1_000,
-                    current_time: time + MINUTE - 1,
-                    candle: candle.clone(),
-                    open_interest: 0.0,
-                    open_interest_ohlc: None,
-                    trade_delta: None,
-                    cumulative_perp_volume_delta: 0.0,
-                    cumulative_spot_volume_delta: 0.0,
-                    derivatives: Default::default(),
-                    provenance: DataProvenance {
-                        candle: MetricSource::FuturesKline,
-                        ..Default::default()
-                    },
-                });
-            }
-        }
-    }
-    let rows: Vec<_> = by_time.into_values().collect();
-    let (enriched, moments) = reconstruct(&rows, files, start, end);
-    let count = enriched.iter().filter(|r| r.trade_delta.is_some()).count();
-    let (published_cvd_minutes, missing_cvd_minutes) = {
-        let mut buffer = ctx.buffer.lock().await;
-        buffer.merge_archive(enriched);
-        buffer
-            .get_all_data()
-            .into_iter()
-            .filter(|row| (start..end).contains(&(row.candle_open_time * 1_000)))
-            .fold((0usize, 0usize), |(available, missing), row| {
-                if row.trade_delta.is_some() {
-                    (available + 1, missing)
-                } else {
-                    (available, missing + 1)
-                }
-            })
-    };
-    let now = Utc::now().timestamp_millis() as u64;
-    let profile = {
-        let mut profile = ctx.open_interest_profile.lock().await;
-        profile.replace_historical_minutes(&moments, now);
-        profile.snapshot()
-    };
-    if let Ok(message) =
-        (crate::api::protocol::WebSocketMessage::OpenInterestProfileUpdate { profile }).to_json()
-    {
-        let _ = ctx.live_tx.send(message);
-    }
-    if let Err(error) = broadcast_historical_snapshot(ctx).await {
-        tracing::warn!(%error, "cannot publish indicator backfill");
-    }
-    metrics::gauge!("indicator_backfill_cvd_minutes", "symbol" => ctx.binance.symbol.clone())
-        .set(count as f64);
-    metrics::gauge!("indicator_backfill_cached_files", "symbol" => ctx.binance.symbol.clone())
-        .set(files.len() as f64);
-    metrics::gauge!("indicator_backfill_published_cvd_minutes", "symbol" => ctx.binance.symbol.clone()).set(published_cvd_minutes as f64);
-    metrics::gauge!("indicator_backfill_missing_cvd_minutes", "symbol" => ctx.binance.symbol.clone()).set(missing_cvd_minutes as f64);
-    ctx.health.update_component_with_metrics(
-        "indicator_backfill",
-        crate::health::HealthStatus::Degraded,
-        Some("backfill running; available history published".into()),
-        Some(serde_json::json!({
-            "cached_files": files.len(),
-            "reconstructed_cvd_minutes": count,
-            "published_cvd_minutes": published_cvd_minutes,
-            "missing_cvd_minutes": missing_cvd_minutes,
-            "range_start_ms": start,
-            "range_end_ms": end,
-        })),
-    );
 }
 
 pub(crate) async fn run(ctx: Arc<MarketContext>, scheduler: HistoryScheduler) {
@@ -286,7 +186,7 @@ pub(crate) async fn run(ctx: Arc<MarketContext>, scheduler: HistoryScheduler) {
             Some("history paused until this chart is selected".into()),
         );
     }
-    let mut shutdown = ctx.shutdown_rx.clone();
+    let mut shutdown = ctx.session.shutdown_rx.clone();
     if *shutdown.borrow() {
         return;
     }
@@ -313,12 +213,10 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
                 && d.perp_volume.is_some()
                 && d.spot_volume.is_some()
         }) && row.provenance.open_interest.is_available()
-            && row.derivatives.premium_index.is_some()
-            && row.derivatives.premium_samples > 0
-            && row.derivatives.liquidations.is_some()
+            && row.funding.funding_rate.is_some()
         {
             *local_hours
-                .entry(row.candle_open_time * 1_000 / HOUR * HOUR)
+                .entry(row.candle_open_time_secs * 1_000 / HOUR * HOUR)
                 .or_default() += 1;
         }
     }
@@ -349,6 +247,7 @@ impl SourceFailures {
 
 async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
     let directory = ctx
+        .state
         .storage
         .lock()
         .await
@@ -369,6 +268,7 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
         }
     };
     let mut files = BTreeMap::new();
+    let mut publication = Publication::new();
     loop {
         let slot = pass.acquire().await;
         let now = Utc::now().timestamp_millis() as u64;
@@ -408,8 +308,8 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
         }
         let sources = sources();
         files.retain(|(hour, index), _| *hour >= source_start(now, sources[*index].kind));
-        publish(&ctx, &files, start, end).await;
-        let local_hours = complete_local_hours(&ctx.buffer.lock().await.get_all_data());
+        publication.refresh(&ctx, &mut files, start..end).await;
+        let local_hours = complete_local_hours(&ctx.state.buffer.lock().await.get_all_data());
         tracing::info!(
             event = "history.started", symbol = %ctx.binance.symbol,
             cached_files = files.len(),
@@ -423,14 +323,12 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
             let hour = start + offset * HOUR;
             let mut changed = false;
             for (index, spec) in sources.iter().enumerate() {
-                if hour < source_start(now, spec.kind) {
+                if spec.kind == Kind::Retired || hour < source_start(now, spec.kind) {
                     continue;
                 }
                 // The profile is not persisted at tick resolution, so even complete local
                 // minutes still need historical perp prices/OI for its sampled reconstruction.
-                if local_hours.get(&hour) == Some(&60)
-                    && (spec.spot || spec.kind == Kind::Liquidations)
-                {
+                if local_hours.get(&hour) == Some(&60) && spec.spot {
                     continue;
                 }
                 if files.contains_key(&(hour, index)) || !failures.can_attempt(index) {
@@ -470,6 +368,7 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
                         }
                         files.insert((hour, index), summary);
                         changed = true;
+                        publication.changed(hour);
                     }
                     Ok(None) => {
                         failures.record(index, true);
@@ -494,16 +393,14 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
                     }
                 }
             }
-            if changed {
+            if changed && publication.due() {
                 let _slot = pass.acquire().await;
-                publish(&ctx, &files, start, end).await;
-                tracing::debug!(
-                    event = "history.progress", symbol = %ctx.binance.symbol,
-                    hour_start_ms = hour,
-                    cached_files = files.len(),
-                    "available indicator backfill files loaded for hour"
-                );
+                publication.refresh(&ctx, &mut files, start..end).await;
             }
+        }
+        if publication.pending() {
+            let _slot = pass.acquire().await;
+            publication.refresh(&ctx, &mut files, start..end).await;
         }
         tracing::info!(event = "history.pass_completed", symbol = %ctx.binance.symbol, cached_files = files.len(), missing_archives, failed_requests, retry_secs = 900, "chart backfill pass completed");
         let complete = failed_requests == 0 && missing_archives == 0;

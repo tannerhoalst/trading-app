@@ -47,8 +47,8 @@ test('aggregation uses closing aggregate indicator observations', () => {
 		{ open: 100, high: 102, low: 99, close: 101, volume: 3 }
 	);
 	assert.equal(result.openInterest, 12);
-	assert.equal(result.perpCvd, -20);
-	assert.equal(result.spotCvd, 40);
+	assert.equal('perpCvd' in result, false);
+	assert.equal('spotCvd' in result, false);
 	assert.equal(result.perpDelta, null);
 	assert.equal(result.deltaComplete, false);
 });

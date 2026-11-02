@@ -6,8 +6,8 @@ import { MarketDataStore } from '../src/lib/market/MarketDataStore.js';
 import { RollingBands } from '../src/lib/indicators/rollingBands.js';
 
 const readyBands = (extra = {}) => ({
-	windowCount: 1440,
-	sampleCount: 1440,
+	windowCount: 2016,
+	sampleCount: 2016,
 	partial: false,
 	vwap: 100,
 	bandStd: 10,
@@ -227,8 +227,8 @@ test('unready or invalid bands cannot seed or restart, but existing VWAPs keep a
 		{ lowerBand: Infinity },
 		{ upperBand: 99 },
 		{ lowerBand: 101 },
-		{ windowCount: 1439 },
-		{ sampleCount: 1439 },
+		{ windowCount: 2015 },
+		{ sampleCount: 2015 },
 		{ partial: true }
 	]) {
 		const bars = [
@@ -343,14 +343,14 @@ test('prefix replay sees only known wick extremes and price-unit scaling preserv
 
 test('startup extremes cannot participate before the full rolling window is ready', () => {
 	const rolling = new RollingBands();
-	const bars = Array.from({ length: 1442 }, (_, i) => {
-		const bar = candle(i, i === 0 ? { high: 500 } : i === 1441 ? { high: 145 } : {});
+	const bars = Array.from({ length: 2018 }, (_, i) => {
+		const bar = candle(i, i === 0 ? { high: 500 } : i === 2017 ? { high: 145 } : {});
 		return { ...bar, rollingBands: rolling.update(bar) };
 	});
-	assert.equal(calculateSequentialVwaps(bars, { barCount: 1439 }).markers.length, 0);
+	assert.equal(calculateSequentialVwaps(bars, { barCount: 2015 }).markers.length, 0);
 	const result = calculateSequentialVwaps(bars);
-	assert.ok(result.markers.every((m) => m.index >= 1439));
-	assert.equal(result.active.red.anchorIndex, 1441);
+	assert.ok(result.markers.every((m) => m.index >= 2015));
+	assert.equal(result.active.red.anchorIndex, 2017);
 	assert.equal(result.active.red.visible, true);
 });
 
@@ -362,7 +362,7 @@ test('fourteen days warm selected 5m bands but not a 15m window', () => {
 			candle: { open: 100, high: 110 + (Math.floor(i / 5) % 2), low: 90, close: 100, volume: 10 }
 		}))
 	);
-	assert.ok(calculateSequentialVwaps(store.bars).markers.every((m) => m.index >= 1439));
+	assert.ok(calculateSequentialVwaps(store.bars).markers.every((m) => m.index >= 2015));
 	store.setTimeframe('15m');
 	assert.equal(calculateSequentialVwaps(store.bars).markers.length, 0);
 });

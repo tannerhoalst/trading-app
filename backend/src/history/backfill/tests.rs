@@ -4,141 +4,16 @@ use crate::domain::{Candle, DataProvenance};
 const TIME: u64 = 1_790_812_800_000; // 2026-10-01 00:00 UTC
 
 #[test]
-fn historical_average_uses_contemporaneous_weights_without_closing_oi_lookahead() {
-    use crate::domain::premium::PremiumObservation;
-    let mut files = complete_files();
-    for (&(_, index), file) in &mut files {
-        let spec = sources()[index];
-        let minute = file.minutes.get_mut(&TIME).unwrap();
-        minute.oi_samples.clear();
-        if spec.venue > 1 {
-            continue;
-        }
-        if spec.kind == Kind::Oi {
-            for slot in [0u8, 6] {
-                let value = if spec.venue == 0 {
-                    if slot == 0 {
-                        100.0
-                    } else {
-                        300.0
-                    }
-                } else {
-                    200.0
-                };
-                archive::remember_oi(
-                    minute,
-                    Timed {
-                        time: TIME + u64::from(slot) * 5_000,
-                        value,
-                    },
-                );
-            }
-        }
-        if spec.kind == Kind::Funding {
-            let mark = if spec.venue == 0 { 102.0 } else { 98.0 };
-            minute
-                .premium_samples
-                .insert(0, PremiumObservation::new(mark, 100.0, TIME, TIME).unwrap());
-        }
-    }
-    let (rows, _) = reconstruct(&[row(TIME)], &files, TIME, TIME + MINUTE);
-    // First half: equal single-sided OI, mean 0. Second half: 3:1 OI, mean .01.
-    assert!((rows[0].derivatives.premium_index.unwrap() - 0.005).abs() < 1e-12);
-    assert_eq!(rows[0].derivatives.premium_samples, 12);
-    assert_eq!(rows[0].derivatives.premium_venues, 3);
-    let mut saved = row(TIME);
-    saved.provenance.candle = MetricSource::PersistedLive;
-    saved.derivatives.premium_index = Some(0.9); // Legacy last value, no count.
-    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
-    buffer.push(saved);
-    buffer.merge_archive(rows.clone());
-    assert_eq!(
-        buffer.get_all_data()[0].derivatives.premium_index,
-        rows[0].derivatives.premium_index
-    );
-    let mut different = rows;
-    different[0].derivatives.premium_index = Some(0.5);
-    buffer.merge_archive(different);
-    assert!((buffer.get_all_data()[0].derivatives.premium_index.unwrap() - 0.005).abs() < 1e-12);
-}
-
-#[test]
-fn premium_archives_need_real_pairs_but_do_not_need_funding() {
-    let source = sources()
-        .iter()
-        .position(|s| s.venue == 0 && s.kind == Kind::Funding)
-        .unwrap();
-    let sample = |mark: &str, index: &str, time| {
-        Row::new(vec![
-            ("symbol".into(), Field::Str("BTCUSDT".into())),
-            (
-                "received_time".into(),
-                Field::Long(((TIME + 59_000) * 1_000_000) as i64),
-            ),
-            ("event_time".into(), Field::Long(time as i64)),
-            ("mark_price".into(), Field::Str(mark.into())),
-            ("index_price".into(), Field::Str(index.into())),
-        ])
-    };
-    let parse = |row| {
-        summarize(
-            Instrument::Bitcoin,
-            std::iter::once(Ok(row)),
-            source,
-            TIME,
-            1.0,
-        )
-        .unwrap()
-    };
-    let valid = parse(sample("101", "100", TIME + 58_000));
-    assert!(valid.minutes[&TIME].premium.is_some());
-    assert!(valid.minutes[&TIME].funding.is_none());
-    for row in [
-        sample("101", "0", TIME + 58_000),
-        sample("101", "100", TIME - 2 * MINUTE),
-        sample("101", "100", TIME + MINUTE),
-    ] {
-        assert!(parse(row).minutes.values().all(|m| m.premium.is_none()));
-    }
-    let mut files = complete_files();
-    files.insert((TIME, source), valid);
-    let (rows, _) = reconstruct(
-        &[row(TIME), row(TIME + MINUTE), row(TIME + 2 * MINUTE)],
-        &files,
-        TIME,
-        TIME + HOUR,
-    );
-    assert!((rows[0].derivatives.premium_index.unwrap() - 0.01).abs() < 1e-12);
-    assert_eq!(rows[0].derivatives.premium_venues, 1);
-    assert_eq!(
-        rows[0].derivatives.premium_components[0]
-            .unwrap()
-            .open_interest,
-        10.0
-    );
-    assert_eq!(rows[0].derivatives.premium_samples, 1);
-    assert_eq!(rows[1].derivatives.premium_samples, 11);
-    assert!(rows[2].derivatives.premium_index.is_none());
-    // Existing funding estimates cannot supply the new premium.
-    let (rows, _) = reconstruct(&[row(TIME)], &complete_files(), TIME, TIME + HOUR);
-    assert!(rows[0].derivatives.premium_index.is_none());
-}
-
-#[test]
-fn v2_caches_upgrade_intraminute_price_and_oi_inputs() {
+fn v2_caches_reuse_required_inputs() {
     let dir = tempfile::tempdir().unwrap();
     for ((hour, source), mut summary) in complete_files() {
         summary.version = 2;
         let path = cache_path(dir.path(), hour, source);
         save_cache(&path, &summary).unwrap();
-        let spec = sources()[source];
         assert_eq!(
-            read_cache(&path, hour, source, 1.0).is_some(),
-            spec.kind != Kind::Oi && (spec.kind != Kind::Funding || spec.venue == 2)
+            read_cache(&path, hour, source, summary.unit).is_some(),
+            sources()[source].kind != Kind::Retired
         );
-        summary.version = CACHE_VERSION;
-        save_cache(&path, &summary).unwrap();
-        assert!(read_cache(&path, hour, source, 1.0).is_some());
     }
 }
 
@@ -161,8 +36,8 @@ fn parse(rows: Vec<Row>) -> Result<FileSummary> {
 }
 fn row(time: u64) -> TotalData {
     TotalData {
-        candle_open_time: time / 1_000,
-        current_time: time + MINUTE - 1,
+        candle_open_time_secs: time / 1_000,
+        current_time_ms: time + MINUTE - 1,
         candle: Candle {
             open: 100.0,
             high: 100.0,
@@ -175,7 +50,7 @@ fn row(time: u64) -> TotalData {
         trade_delta: None,
         cumulative_perp_volume_delta: 0.0,
         cumulative_spot_volume_delta: 0.0,
-        derivatives: Default::default(),
+        funding: Default::default(),
         provenance: DataProvenance {
             candle: MetricSource::FuturesKline,
             ..Default::default()
@@ -184,7 +59,7 @@ fn row(time: u64) -> TotalData {
 }
 
 #[test]
-fn failed_liquidations_do_not_stop_older_trade_backfill() {
+fn failed_funding_does_not_stop_older_trade_backfill() {
     let sources = sources();
     let mut failures = SourceFailures::new(sources.len());
     let mut attempts = vec![0; sources.len()];
@@ -192,18 +67,14 @@ fn failed_liquidations_do_not_stop_older_trade_backfill() {
         for (index, source) in sources.iter().enumerate() {
             if failures.can_attempt(index) {
                 attempts[index] += 1;
-                failures.record(index, source.kind != Kind::Liquidations);
+                failures.record(index, source.kind != Kind::Funding);
             }
         }
     }
     for (index, source) in sources.iter().enumerate() {
         assert_eq!(
             attempts[index],
-            if source.kind == Kind::Liquidations {
-                8
-            } else {
-                24
-            }
+            if source.kind == Kind::Funding { 8 } else { 24 }
         );
     }
     // A new pass retries paused feeds; isolated failures do not accumulate
@@ -280,7 +151,6 @@ fn complete_files() -> BTreeMap<(u64, usize), FileSummary> {
                 source: index,
                 unit: 1.0,
                 minutes: BTreeMap::new(),
-                liquidations: vec![],
                 observations: 1,
             };
             let mut minute = Minute::default();
@@ -308,7 +178,7 @@ fn complete_files() -> BTreeMap<(u64, usize), FileSummary> {
                         next: TIME + HOUR,
                     })
                 }
-                Kind::Liquidations => {}
+                Kind::Retired => {}
             }
             file.minutes.insert(TIME, minute);
             ((TIME, index), file)
@@ -330,7 +200,7 @@ fn gaps_are_not_zero_future_samples_are_not_used_and_volume_mismatch_is_rejected
     assert_eq!(full.trade_delta.unwrap().perp_volume, Some(800.0));
     assert_eq!(full.trade_delta.unwrap().spot_volume, Some(800.0));
     assert_eq!(full.open_interest, 40.0);
-    assert_eq!(full.derivatives.funding_venues, 8); // Unknown funding intervals are not guessed.
+    assert_eq!(full.funding.funding_venues, 8); // Unknown funding intervals are not guessed.
     files.remove(&(TIME, 1));
     assert!(evaluate(&files).trade_delta.is_none());
     files = complete_files();
@@ -406,7 +276,7 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
         None
     );
     let historical = reconstruct(&[row(TIME)], &complete_files(), TIME, TIME + HOUR).0;
-    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    let mut buffer = crate::storage::minute_buffer::MinuteHistory::new();
     buffer.push(row(TIME));
     buffer.merge_archive(historical.clone());
     buffer.merge_archive(historical.clone());
@@ -423,7 +293,7 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
         spot_volume: Some(500.0),
         complete: true,
     });
-    live.derivatives.liquidations = Some(0.0);
+    live.funding.funding_rate = Some(0.0);
     buffer.push(live);
     buffer.merge_archive(historical);
     assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 123.0);
@@ -431,7 +301,7 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
         buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
         Some(24)
     );
-    assert_eq!(buffer.get_all_data()[0].derivatives.liquidations, Some(0.0));
+    assert_eq!(buffer.get_all_data()[0].funding.funding_rate, Some(0.0));
 }
 
 #[test]
@@ -443,9 +313,7 @@ fn old_caches_refresh_only_sources_with_new_fields() {
         save_cache(&path, &summary).unwrap();
         assert_eq!(
             read_cache(&path, hour, source, 1.0).is_some(),
-            sources()[source].kind != Kind::Trades
-                && sources()[source].kind != Kind::Oi
-                && (sources()[source].kind != Kind::Funding || sources()[source].venue == 2)
+            sources()[source].kind != Kind::Trades && sources()[source].kind != Kind::Retired
         );
     }
 }
@@ -471,7 +339,7 @@ fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
         spot_volume: Some(10.0),
         ..Default::default()
     });
-    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    let mut buffer = crate::storage::minute_buffer::MinuteHistory::new();
     buffer.push(live);
     buffer.merge_archive(vec![archived.clone()]);
     buffer.merge_archive(vec![archived]);
@@ -496,7 +364,7 @@ fn flow_volume_upgrade_replaces_legacy_ratios_atomically_and_preserves_new_live_
         complete: true,
         ..Default::default()
     });
-    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    let mut buffer = crate::storage::minute_buffer::MinuteHistory::new();
     buffer.push(legacy.clone());
     buffer.merge_archive(vec![archive.clone()]);
     let upgraded = buffer.get_all_data()[0].trade_delta.unwrap();
@@ -528,10 +396,8 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
                 trade_count: None,
                 ..Default::default()
             });
-            saved.derivatives.funding_rate = Some(0.0);
-            saved.derivatives.premium_index = Some(0.0);
-            saved.derivatives.premium_samples = 12;
-            saved.derivatives.liquidations = Some(0.0);
+            saved.funding.funding_rate = Some(0.0);
+            saved.funding.funding_rate = Some(0.0);
             saved
         })
         .collect();
@@ -565,7 +431,7 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
     legacy.provenance.spot_cvd = MetricSource::LiveStream;
     legacy.cumulative_perp_volume_delta = 12345.0;
     legacy.cumulative_spot_volume_delta = 6789.0;
-    legacy.derivatives.liquidations = Some(0.0);
+    legacy.funding.funding_rate = Some(0.0);
     crate::storage::minutes::append(&path, TIME, TIME + MINUTE, &legacy).unwrap();
     let restored = crate::storage::minutes::load(&path, TIME).unwrap();
     assert_eq!(restored[0].provenance.perp_cvd, MetricSource::PersistedLive);
@@ -573,7 +439,7 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
 
     let historical = reconstruct(&restored, &complete_files(), TIME, TIME + HOUR).0;
     assert_eq!(historical[0].trade_delta.unwrap().perp, 800.0);
-    let mut buffer = crate::storage::minute_buffer::RollingWeeklyData::new();
+    let mut buffer = crate::storage::minute_buffer::MinuteHistory::new();
     buffer.replace_all(restored);
     buffer.merge_archive(historical.clone());
     buffer.merge_archive(historical);
@@ -585,7 +451,7 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
     assert_eq!(merged.provenance.candle, MetricSource::PersistedLive);
     assert_eq!(merged.candle.close, legacy.candle.close);
     assert_eq!(merged.cumulative_perp_volume_delta, 12345.0);
-    assert_eq!(merged.derivatives.liquidations, Some(0.0));
+    assert_eq!(merged.funding.funding_rate, Some(0.0));
 
     // A later unavailable archive response must not erase already restored deltas.
     buffer.merge_archive(vec![row(TIME)]);
@@ -664,10 +530,10 @@ fn funding_normalizes_only_observed_settlement_transitions_and_oi_expires() {
     files.extend(later);
     let rows = [row(later_time), row(later_time + 6 * MINUTE)];
     let (history, _) = reconstruct(&rows, &files, later_time, later_time + HOUR);
-    assert_eq!(history[0].derivatives.funding_venues, 15);
-    assert!((history[0].derivatives.funding_rate.unwrap() - 0.000275).abs() < 1e-12);
+    assert_eq!(history[0].funding.funding_venues, 15);
+    assert!((history[0].funding.funding_rate.unwrap() - 0.000275).abs() < 1e-12);
     assert!(history[1].open_interest_ohlc.is_none());
-    assert!(history[1].derivatives.funding_rate.is_none());
+    assert!(history[1].funding.funding_rate.is_none());
 }
 
 #[test]
@@ -754,7 +620,7 @@ async fn live_archive_smoke() {
             Some(file) => {
                 files.insert((hour, index), file);
             }
-            None if source.kind == Kind::Liquidations => {}
+            None if source.kind == Kind::Retired => {}
             None => panic!(
                 "smoke hour is missing {} {}",
                 source.exchange(),
@@ -802,7 +668,7 @@ async fn live_archive_smoke() {
         .count();
     let funding = history
         .iter()
-        .filter(|r| r.derivatives.funding_rate.is_some())
+        .filter(|r| r.funding.funding_rate.is_some())
         .count();
     eprintln!(
         "minutes: CVD={cvd}, OI={oi}, funding={funding}, profile moments={}",
@@ -828,7 +694,7 @@ fn cvd_archive_range_covers_hidden_5m_warmup_without_expanding_other_sources() {
     for minute in 0..60 {
         let now = TIME + 30 * 24 * HOUR + minute * MINUTE;
         let first_visible = (now - (14 * 24 * 60 - 1) * MINUTE) / (5 * MINUTE) * (5 * MINUTE);
-        let needed = first_visible - 1_439 * 5 * MINUTE;
+        let needed = first_visible - 2_015 * 5 * MINUTE;
         for spec in sources() {
             let start = source_start(now, spec.kind);
             assert_eq!(start % HOUR, 0);
@@ -858,6 +724,183 @@ fn hidden_cvd_archives_survive_cache_reload_and_reconstruct_without_oi_or_fundin
     let delta = rows[0].trade_delta.unwrap();
     assert_eq!(delta.perp, 800.0);
     assert_eq!(delta.spot, -800.0);
-    assert!(rows[0].derivatives.funding_rate.is_none());
+    assert!(rows[0].funding.funding_rate.is_none());
     assert!(rows[0].open_interest_ohlc.is_none());
+}
+
+#[test]
+fn active_archive_sources_preserve_cache_ids_and_exclude_retired_feeds() {
+    let specs = sources();
+    let active: Vec<_> = specs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind != Kind::Retired)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        active,
+        vec![0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18]
+    );
+    assert_eq!(specs[12].venue, 2);
+    assert_eq!(specs[12].kind, Kind::Oi);
+}
+
+fn dense_fixture(hours: u64) -> (Vec<TotalData>, BTreeMap<(u64, usize), FileSummary>) {
+    let templates = complete_files();
+    let mut files = BTreeMap::new();
+    for hour in 0..hours {
+        for (&(_, source), template) in &templates {
+            if sources()[source].kind == Kind::Retired {
+                continue;
+            }
+            let mut file = template.clone();
+            file.hour = TIME + hour * HOUR;
+            file.minutes.clear();
+            for minute in 0..60 {
+                let time = file.hour + minute * MINUTE;
+                let mut sample = template.minutes[&TIME].clone();
+                if let Some(price) = &mut sample.price {
+                    price.time = time + 59_000;
+                }
+                if let Some(oi) = &mut sample.oi {
+                    oi.time = time + 59_000;
+                    oi.value += (hour * 60 + minute) as f64;
+                }
+                if let Some(funding) = &mut sample.funding {
+                    funding.time = time;
+                    funding.next = file.hour + HOUR;
+                }
+                file.minutes.insert(time, sample);
+            }
+            files.insert((file.hour, source), file);
+        }
+    }
+    (
+        (0..hours * 60)
+            .map(|minute| row(TIME + minute * MINUTE))
+            .collect(),
+        files,
+    )
+}
+
+#[tokio::test]
+async fn batched_history_matches_full_reconstruction_and_publishes_only_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let ctx = crate::app::test_market(directory.path());
+    let (rows, mut files) = dense_fixture(6);
+    ctx.state.buffer.lock().await.replace_all(rows.clone());
+    let mut receiver = ctx.publisher.live_tx.subscribe();
+    let mut publication = Publication::new();
+    let range = TIME..TIME + 6 * HOUR;
+    publication
+        .refresh_at(
+            &ctx,
+            &mut files,
+            range.clone(),
+            crate::domain::time::UnixMillis(range.end + MINUTE),
+        )
+        .await;
+    while receiver.try_recv().is_ok() {}
+    let changed_hour = TIME + 2 * HOUR;
+    let file = files.get_mut(&(changed_hour, 0)).unwrap();
+    file.minutes.get_mut(&changed_hour).unwrap().delta = 150.0;
+    // A missing OI sample at the boundary must still use the preceding hour's observation.
+    files
+        .get_mut(&(changed_hour, 2))
+        .unwrap()
+        .minutes
+        .remove(&changed_hour);
+    publication.changed(changed_hour);
+    publication
+        .refresh_at(
+            &ctx,
+            &mut files,
+            range.clone(),
+            crate::domain::time::UnixMillis(range.end + MINUTE),
+        )
+        .await;
+    let (full, moments) = reconstruct(&rows, &files, range.start, range.end);
+    let actual_profile = ctx.state.open_interest_profile.lock().await.clone();
+    let mut expected_profile = actual_profile.clone();
+    expected_profile.replace_historical_minutes(&moments, range.end + MINUTE);
+    assert!(expected_profile.snapshot().total_open_interest_activity > 0.0);
+    assert_eq!(actual_profile.snapshot(), expected_profile.snapshot());
+    let actual = ctx.state.buffer.lock().await.get_all_data();
+    assert_eq!(
+        actual.iter().map(ChartMinute::from).collect::<Vec<_>>(),
+        full.iter().map(ChartMinute::from).collect::<Vec<_>>()
+    );
+    let mut published_rows = 0;
+    while let Ok(message) = receiver.try_recv() {
+        let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+        if value["type"] == "historical" {
+            published_rows += value["data"].as_array().unwrap().len();
+        }
+    }
+    assert!(
+        published_rows > 0 && published_rows < 20,
+        "only changed minutes should travel: {published_rows}"
+    );
+    // A repeat with identical data must not transmit another historical snapshot.
+    publication.changed(changed_hour);
+    publication
+        .refresh_at(
+            &ctx,
+            &mut files,
+            range.clone(),
+            crate::domain::time::UnixMillis(range.end + MINUTE),
+        )
+        .await;
+    while let Ok(message) = receiver.try_recv() {
+        let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_ne!(value["type"], "historical");
+    }
+    // Changing the inferred funding interval invalidates older observations too.
+    files.retain(|(_, source), _| *source != 3);
+    publication.changed(changed_hour);
+    publication
+        .refresh_at(
+            &ctx,
+            &mut files,
+            range.clone(),
+            crate::domain::time::UnixMillis(range.end + MINUTE),
+        )
+        .await;
+    let (full, moments) = reconstruct(&rows, &files, range.start, range.end);
+    let actual_profile = ctx.state.open_interest_profile.lock().await.clone();
+    let mut expected_profile = actual_profile.clone();
+    expected_profile.replace_historical_minutes(&moments, range.end + MINUTE);
+    assert!(expected_profile.snapshot().total_open_interest_activity > 0.0);
+    assert_eq!(actual_profile.snapshot(), expected_profile.snapshot());
+    let actual = ctx.state.buffer.lock().await.get_all_data();
+    assert_eq!(
+        actual.iter().map(ChartMinute::from).collect::<Vec<_>>(),
+        full.iter().map(ChartMinute::from).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+#[ignore = "manual reconstruction cost measurement"]
+fn measure_history_reconstruction_cost() {
+    let (rows, files) = dense_fixture(21 * 24);
+    let start = std::time::Instant::now();
+    let full = reconstruct(&rows, &files, TIME, TIME + 21 * 24 * HOUR).0;
+    let full_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let changed = TIME + 10 * 24 * HOUR;
+    let start = std::time::Instant::now();
+    let partial = reconstruct(
+        &rows,
+        &files,
+        changed - 11 * MINUTE,
+        changed + HOUR + 11 * MINUTE,
+    )
+    .0;
+    let partial_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let full_bytes = serde_json::to_vec(&HistoricalPayload::new(full))
+        .unwrap()
+        .len();
+    let partial_bytes = serde_json::to_vec(&HistoricalPayload::new(partial.clone()))
+        .unwrap()
+        .len();
+    eprintln!("full_rows={} range_rows={} full_ms={full_ms:.2} range_ms={partial_ms:.2} full_bytes={full_bytes} range_bytes={partial_bytes}", rows.len(), partial.len());
 }

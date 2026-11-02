@@ -18,11 +18,10 @@ import { ScalingEngine } from './ScalingEngine.js';
 import { RollingBandsRenderer } from '../renderers/RollingBandsRenderer.js';
 import { SequentialVwapRenderer } from '../renderers/SequentialVwap.js';
 import { OpenInterestCvdRenderer } from '../renderers/OpenInterestCvdRenderer.js';
-import { PremiumIndicator } from '../renderers/PremiumIndicator.js';
+import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
 import { FundingIndicator } from '../renderers/FundingIndicator.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
-import { ROLLING_BAND_WINDOW, isRollingBandReady } from '../../indicators/rollingBands.js';
 
 const BAND_GUIDE_OFFSET_BARS = 3;
 
@@ -105,7 +104,7 @@ export class ChartRenderer {
 		};
 		this.indicators = {
 			cvd: new OpenInterestCvdRenderer(indicatorOptions),
-			premium: new PremiumIndicator(indicatorOptions),
+			tapeSpeed: new TapeSpeedRenderer(indicatorOptions),
 			funding: new FundingIndicator(indicatorOptions)
 		};
 
@@ -437,7 +436,7 @@ export class ChartRenderer {
 		// Render each panel
 		this.renderPricePanel(ctx);
 		this.renderIndicatorPanel(ctx, 'cvd');
-		this.renderIndicatorPanel(ctx, 'premium');
+		this.renderIndicatorPanel(ctx, 'tapeSpeed');
 		this.renderIndicatorPanel(ctx, 'funding');
 
 		// Copy to main canvas (atomic operation prevents flicker)
@@ -559,29 +558,6 @@ export class ChartRenderer {
 			panel,
 			this.width - this.rightMargin
 		);
-		const current = visible.data.at(-1)?.rollingBands;
-		const count = current?.windowCount ?? 0;
-		const partial = current?.partial && count === ROLLING_BAND_WINDOW ? ' · partial' : '';
-		const label = `Rolling Deviation Bands · ${count.toLocaleString('en-US')}/${ROLLING_BAND_WINDOW.toLocaleString('en-US')} candles${partial}`;
-		ctx.save();
-		ctx.font = `11px ${CHART_FONT_FAMILY}`;
-		ctx.textAlign = 'left';
-		ctx.textBaseline = 'top';
-		ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
-		ctx.fillRect(6, panel.y + 6, ctx.measureText(label).width + 4, 15);
-		ctx.fillStyle = '#aaa';
-		ctx.fillText(label, 8, panel.y + 8);
-		const sampleCount = Math.min(current?.sampleCount ?? 0, ROLLING_BAND_WINDOW);
-		const cycleLabel = isRollingBandReady(current)
-			? 'Anchored VWAP · outer-band extremes'
-			: sampleCount < ROLLING_BAND_WINDOW
-				? `Anchored VWAP · warming up ${sampleCount.toLocaleString('en-US')}/1,440 candles`
-				: 'Anchored VWAP · waiting for complete history';
-		ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
-		ctx.fillRect(6, panel.y + 23, ctx.measureText(cycleLabel).width + 4, 15);
-		ctx.fillStyle = '#aaa';
-		ctx.fillText(cycleLabel, 8, panel.y + 25);
-		ctx.restore();
 	}
 
 	/**

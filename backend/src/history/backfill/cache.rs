@@ -7,14 +7,11 @@ pub(super) fn read_cache(path: &Path, hour: u64, source: usize, unit: f64) -> Op
         return None;
     }
     let summary: FileSummary = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    // v4 retains intraminute price/OI samples for premium averages. Trade and
-    // liquidation summaries remain reusable. OKX mark files have no index prices.
     let spec = sources().get(source).copied()?;
-    let compatible = summary.version == CACHE_VERSION
-        || ((1..CACHE_VERSION).contains(&summary.version)
-            && (summary.version >= 2 || spec.kind != Kind::Trades)
-            && spec.kind != Kind::Oi
-            && (spec.kind != Kind::Funding || spec.venue == 2));
+    // Keep the old source IDs and reuse summaries; obsolete fields are ignored by serde.
+    let compatible = spec.kind != Kind::Retired
+        && (1..=CACHE_VERSION).contains(&summary.version)
+        && (summary.version >= 2 || spec.kind != Kind::Trades);
     (compatible && summary.hour == hour && summary.source == source && summary.unit == unit)
         .then_some(summary)
 }
@@ -98,7 +95,7 @@ pub(super) fn read_available(
     let mut loaded = BTreeMap::new();
     for hour in (start..end).step_by(HOUR as usize) {
         for (index, spec) in sources().iter().enumerate() {
-            if existing.contains(&(hour, index)) {
+            if spec.kind == Kind::Retired || existing.contains(&(hour, index)) {
                 continue;
             }
             if let Some(summary) = read_cache(

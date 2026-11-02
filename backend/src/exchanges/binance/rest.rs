@@ -333,8 +333,9 @@ pub(super) fn spawn_open_interest_backfill_monitor(
     ctx: Arc<MarketContext>,
     open_interest_tx: mpsc::Sender<OpenInterestSample>,
 ) {
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session
+        .tasks
         .clone()
         .service("Binance OI recovery", async move {
             let mut interval =
@@ -359,13 +360,13 @@ pub(super) fn spawn_open_interest_backfill_monitor(
                     continue;
                 }
                 let now = current_unix_time();
-                let last_update = ctx.last_open_interest_ts.load(Ordering::Relaxed);
+                let last_update = ctx.session.last_open_interest_ts.load(Ordering::Relaxed);
                 if last_update != 0 && now.saturating_sub(last_update) < OPEN_INTEREST_STALE_MS {
                     continue;
                 }
 
                 if !should_attempt_backfill(
-                    &ctx.last_open_interest_backfill_ts,
+                    &ctx.session.last_open_interest_backfill_ts,
                     now,
                     OPEN_INTEREST_BACKFILL_COOLDOWN_MS,
                 ) {

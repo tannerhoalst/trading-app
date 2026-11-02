@@ -1,4 +1,4 @@
-import { HISTORICAL_INDICATOR_FIELDS, DERIVATIVE_FIELDS } from './barFields.js';
+import { HISTORICAL_INDICATOR_FIELDS, FUNDING_FIELDS } from './barFields.js';
 
 /**
  * Merge a late history snapshot with bars and indicator updates already received live.
@@ -20,7 +20,7 @@ export function mergeHistoricalAndLiveBars(historicalBars, liveBars, pendingIndi
 				merged[field] = historicalBar[field] ?? null;
 			}
 		}
-		for (const field of DERIVATIVE_FIELDS) {
+		for (const field of FUNDING_FIELDS) {
 			if (liveBar[field] === undefined) merged[field] = historicalBar[field] ?? null;
 		}
 		barsByTime.set(liveBar.time, merged);

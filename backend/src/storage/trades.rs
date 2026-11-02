@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use crossbeam_channel::{bounded, Sender};
 use memmap2::{Mmap, MmapOptions};
 use metrics::{counter, gauge};
@@ -113,6 +113,11 @@ pub struct DataStorage {
 /// Commands for the background writer thread.
 enum WriterMessage {
     Trade(StoredTrade),
+    Reconcile {
+        day: NaiveDate,
+        trades: Vec<StoredTrade>,
+        reply: tokio::sync::oneshot::Sender<Result<usize>>,
+    },
     Flush,
     Shutdown,
 }
@@ -151,6 +156,10 @@ impl DataStorage {
         let writer_dir = data_dir.clone();
         let writer_last_error = last_error.clone();
         let writer_settings = settings.clone();
+        let mmap_cache = Arc::new(RwLock::new(lru::LruCache::new(
+            std::num::NonZeroUsize::new(10).unwrap(),
+        )));
+        let writer_mmap_cache = mmap_cache.clone();
 
         let writer_handle = std::thread::spawn(move || {
             let mut last_flush = Instant::now();
@@ -190,6 +199,31 @@ impl DataStorage {
                                     );
                                     last_flush = Instant::now();
                                 }
+                            }
+                            Ok(WriterMessage::Reconcile { day, trades, reply }) => {
+                                let result = Self::flush_pending(
+                                    &mut pending, &writer_dir, &writer_stats, &mut file_cache,
+                                    writer_settings.fsync_on_flush,
+                                ).and_then(|()| {
+                                    // Atomic replacement changes the inode: never append to an old handle.
+                                    file_cache = None;
+                                    super::reconciled::write_day(&writer_dir, day, trades)
+                                });
+                                // A failure can still have committed some hours. Invalidate those maps too.
+                                writer_mmap_cache.write().clear();
+                                let result = result.map(|(count, bytes)| {
+                                    writer_stats.total_trades.fetch_add(count as u64, Ordering::Relaxed);
+                                    writer_stats.total_bytes_written.fetch_add(bytes as u64, Ordering::Relaxed);
+                                    writer_stats.total_flushes.fetch_add(1, Ordering::Relaxed);
+                                    writer_stats.last_flush_time.store(Utc::now().timestamp_millis() as u64, Ordering::Relaxed);
+                                    count
+                                });
+                                if let Err(error) = &result {
+                                    Self::record_write_error(&writer_stats, &writer_last_error, error);
+                                }
+                                Self::update_queue_metrics(&writer_stats, pending.len(), rx.len(), writer_settings.buffer_size);
+                                last_flush = Instant::now();
+                                let _ = reply.send(result);
                             }
                             Ok(WriterMessage::Flush) => {
                                 if let Err(err) = Self::flush_pending(
@@ -279,9 +313,7 @@ impl DataStorage {
             writer_tx: Some(tx),
             stats,
             metrics: None,
-            mmap_cache: Arc::new(RwLock::new(lru::LruCache::new(
-                std::num::NonZeroUsize::new(10).unwrap(),
-            ))),
+            mmap_cache,
             last_error,
         })
     }
@@ -317,27 +349,40 @@ impl DataStorage {
     /// Wait for bounded writer capacity without dropping a trade or blocking a Tokio worker.
     /// The caller must keep this future alive until it completes to retain the queued trade.
     pub async fn add_trade_async(&self, trade: StoredTrade) -> Result<()> {
-        let Some(ref tx) = self.writer_tx else {
-            return Err(TradingError::SystemError(
-                "Storage writer not available".to_string(),
-            ));
-        };
-        let mut message = WriterMessage::Trade(trade);
+        self.send_async(WriterMessage::Trade(trade)).await?;
+        self.record_enqueued_trade(self.writer_tx.as_ref().unwrap());
+        Ok(())
+    }
+
+    /// Complete only after the writer has merged, synced and published every recovered hour.
+    /// Dropping the waiter does not cancel an accepted command; the writer still finishes it.
+    pub async fn reconcile_day(&self, day: NaiveDate, trades: Vec<StoredTrade>) -> Result<usize> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.send_async(WriterMessage::Reconcile { day, trades, reply })
+            .await?;
+        response.await.map_err(|_| {
+            TradingError::SystemError(
+                "Storage writer stopped before acknowledging reconciliation".into(),
+            )
+        })?
+    }
+
+    async fn send_async(&self, mut message: WriterMessage) -> Result<()> {
+        let tx = self
+            .writer_tx
+            .as_ref()
+            .ok_or_else(|| TradingError::SystemError("Storage writer not available".into()))?;
         loop {
             match tx.try_send(message) {
-                Ok(()) => {
-                    self.record_enqueued_trade(tx);
-                    return Ok(());
-                }
+                Ok(()) => return Ok(()),
                 Err(crossbeam_channel::TrySendError::Full(returned)) => {
                     message = returned;
-                    // The synchronous writer runs on its own thread. Yield while it drains,
-                    // retaining just this trade instead of growing an unbounded retry queue.
+                    // Retain the command while the bounded writer queue drains.
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
                 Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
                     return Err(TradingError::SystemError(
-                        "Storage writer disconnected".to_string(),
+                        "Storage writer disconnected".into(),
                     ));
                 }
             }
@@ -807,6 +852,167 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use tempfile::tempdir;
+
+    fn reconciliation_storage(path: &Path) -> DataStorage {
+        DataStorage::new(
+            path,
+            StorageSettings {
+                buffer_size: 16,
+                flush_interval_secs: 3600,
+                fsync_on_flush: false,
+            },
+        )
+        .unwrap()
+    }
+    fn recovered_trade(hour: u32, price: u64) -> StoredTrade {
+        let time = NaiveDate::from_ymd_opt(2026, 10, 30)
+            .unwrap()
+            .and_hms_opt(hour, 59, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis() as u64;
+        StoredTrade::new(price, 1, false, time)
+    }
+
+    #[tokio::test]
+    async fn reconciliation_waits_for_ack_and_propagates_writer_failure_or_lost_reply() {
+        let directory = tempdir().unwrap();
+        let mut storage = reconciliation_storage(directory.path());
+        let day = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+        let (tx, rx) = bounded(1);
+        let original = storage.writer_tx.replace(tx);
+        for lost_reply in [false, true] {
+            let operation = storage.reconcile_day(day, vec![recovered_trade(1, 100)]);
+            tokio::pin!(operation);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut operation)
+                    .await
+                    .is_err()
+            );
+            let WriterMessage::Reconcile { reply, .. } = rx.try_recv().unwrap() else {
+                panic!("expected reconciliation");
+            };
+            if lost_reply {
+                drop(reply);
+            } else {
+                reply
+                    .send(Err(TradingError::StorageError(std::io::Error::other(
+                        "injected write failure",
+                    ))))
+                    .unwrap();
+            }
+            let error = operation.await.unwrap_err();
+            assert!(error.to_string().contains(if lost_reply {
+                "before acknowledging"
+            } else {
+                "injected write failure"
+            }));
+        }
+        drop(rx);
+        assert!(storage
+            .reconcile_day(day, vec![])
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("disconnected"));
+        storage.writer_tx = original;
+    }
+
+    #[tokio::test]
+    async fn reconciliation_ack_is_readable_in_its_original_day_and_refreshes_cached_maps() {
+        let directory = tempdir().unwrap();
+        let storage = reconciliation_storage(directory.path());
+        let day = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+        let first = recovered_trade(1, 100);
+        assert_eq!(
+            storage
+                .reconcile_day(day, vec![first.clone()])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(storage.load_date_data("2026-10-30").unwrap().len(), 1); // Cache old inode.
+        let second = recovered_trade(1, 200);
+        assert_eq!(
+            storage
+                .reconcile_day(day, vec![first.clone(), second.clone()])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(storage.load_date_data("2026-10-30").unwrap().len(), 2);
+        assert_eq!(
+            storage
+                .reconcile_day(day, vec![first, second])
+                .await
+                .unwrap(),
+            0
+        );
+        drop(storage);
+        let reopened = reconciliation_storage(directory.path());
+        assert_eq!(reopened.load_date_data("2026-10-30").unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_deduplicates_across_receipt_hours_and_retains_existing_rows() {
+        let directory = tempdir().unwrap();
+        let day_path = directory.path().join("2026-10-30");
+        fs::create_dir_all(&day_path).unwrap();
+        let late = recovered_trade(1, 100);
+        let row = serde_json::to_string(&late).unwrap();
+        fs::write(day_path.join("trades_02.jsonl"), format!("{row}\n{row}\n")).unwrap();
+        let storage = reconciliation_storage(directory.path());
+        assert_eq!(
+            storage
+                .reconcile_day(
+                    NaiveDate::from_ymd_opt(2026, 10, 30).unwrap(),
+                    vec![late, recovered_trade(2, 200)]
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(storage.load_date_data("2026-10-30").unwrap().len(), 3);
+        assert!(!day_path.join("trades_01.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn partial_reconciliation_failure_is_retryable_without_duplicate_committed_hours() {
+        let directory = tempdir().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+        let failure_path = directory
+            .path()
+            .join("2026-10-30/trades_02.jsonl.reconcile.tmp");
+        fs::create_dir_all(&failure_path).unwrap();
+        let storage = reconciliation_storage(directory.path());
+        let trades = vec![recovered_trade(1, 100), recovered_trade(2, 200)];
+        assert!(storage.reconcile_day(day, trades.clone()).await.is_err());
+        assert_eq!(storage.load_date_data("2026-10-30").unwrap().len(), 1);
+        assert!(storage.last_error().is_some());
+        fs::remove_dir(failure_path).unwrap();
+        assert_eq!(storage.reconcile_day(day, trades).await.unwrap(), 1);
+        assert_eq!(storage.load_date_data("2026-10-30").unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_rejects_wrong_day_before_writing_and_keeps_malformed_files_intact() {
+        let directory = tempdir().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+        let storage = reconciliation_storage(directory.path());
+        assert!(storage
+            .reconcile_day(day.succ_opt().unwrap(), vec![recovered_trade(1, 100)])
+            .await
+            .is_err());
+        assert!(!directory.path().join("2026-10-31").exists());
+        let path = directory.path().join("2026-10-30/trades_01.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "incomplete old record").unwrap();
+        assert!(storage
+            .reconcile_day(day, vec![recovered_trade(1, 100)])
+            .await
+            .is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "incomplete old record");
+    }
 
     #[test]
     fn test_storage_basic() {

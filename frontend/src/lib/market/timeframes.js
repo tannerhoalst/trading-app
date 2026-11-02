@@ -1,6 +1,5 @@
 import { TRADE_DELTA_FIELDS } from '../indicators/rollingCvd.js';
 import { openInterestCandle } from '../indicators/openInterest.js';
-import { mergePremiumAverage } from '../indicators/premium.js';
 
 export const TIMEFRAMES = {
 	'1m': 60,
@@ -13,8 +12,6 @@ export const TIMEFRAMES = {
 };
 
 export const DEFAULT_TIMEFRAME = '5m';
-
-const CLOSING_FIELDS = ['perpCvd', 'spotCvd'];
 
 export function getIntervalStart(timestamp, timeframe) {
 	const seconds = TIMEFRAMES[timeframe];
@@ -39,7 +36,6 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 				volume: candle.volume || 0
 			};
 			aggregate.bandInputPartial = candle.time !== time;
-			for (const field of CLOSING_FIELDS) aggregate[field] = candle[field] ?? null;
 			for (const field of TRADE_DELTA_FIELDS) aggregate[field] = candle[field] ?? null;
 			aggregate.deltaComplete = candle.deltaComplete === true && candle.time === time;
 			if (candle.time !== time) {
@@ -50,19 +46,6 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			aggregate.openInterest = aggregate.openInterestOhlc?.close ?? null;
 			aggregate.fundingRate = candle.fundingRate ?? null;
 			aggregate.fundingVenues = candle.fundingVenues ?? 0;
-			mergePremiumAverage(aggregate, candle);
-			aggregate.premiumIntervalMs = TIMEFRAMES[targetTimeframe] * 1000;
-			aggregate.premiumCoverageChanged ||= candle.time !== time;
-			aggregate.liquidations = candle.liquidations ?? null;
-			aggregate.longLiquidations = candle.longLiquidations ?? null;
-			aggregate.shortLiquidations = candle.shortLiquidations ?? null;
-			aggregate.liquidationVenues = candle.liquidationVenues ?? 0;
-			aggregate.liquidationPartial =
-				candle.liquidationPartial !== false ||
-				candle.liquidations == null ||
-				candle.longLiquidations == null ||
-				candle.shortLiquidations == null ||
-				candle.time !== time;
 			aggregate.lastMinute = candle.time;
 			grouped.set(time, aggregate);
 			continue;
@@ -102,23 +85,8 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 		current.volume += candle.volume || 0;
 		current.fundingRate = candle.fundingRate ?? null;
 		current.fundingVenues = candle.fundingVenues ?? 0;
-		mergePremiumAverage(current, candle);
-		current.premiumCoverageChanged ||= candle.time !== current.lastMinute + 60_000;
-		if (Number.isFinite(candle.liquidations))
-			current.liquidations = (current.liquidations ?? 0) + candle.liquidations;
-		for (const field of ['longLiquidations', 'shortLiquidations']) {
-			if (Number.isFinite(candle[field])) current[field] = (current[field] ?? 0) + candle[field];
-		}
-		current.liquidationVenues |= candle.liquidationVenues ?? 0;
-		current.liquidationPartial ||=
-			candle.liquidationPartial !== false ||
-			candle.liquidations == null ||
-			candle.longLiquidations == null ||
-			candle.shortLiquidations == null ||
-			candle.time - current.lastMinute !== 60_000;
 		current.lastMinute = candle.time;
 		// Preserve missing closing observations.
-		for (const field of CLOSING_FIELDS) current[field] = candle[field] ?? null;
 	}
 	const latestBucket = Math.max(...grouped.keys());
 	for (const aggregate of grouped.values()) {
@@ -127,7 +95,6 @@ export function aggregateCandles(minuteCandles, targetTimeframe) {
 			aggregate.lastMinute < aggregate.time + TIMEFRAMES[targetTimeframe] * 1000 - 60_000
 		) {
 			aggregate.bandInputPartial = true;
-			aggregate.premiumCoverageChanged = true;
 			aggregate.deltaComplete = false;
 			aggregate.perpVolume = null;
 			aggregate.spotVolume = null;

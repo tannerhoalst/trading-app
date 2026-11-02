@@ -114,7 +114,6 @@ impl MarketRegistry {
             tx: ready.app.live_tx.clone(),
             open_interest_profile: ready.app.open_interest_profile.clone(),
             shutdown_rx: self.0.tasks.subscribe(),
-            max_lag_events: ready.app.config.server.ws_lag_disconnect_threshold,
         })
     }
 
@@ -298,9 +297,9 @@ mod tests {
         );
         assert_eq!(registry.initialized().count(), 1);
         tasks.trigger();
-        tasks.join().await;
+        tasks.join().await.unwrap();
         for ready in registry.initialized() {
-            ready.persistence.save(&ready.market).await.unwrap();
+            ready.persistence.save(&ready.market.state).await.unwrap();
         }
         assert!(!data.join("markets/ENAUSDT").exists()); // Shutdown cannot create it either.
     }
@@ -382,7 +381,7 @@ mod tests {
         );
         assert!(ena.join("futures_trades").exists());
         tasks.trigger();
-        tasks.join().await;
+        tasks.join().await.unwrap();
     }
 
     #[tokio::test]
@@ -401,6 +400,6 @@ mod tests {
         registry.open_chart("ENAUSDT").await.unwrap();
         assert!(registry.market("ENAUSDT").is_some());
         tasks.trigger();
-        tasks.join().await;
+        tasks.join().await.unwrap();
     }
 }

@@ -54,7 +54,7 @@ test('signed-flow axis remains centered around zero', () => {
 	const range = cvdRange([100_000_000, 125_000_000, 90_000_000]);
 	assert.deepEqual(range, { min: -125_000_000, max: 125_000_000 });
 
-	const indicator = new SignedFlowIndicator({ field: 'liquidations' });
+	const indicator = new SignedFlowIndicator({ field: 'tradeCount' });
 	indicator.updateRange([90_000_000, 125_000_000]);
 	const value = 110_000_000;
 	const y = indicator.valueToPaneY(value, 0, 100);

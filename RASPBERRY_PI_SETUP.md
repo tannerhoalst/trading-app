@@ -369,7 +369,7 @@ history, excluding older exchange sets and weighting methods. Current funding, p
 aggregate prices use fresh base-asset open interest; CVD, liquidations, and total OI remain sums.
 Rolling bands and anchored VWAPs use candle OHLCV in the frontend. Older files remain on disk.
 
-The current Open Interest background uses a frontend 1,440-candle cumulative perp-minus-spot
+The current Open Interest background uses a frontend 2,016-candle cumulative perp-minus-spot
 z-score: transparent within +/-1, red above +1, cyan below -1, with opacity gradually approaching
 50%. This display update does not reset saved history or change WebSocket schema 14. See the
 [current formulas](docs/indicators.md#aggregate-cvd). Only the selected chart collects live data

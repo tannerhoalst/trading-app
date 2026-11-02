@@ -7,17 +7,18 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 ## Responsibilities
 
 - Aggregate each market’s spot/perpetual taker flow and base-asset-normalized perpetual open interest across all four
-  venues; retain Binance order-book, candle, and liquidation feeds.
-- Weight perpetual prices, premium, and funding by fresh base-asset open interest;
-  keep CVD, liquidations, and total OI as sums. Rolling deviation bands use candle OHLCV in the frontend.
+  venues; retain Binance price-candle trade inputs.
+- Weight perpetual prices and funding by fresh base-asset open interest;
+  keep CVD and total OI as sums. Rolling deviation bands use candle OHLCV in the frontend.
 - Build canonical one-minute candles and the Pecker-derived decision metrics.
 - Bootstrap paired spot/perpetual kline history and five-minute open-interest history.
 - Persist raw events, completed live metric rows, and cumulative metric checkpoints.
-- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v14.
+- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v15.
 
-The backend supplies aligned `trade_delta` minute totals and legacy weekly cumulative counters.
+The backend supplies aligned `trade_delta` minute totals. Weekly cumulative counters remain in
+storage/checkpoints only; the chart uses a dedicated DTO without legacy fields.
 The Open Interest background is calculated in the frontend from those minute totals, using a
-1,440-candle population z-score and a transparent +/-1 region. Its opacity gradually approaches
+2,016-candle population z-score and a transparent +/-1 region. Its opacity gradually approaches
 50%; neither z-scores nor background colors are persisted or sent by the backend. See the
 [canonical CVD definition](../docs/indicators.md#aggregate-cvd) and
 [wire contract](docs/contracts.md#cvd-inputs-and-frontend-background).
@@ -65,7 +66,7 @@ and Tokio sizes its worker pool from the available CPUs unless `TOKIO_WORKER_THR
 No fixed Raspberry Pi CPU count is imposed. Provider request throttles and selected-chart-only history
 downloads apply on every machine. Historical downloads wait for a chart connection and never
 advance automatically to unselected pairs. Live collection also waits for selection. Only one pair's
-exchange sockets, REST polling, liquidation subscriptions, and ingest workers run at a time. A switch
+exchange sockets, REST polling and ingest workers run at a time. A switch
 cancels the old network tasks and joins their children before starting the latest selected pair.
 Closing all chart connections stops live collection; a headless process stays idle. Market storage,
 checkpoint restoration, local-history loading, and background persistence initialize once, on the
@@ -90,6 +91,22 @@ symbols in recovery logs identify which coin is loading. Successful backfill `IN
 are normal progress reports. Selection is checked before every raw-trade recovery request/retry and
 legacy open-interest history page. A request already in flight may finish after switching charts;
 unselected recovery skips new requests without blocking live connections or tripping the API breaker.
+Connection-manager recovery owns a scoped lock: cancellation releases it, and only a successful
+paginated range fetch records coverage. Failed or oversized gaps remain uncovered; later completed
+intervals do not hide earlier gaps. Short gaps use the same pagination as long gaps.
+Daily reconciliation owns its completion-marker lock through download and persistence. Downloads
+are cancellable; after handoff, the finite write job drains under the supervisor's writer deadline.
+The disk writer compares the downloaded day against current files, merges new rows into their
+original UTC date/hour, syncs temporary files, atomically replaces changed hours, and syncs directories
+on Unix. This explicit confirmation uses file sync even when live `fsync_on_flush` is disabled.
+Only a successful writer acknowledgement advances the day marker and emits `daily_backfill/completed`
+and `recovery.persisted`. Failed or lost acknowledgements leave the day eligible for retry. A retry
+rechecks already committed hours to avoid inserting the same recovered rows again. Cached file maps
+are invalidated after replacement, including when only part of a day was committed before an error.
+Raw-trade reconciliation goes directly to storage and does not rebuild or broadcast chart history;
+authoritative indicator backfill remains separate.
+Binance reconnect backoff resets only after a sufficiently long connected interval; failed connection
+attempts and disconnected time do not count as stable uptime.
 
 ## Logs
 
@@ -166,3 +183,43 @@ configuration field is introduced or renamed.
 
 The project is PC-first. VPN connectivity is managed by the host and remains outside the backend
 process lifecycle.
+
+## State ownership, history updates, and shutdown
+
+`MarketState` holds retained chart/storage resources, `CollectionSession` holds fresh connection
+state and task ownership, and `MarketPublisher` supplies the broadcast capability. Persistence
+accepts only `MarketState`; live publishing accepts only `MarketPublisher`. `MinuteHistory` is
+the bounded minute buffer and `FundingMetrics` describes the remaining funding observations.
+The wire uses schema 15 and explicit `UnixMillis`; stored candle keys remain seconds. Backend and
+frontend must be rebuilt together. Existing schema-7 minutes and schema-4 checkpoints are reusable.
+
+The API circuit breaker uses explicit closed/open/half-open phases. Each request owns an admission
+permit tied to the phase generation that admitted it. Cancellation and chart deselection release
+half-open probe capacity without counting as exchange failures. Completions from an older generation
+still contribute request metrics but cannot change the current phase or release another probe's slot.
+Transitions log `event="circuit.transition"` with the circuit name and previous/next phase.
+
+Backfill reconstruction runs on the blocking pool, batches changes for at least 30 seconds between
+completed-hour refreshes, and transmits only changed minutes. It reconstructs the affected range
+with eleven-minute carry context; changed inferred funding intervals fall back to a full rebuild.
+Cache scans and reconnects preserve complete history. The initial WebSocket send does not hold
+the minute-buffer lock while serializing or waiting on the client.
+
+Workers log their names when shutdown takes over five seconds. Cancellable services have a
+ten-second deadline; writers and the final persistence phase have a 120-second drain deadline.
+A writer timeout fails shutdown without aborting its in-flight write, publishing a successful final
+checkpoint, or starting the next market. A blocked OS write may still outlive its asynchronous wait;
+the timeout is not a promise that the operating system can safely interrupt disk I/O.
+
+Measure reconstruction with:
+
+```sh
+cargo test -p backend measure_history_reconstruction_cost -- --ignored --nocapture
+```
+
+The fixture compares a 21-day rebuild with an hour plus carry context. It is a local synthetic
+measurement, not an exchange-download or end-to-end loading benchmark. Production metrics include
+`history_reconstruction_ms`, `history_reconstructed_rows_total`, `history_published_rows_total`,
+and `history_published_bytes_total`, labeled by symbol. Debug `history.published` events include
+ranges, rows, bytes, and duration. Use these to assess CPU and wire savings independently of the
+archive provider's rate limit.

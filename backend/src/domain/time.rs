@@ -10,10 +10,37 @@ pub fn current_unix_time() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-pub(crate) fn wire_time(timestamp: u64) -> u64 {
-    if timestamp < 1_000_000_000_000 {
-        timestamp.saturating_mul(1000)
-    } else {
-        timestamp
+/// Unix seconds, for persisted candle keys. Never inferred from numeric magnitude.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnixSeconds(pub u64);
+
+/// Unix milliseconds, used by exchange observations and the chart protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(transparent)]
+pub struct UnixMillis(pub u64);
+
+impl UnixSeconds {
+    pub fn to_millis(self) -> UnixMillis {
+        UnixMillis(
+            self.0
+                .checked_mul(1_000)
+                .expect("Unix seconds overflow milliseconds"),
+        )
+    }
+}
+impl UnixMillis {
+    pub const fn to_seconds(self) -> UnixSeconds {
+        UnixSeconds(self.0 / 1_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn units_are_explicit_even_near_the_epoch() {
+        assert_eq!(UnixSeconds(60).to_millis(), UnixMillis(60_000));
+        assert_eq!(UnixMillis(60_000).to_seconds(), UnixSeconds(60));
+        assert_eq!(serde_json::to_string(&UnixMillis(60)).unwrap(), "60");
     }
 }

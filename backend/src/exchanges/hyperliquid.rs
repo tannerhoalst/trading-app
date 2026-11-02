@@ -143,7 +143,7 @@ pub(crate) fn hyperliquid_spot_coin(instrument: Instrument, metadata: &Value) ->
         })
 }
 
-use crate::domain::derivatives::FundingObservation;
+use crate::domain::funding::FundingObservation;
 use crate::exchanges::http::{number, symbol};
 pub(crate) fn parse_funding(
     instrument: Instrument,

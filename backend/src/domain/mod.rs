@@ -52,7 +52,7 @@ pub struct HistoricalMinute {
     pub candle: Candle,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
 pub struct Candle {
     pub open: f64,
     pub high: f64,
@@ -65,28 +65,10 @@ pub struct Candle {
 /// Derivative observations. Missing history remains unavailable, never fabricated as zero.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
-pub struct DerivativeMetrics {
-    /// Mean of sampled OI-weighted (mark / index - 1) within this minute.
-    pub premium_index: Option<f64>,
-    /// Number of valid five-second samples; zero identifies legacy closing-only data.
-    pub premium_samples: u32,
-    pub premium_venues: u8,
-    /// Inputs of the last valid sample, in Venue order; not the candle average's inputs.
-    pub premium_components: [Option<premium::PremiumComponent>; 4],
-    /// A contributor change within this minute breaks chart continuity.
-    pub premium_coverage_changed: bool,
+pub struct FundingMetrics {
     /// Open-interest-weighted decimal funding rate normalized to eight hours.
     pub funding_rate: Option<f64>,
     pub funding_venues: u8,
-    /// Reported liquidation quote notional (USD/USDT), summed within this minute.
-    pub liquidations: Option<f64>,
-    /// Nonnegative quote notionals, classified by the liquidated position (not order side).
-    pub long_liquidations: Option<f64>,
-    pub short_liquidations: Option<f64>,
-    /// Venues observed during this minute; bit positions match Venue.
-    pub liquidation_venues: u8,
-    /// True if collection started mid-minute or a supported feed was unavailable.
-    pub liquidation_partial: bool,
 }
 
 /// OHLC of observed aggregate base-asset open interest within a minute.
@@ -120,7 +102,7 @@ impl OpenInterestOhlc {
 }
 
 /// Aggressive buy minus sell quote notional (USD/USDT), aligned to one candle.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 pub struct TradeDelta {
     pub perp: f64,
     pub spot: f64,
@@ -140,8 +122,10 @@ pub struct TradeDelta {
 /// One-minute state consumed by the current chart and its indicator panes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
-    pub candle_open_time: u64,
-    pub current_time: u64,
+    #[serde(rename = "candle_open_time")]
+    pub candle_open_time_secs: u64,
+    #[serde(rename = "current_time")]
+    pub current_time_ms: u64,
     pub candle: Candle,
     pub open_interest: f64,
     #[serde(default)]
@@ -151,7 +135,8 @@ pub struct TotalData {
     pub cumulative_perp_volume_delta: f64,
     pub cumulative_spot_volume_delta: f64,
     #[serde(default)]
-    pub derivatives: DerivativeMetrics,
+    #[serde(rename = "derivatives")]
+    pub funding: FundingMetrics,
     #[serde(default)]
     pub provenance: DataProvenance,
 }
@@ -240,8 +225,7 @@ pub(crate) struct HistoricalMoment {
     pub weighted_price: f64,
 }
 
-pub(crate) mod derivatives;
-pub mod premium;
+pub(crate) mod funding;
 
 /// Independent feed availability, even when no aggregate can be calculated.
 #[derive(Debug, serde::Serialize)]

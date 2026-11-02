@@ -1,13 +1,13 @@
 use backend::domain::{Candle, DataProvenance, TotalData};
-use backend::storage::minute_buffer::RollingWeeklyData;
+use backend::storage::minute_buffer::MinuteHistory;
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 fn make_total_data(timestamp: u64) -> TotalData {
     TotalData {
-        candle_open_time: timestamp,
-        current_time: timestamp,
+        candle_open_time_secs: timestamp,
+        current_time_ms: timestamp * 1_000,
         candle: Candle {
             open: 100.0,
             high: 101.0,
@@ -17,7 +17,7 @@ fn make_total_data(timestamp: u64) -> TotalData {
         },
         open_interest: 0.0,
         open_interest_ohlc: None,
-        derivatives: Default::default(),
+        funding: Default::default(),
         trade_delta: None,
         cumulative_perp_volume_delta: 0.0,
         cumulative_spot_volume_delta: 0.0,
@@ -26,7 +26,7 @@ fn make_total_data(timestamp: u64) -> TotalData {
 }
 
 fn bench_memory_profile(c: &mut Criterion) {
-    c.bench_function("memory_profile_rolling_week_buffer", |b| {
+    c.bench_function("memory_profile_minute_history", |b| {
         b.iter_custom(|iters| {
             let mut total = Duration::from_secs(0);
             for i in 0..iters {
@@ -36,7 +36,7 @@ fn bench_memory_profile(c: &mut Criterion) {
                     None
                 };
                 let start = Instant::now();
-                let mut buffer = RollingWeeklyData::new();
+                let mut buffer = MinuteHistory::new();
                 let capacity = 10_080;
                 let base_time = 1_700_000_000u64;
 
@@ -51,7 +51,7 @@ fn bench_memory_profile(c: &mut Criterion) {
                         let before_bytes = (before.total - before.free) * 1024;
                         let after_bytes = (after.total - after.free) * 1024;
                         println!(
-                            "RollingWeeklyData memory delta: {} bytes",
+                            "MinuteHistory memory delta: {} bytes",
                             after_bytes as i64 - before_bytes as i64
                         );
                     }

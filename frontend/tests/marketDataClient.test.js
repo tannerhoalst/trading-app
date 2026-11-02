@@ -8,12 +8,12 @@ import {
 } from '../src/lib/market/protocol.js';
 import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
 
-test('parses schema v14 and rejects malformed or older messages', () => {
-	assert.equal(parseMarketMessage('{"schema_version":14,"type":"protocol"}').type, 'protocol');
+test('parses schema v15 and rejects malformed or older messages', () => {
+	assert.equal(parseMarketMessage('{"schema_version":15,"type":"protocol"}').type, 'protocol');
 	assert.throws(() => parseMarketMessage('{"schema_version":11,"type":"protocol"}'), /Unsupported/);
 	assert.throws(() => parseMarketMessage('{'), /Invalid WebSocket JSON/);
 	assert.throws(() => parseMarketMessage('{"schema_version":9,"type":"candle"}'), /Unsupported/);
-	assert.throws(() => parseMarketMessage('{"schema_version":14}'), /type discriminator/);
+	assert.throws(() => parseMarketMessage('{"schema_version":15}'), /type discriminator/);
 });
 
 test('historical rows expose only active aggregate indicators', () => {
@@ -35,8 +35,8 @@ test('historical rows expose only active aggregate indicators', () => {
 		premium: { basis_bps: -4.5, perp_price: 99.955, spot_price: 100 }
 	});
 	assert.equal(bar.openInterest, 999);
-	assert.equal(bar.perpCvd, 750);
-	assert.equal(bar.spotCvd, null);
+	assert.equal('perpCvd' in bar, false);
+	assert.equal('spotCvd' in bar, false);
 	assert.equal('premium' in bar, false);
 	for (const field of ['vwap', 'bandStd', 'bandMoment', 'upperBand', 'lowerBand'])
 		assert.equal(field in bar, false);
@@ -56,7 +56,7 @@ test('late history preserves live bars and consumes pending indicator updates', 
 				low: 99,
 				close: 100,
 				volume: 1,
-				perpCvd: 50
+				perpDelta: 50
 			}
 		],
 		[
@@ -67,7 +67,7 @@ test('late history preserves live bars and consumes pending indicator updates', 
 				low: 99,
 				close: 102,
 				volume: 2,
-				perpCvd: null
+				perpDelta: null
 			},
 			{ time: 2000, open: 102, high: 104, low: 101, close: 103, volume: 3 }
 		],
@@ -76,7 +76,7 @@ test('late history preserves live bars and consumes pending indicator updates', 
 
 	assert.equal(merged.length, 2);
 	assert.equal(merged[0].close, 102);
-	assert.equal(merged[0].perpCvd, 50);
+	assert.equal(merged[0].perpDelta, 50);
 	assert.equal(merged[0].openInterest, 12);
 	assert.equal(merged[1].time, 2000);
 	assert.deepEqual(Array.from(pending.keys()), [3000]);
@@ -103,7 +103,7 @@ test('client owns inbound message parsing', () => {
 	});
 	client.connect();
 	FakeWebSocket.instance.onopen();
-	FakeWebSocket.instance.onmessage({ data: '{"schema_version":14,"type":"protocol"}' });
+	FakeWebSocket.instance.onmessage({ data: '{"schema_version":15,"type":"protocol"}' });
 	assert.equal(messages[0].type, 'protocol');
 	client.disconnect();
 });
@@ -174,20 +174,132 @@ test('a market-specific connection rejects the wrong symbol and stale socket eve
 	client.connect();
 	const stale = FakeWebSocket.instance.onmessage;
 	client.connect();
-	stale({ data: JSON.stringify({ type: 'protocol', schema_version: 14, symbol: 'BTCUSDT' }) });
+	stale({ data: JSON.stringify({ type: 'protocol', schema_version: 15, symbol: 'BTCUSDT' }) });
 	assert.equal(errors.length, 0);
 	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
 	assert.equal(messages.length, 0);
 	FakeWebSocket.instance.onmessage({
-		data: JSON.stringify({ type: 'protocol', schema_version: 14, symbol: 'BTCUSDT' })
+		data: JSON.stringify({ type: 'protocol', schema_version: 15, symbol: 'BTCUSDT' })
 	});
 	assert.match(errors.at(-1).message, /Expected ENAUSDT/);
 	assert.equal(client.socket, null);
 	client.connect();
 	FakeWebSocket.instance.onmessage({
-		data: JSON.stringify({ type: 'protocol', schema_version: 14, symbol: 'ENAUSDT' })
+		data: JSON.stringify({ type: 'protocol', schema_version: 15, symbol: 'ENAUSDT' })
 	});
 	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
 	assert.equal(messages.length, 2);
+	client.disconnect();
+});
+
+function fakeTimers() {
+	const callbacks = [];
+	const cleared = [];
+	return {
+		callbacks,
+		cleared,
+		setTimeoutImpl: (callback) => callbacks.push(callback) - 1,
+		clearTimeoutImpl: (id) => cleared.push(id)
+	};
+}
+
+test('queued events and retries cannot change a replacement connection or restart a stopped client', () => {
+	const timers = fakeTimers();
+	const statuses = [];
+	const errors = [];
+	const client = new MarketDataClient({
+		url: 'ws://example.test/ws',
+		WebSocketImpl: FakeWebSocket,
+		onStatus: (status) => statuses.push(status),
+		onError: (error) => errors.push(error),
+		...timers
+	});
+	client.connect();
+	const first = client.socket;
+	const stale = { open: first.onopen, close: first.onclose, error: first.onerror };
+	stale.close();
+	assert.equal(client.reconnectTimer, 0); // Timer IDs may be zero.
+	client.connect();
+	const replacement = client.socket;
+	replacement.onopen();
+	const count = statuses.length;
+	stale.open();
+	stale.error(new Error('old socket'));
+	stale.close();
+	timers.callbacks[0](); // A cleared callback may already have been queued.
+	assert.equal(client.socket, replacement);
+	assert.equal(statuses.length, count);
+	assert.deepEqual(errors, []);
+	assert.deepEqual(timers.cleared, [0]);
+	assert.equal(client.reconnectTimer, null);
+	const close = replacement.onclose;
+	close();
+	close();
+	assert.equal(timers.callbacks.length, 2);
+	client.disconnect();
+	timers.callbacks[1]();
+	assert.equal(client.socket, null);
+	assert.equal(client.reconnectTimer, null);
+	assert.equal(statuses.length, count + 1);
+});
+
+test('constructor failures retry once and explicit stop prevents further retries', () => {
+	const timers = fakeTimers();
+	let attempts = 0;
+	class FailsOnce extends FakeWebSocket {
+		constructor(url) {
+			if (++attempts === 1) throw new Error('cannot connect');
+			super(url);
+		}
+	}
+	const statuses = [];
+	const client = new MarketDataClient({
+		url: 'ws://example.test/ws',
+		WebSocketImpl: FailsOnce,
+		onStatus: (status) => statuses.push(status),
+		...timers
+	});
+	client.connect();
+	assert.deepEqual(statuses, ['connecting', 'error']);
+	client.scheduleReconnect();
+	assert.equal(timers.callbacks.length, 1);
+	timers.callbacks[0]();
+	client.socket.onopen();
+	assert.equal(client.reconnectAttempts, 0);
+	assert.equal(client.reconnectTimer, null);
+	assert.deepEqual(statuses, ['connecting', 'error', 'connecting', 'connected']);
+	client.disconnect();
+	client.scheduleReconnect();
+	assert.equal(timers.callbacks.length, 1);
+});
+
+test('consumer callbacks can stop or replace a connection without the old transition continuing', () => {
+	const timers = fakeTimers();
+	const statuses = [];
+	let stopOnConnect = true;
+	const client = new MarketDataClient({
+		url: 'ws://example.test/ws',
+		WebSocketImpl: FakeWebSocket,
+		onStatus: (status) => {
+			statuses.push(status);
+			if (stopOnConnect && status === 'connecting') client.disconnect();
+			if (status === 'disconnected') client.connect();
+		},
+		onError: () => client.connect(),
+		...timers
+	});
+	client.connect();
+	assert.equal(client.socket, null);
+	stopOnConnect = false;
+	client.connect();
+	const first = client.socket;
+	first.onerror(new Error('retry now'));
+	const replacement = client.socket;
+	assert.notEqual(replacement, first);
+	assert.equal(statuses.at(-1), 'connecting'); // No stale 'error' after replacement.
+	replacement.onclose();
+	assert.notEqual(client.socket, replacement);
+	assert.equal(client.reconnectTimer, null);
+	assert.equal(timers.callbacks.length, 0);
 	client.disconnect();
 });

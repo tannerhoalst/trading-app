@@ -49,156 +49,119 @@ pub(super) async fn detect_and_fill_gap(
     }
 }
 
-/// Trigger reconciliation of the previous day's historical trades.
-pub(super) async fn trigger_previous_day_reconciliation(
-    ctx: Arc<MarketContext>,
-    trade_pipeline: TradePipeline,
-    symbol: &str,
-) {
-    if is_shutdown(&ctx.shutdown_rx) || !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol) {
+/// Download while selected, then hand the complete batch to a supervised, draining writer job.
+pub(super) async fn trigger_previous_day_reconciliation(ctx: Arc<MarketContext>) {
+    if !ctx.persist_raw_trades
+        || !ctx.daily_reconciliation_settings.enabled
+        || is_shutdown(&ctx.session.shutdown_rx)
+        || !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol)
+    {
         return;
     }
-
-    let today = Utc::now().date_naive();
-    let Some(previous_day) = today.pred_opt() else {
+    let Some(previous_day) = Utc::now().date_naive().pred_opt() else {
         return;
     };
-
-    {
-        let marker = ctx.last_daily_backfill.lock().await;
-        if marker.as_ref() == Some(&previous_day) {
-            return;
-        }
-    }
-
-    {
-        let mut in_progress = ctx.daily_backfill_in_progress.lock().await;
-        if *in_progress {
-            return;
-        }
-        *in_progress = true;
-    }
-
-    let storage = ctx.storage.clone();
-    let fetcher = ctx.spot_fetcher.clone();
-    let metrics = ctx.metrics.clone();
-    let symbol = symbol.to_string();
-    let ctx_handle = ctx.clone();
-    let trade_pipeline = trade_pipeline.clone();
-
-    ctx.tasks.clone().spawn("Binance worker", async move {
-        if is_shutdown(&ctx_handle.shutdown_rx) {
-            let mut in_progress = ctx_handle.daily_backfill_in_progress.lock().await;
-            *in_progress = false;
-            return;
-        }
-
+    let Some(completion) =
+        claim_daily_reconciliation(ctx.state.last_daily_backfill.clone(), previous_day)
+    else {
+        return;
+    };
+    ctx.session.tasks.clone().spawn("Binance reconciliation download", async move {
         let day_str = previous_day.format("%Y-%m-%d").to_string();
-        send_system_event(
-            &ctx_handle,
-            "daily_backfill",
-            "starting",
-            Some(format!("Reconciling {}", day_str)),
-            Some(json!({ "day": day_str })),
-        )
-        .await;
-
-        let result = reconcile_previous_day(symbol, previous_day, storage, fetcher, metrics).await;
-        match result {
-            Ok(mut missing_trades) => {
-                let added = missing_trades.len();
-
-                if added > 0 {
-                    missing_trades.sort_unstable_by_key(|trade| trade.timestamp);
-
-                    let _ = process_historical_trades(
-                        &ctx_handle,
-                        &trade_pipeline,
-                        missing_trades.clone(),
-                        TradeIngestPolicy::backfill(),
-                    )
-                    .await;
-
-                    if let Err(e) = broadcast_historical_snapshot(&ctx_handle).await {
-                        error!("Failed to broadcast historical snapshot: {}", e);
-                    }
-
-                    send_system_event(
-                        &ctx_handle,
-                        "daily_backfill",
-                        "completed",
-                        Some(format!("Inserted {} trades for {}", added, day_str)),
-                        Some(json!({ "day": day_str, "inserted": added })),
-                    )
-                    .await;
-                } else {
-                    send_system_event(
-                        &ctx_handle,
-                        "daily_backfill",
-                        "completed",
-                        Some(format!("No missing trades for {}", day_str)),
-                        Some(json!({ "day": day_str, "inserted": 0 })),
-                    )
-                    .await;
-                }
-
-                let mut marker = ctx_handle.last_daily_backfill.lock().await;
-                *marker = Some(previous_day);
+        send_system_event(&ctx.publisher, "daily_backfill", "starting",
+            Some(format!("Reconciling {day_str}")), Some(json!({ "day": day_str }))).await;
+        match download_previous_day(&ctx.binance.symbol, previous_day, &ctx.spot_fetcher).await {
+            Ok(trades) => {
+                // No await between admission and supervision: shutdown either skips this handoff
+                // or joins the entire write/acknowledgement phase before changing markets.
+                start_reconciliation_write(ctx, previous_day, trades, completion);
             }
             Err(TradingError::HistoryNotSelected(_)) => {
-                debug!(event = "recovery.paused", symbol = %ctx_handle.binance.symbol, venue = "binance", market = "spot", reason = "chart_not_selected", "daily trade reconciliation paused");
+                debug!(event = "recovery.paused", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", reason = "chart_not_selected", "daily trade reconciliation paused");
             }
-            Err(e) => {
-                warn!(event = "recovery.failed", symbol = %ctx_handle.binance.symbol, venue = "binance", market = "spot", day = %previous_day, error = %e, "daily raw-trade reconciliation failed; retry scheduled");
-                send_system_event(
-                    &ctx_handle,
-                    "daily_backfill",
-                    "failed",
-                    Some(e.to_string()),
-                    Some(json!({ "day": day_str })),
-                )
-                .await;
-            }
+            Err(error) => report_reconciliation_failure(&ctx, previous_day, &error).await,
         }
-
-        let mut in_progress = ctx_handle.daily_backfill_in_progress.lock().await;
-        *in_progress = false;
     });
 }
 
-pub(super) fn start_daily_reconciliation_task_if_needed(
+fn start_reconciliation_write(
     ctx: Arc<MarketContext>,
-    trade_pipeline: TradePipeline,
+    day: NaiveDate,
+    trades: Vec<StoredTrade>,
+    mut completion: tokio::sync::OwnedMutexGuard<Option<NaiveDate>>,
 ) {
+    ctx.session.tasks.clone().spawn_writer("Binance reconciliation write", async move {
+        let result = ctx.state.storage.lock().await.reconcile_day(day, trades).await;
+        match result {
+            Ok(inserted) => {
+                // The writer acknowledgement is the only successful completion boundary.
+                *completion = Some(day);
+                ctx.metrics.record_trade("previous_day_backfill", inserted as f64);
+                info!(event = "recovery.persisted", symbol = %ctx.binance.symbol, venue = "binance",
+                    market = "spot", %day, inserted, "daily raw-trade reconciliation persisted");
+                send_system_event(&ctx.publisher, "daily_backfill", "completed",
+                    Some(format!("Persisted {inserted} recovered trades for {day}")),
+                    Some(json!({ "day": day.to_string(), "inserted": inserted }))).await;
+            }
+            Err(error) => report_reconciliation_failure(&ctx, day, &error).await,
+        }
+    });
+}
+
+async fn report_reconciliation_failure(ctx: &MarketContext, day: NaiveDate, error: &TradingError) {
+    warn!(event = "recovery.failed", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", %day, %error,
+        "daily raw-trade reconciliation failed; day remains eligible for retry");
+    send_system_event(
+        &ctx.publisher,
+        "daily_backfill",
+        "failed",
+        Some(error.to_string()),
+        Some(json!({ "day": day.to_string() })),
+    )
+    .await;
+}
+
+/// The owned guard is the running state. Cancellation drops it without changing the marker.
+/// Check completion under the same lock used to claim the job, avoiding duplicate admission.
+fn claim_daily_reconciliation(
+    marker: Arc<Mutex<Option<NaiveDate>>>,
+    day: NaiveDate,
+) -> Option<tokio::sync::OwnedMutexGuard<Option<NaiveDate>>> {
+    let completion = marker.try_lock_owned().ok()?;
+    if *completion == Some(day) {
+        return None;
+    }
+    Some(completion)
+}
+
+pub(super) fn start_daily_reconciliation_task_if_needed(ctx: Arc<MarketContext>) {
     if !ctx.persist_raw_trades || !ctx.daily_reconciliation_settings.enabled {
         return;
     }
 
-    if is_shutdown(&ctx.shutdown_rx) {
+    if is_shutdown(&ctx.session.shutdown_rx) {
         return;
     }
 
     if ctx
+        .session
         .daily_reconciliation_task_started
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
     {
         let ctx_handle = ctx.clone();
-        let trade_pipeline = trade_pipeline.clone();
-        ctx.tasks
+        ctx.session
+            .tasks
             .clone()
             .service("Binance daily reconciliation", async move {
-                run_daily_reconciliation_scheduler(ctx_handle, trade_pipeline).await;
+                run_daily_reconciliation_scheduler(ctx_handle).await;
             });
     }
 }
 
-pub(super) async fn run_daily_reconciliation_scheduler(
-    ctx: Arc<MarketContext>,
-    trade_pipeline: TradePipeline,
-) {
+pub(super) async fn run_daily_reconciliation_scheduler(ctx: Arc<MarketContext>) {
     let settings = ctx.daily_reconciliation_settings.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
     'scheduler: loop {
         if is_shutdown(&shutdown_rx) {
             break;
@@ -229,12 +192,7 @@ pub(super) async fn run_daily_reconciliation_scheduler(
             break;
         }
 
-        trigger_previous_day_reconciliation(
-            ctx.clone(),
-            trade_pipeline.clone(),
-            &ctx.binance.symbol,
-        )
-        .await;
+        trigger_previous_day_reconciliation(ctx.clone()).await;
     }
 }
 
@@ -259,20 +217,12 @@ pub(super) fn next_scheduled_run(
     candidate
 }
 
-/// Fetch Binance's published data for the previous day and return missing trades.
-pub(super) async fn reconcile_previous_day(
-    symbol: String,
+/// Fetch the requested UTC day; disk comparison happens inside the writer after download.
+async fn download_previous_day(
+    symbol: &str,
     previous_day: NaiveDate,
-    storage: Arc<Mutex<DataStorage>>,
-    fetcher: Arc<HistoricalDataFetcher>,
-    metrics: Arc<MetricsCollector>,
+    fetcher: &HistoricalDataFetcher,
 ) -> Result<Vec<StoredTrade>> {
-    let date_str = previous_day.format("%Y-%m-%d").to_string();
-    let existing_trades = {
-        let storage_guard = storage.lock().await;
-        storage_guard.load_date_data(&date_str)?
-    };
-
     let Some(start_dt) = previous_day.and_hms_opt(0, 0, 0) else {
         return Ok(Vec::new());
     };
@@ -296,43 +246,9 @@ pub(super) async fn reconcile_previous_day(
         .try_into()
         .map_err(|_| TradingError::SystemError("Invalid end timestamp".to_string()))?;
 
-    let historical_trades = fetcher
-        .fetch_historical_trades(&symbol, start_time, end_time)
-        .await?;
-
-    if historical_trades.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut existing_index = HashSet::with_capacity(existing_trades.len().saturating_mul(2).max(1));
-    for trade in &existing_trades {
-        let _ = existing_index.insert((
-            trade.timestamp,
-            trade.price,
-            trade.quantity,
-            trade.is_buyer_maker,
-        ));
-    }
-
-    let mut missing_trades = Vec::new();
-    for trade in historical_trades {
-        let key = (
-            trade.timestamp,
-            trade.price,
-            trade.quantity,
-            trade.is_buyer_maker,
-        );
-        if !existing_index.contains(&key) {
-            missing_trades.push(trade);
-        }
-    }
-
-    if missing_trades.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    metrics.record_trade("previous_day_backfill", missing_trades.len() as f64);
-    Ok(missing_trades)
+    fetcher
+        .fetch_historical_trades(symbol, start_time, end_time)
+        .await
 }
 
 /// Process historical trades retrieved from the API and report the last timestamp applied.
@@ -354,7 +270,7 @@ pub(super) async fn process_historical_trades(
     let mut last_timestamp = None;
 
     for trade in trades {
-        if is_shutdown(&ctx.shutdown_rx) {
+        if is_shutdown(&ctx.session.shutdown_rx) {
             break;
         }
 
@@ -408,7 +324,7 @@ pub(super) async fn restore_trade_tail(
     // Step 1: Check stored data integrity and find gaps
     let mut last_stored_timestamp = 0u64;
     {
-        let storage = ctx.storage.lock().await;
+        let storage = ctx.state.storage.lock().await;
 
         // Load recent data to check for gaps
         let trades = storage.load_today_data().unwrap_or_else(|_| Vec::new());
@@ -436,14 +352,16 @@ pub(super) async fn restore_trade_tail(
         }
     }
 
-    if is_shutdown(&ctx.shutdown_rx) || !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol) {
+    if is_shutdown(&ctx.session.shutdown_rx)
+        || !ctx.spot_fetcher.history_allowed(&ctx.binance.symbol)
+    {
         return;
     }
 
     // Step 2: Check for gap between stored data and current time
     if last_stored_timestamp > 0 {
-        let current_time = current_unix_time();
-        let gap_ms = current_time.saturating_sub(last_stored_timestamp);
+        let current_time_ms = current_unix_time();
+        let gap_ms = current_time_ms.saturating_sub(last_stored_timestamp);
 
         if gap_ms > 60000 {
             debug!(event = "recovery.started", symbol = %ctx.binance.symbol, venue = "binance", market = "spot", gap_ms, "stored raw-trade recovery started");
@@ -452,7 +370,7 @@ pub(super) async fn restore_trade_tail(
                 &ctx,
                 &spot_trade_pipeline,
                 last_stored_timestamp,
-                current_time,
+                current_time_ms,
             )
             .await
             {
@@ -465,5 +383,112 @@ pub(super) async fn restore_trade_tail(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    fn recovered(day: NaiveDate) -> Vec<StoredTrade> {
+        vec![StoredTrade::new(
+            100,
+            1,
+            false,
+            day.and_hms_opt(1, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis() as u64,
+        )]
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_reconciliation_and_completion_follows_the_disk_ack() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = crate::app::test_market(directory.path());
+        let day = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+        let mut events = ctx.publisher.live_tx.subscribe();
+        let held_storage = ctx.state.storage.lock().await;
+        let completion =
+            claim_daily_reconciliation(ctx.state.last_daily_backfill.clone(), day).unwrap();
+        start_reconciliation_write(ctx.clone(), day, recovered(day), completion);
+        ctx.session.tasks.trigger();
+        let shutdown = ctx.session.tasks.join();
+        tokio::pin!(shutdown);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut shutdown)
+                .await
+                .is_err()
+        );
+        assert!(events.try_recv().is_err());
+        assert!(claim_daily_reconciliation(ctx.state.last_daily_backfill.clone(), day).is_none());
+        drop(held_storage);
+        tokio::time::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!ctx.session.tasks.failed());
+        let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["status"], "completed");
+        assert_eq!(*ctx.state.last_daily_backfill.lock().await, Some(day));
+        assert_eq!(
+            ctx.state
+                .storage
+                .lock()
+                .await
+                .load_date_data("2026-10-30")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_reconciliation_does_not_complete_the_day_and_retry_can_succeed() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = crate::app::test_market(directory.path());
+        let day = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap();
+        let failure_path = directory.path().join("2026-10-30");
+        std::fs::write(&failure_path, "injected directory failure").unwrap();
+        let mut events = ctx.publisher.live_tx.subscribe();
+        let completion =
+            claim_daily_reconciliation(ctx.state.last_daily_backfill.clone(), day).unwrap();
+        start_reconciliation_write(ctx.clone(), day, recovered(day), completion);
+        ctx.session.tasks.join().await.unwrap();
+        assert!(!ctx.session.tasks.failed()); // A finite job may report a retriable write error.
+        let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["status"], "failed");
+        assert!(events.try_recv().is_err());
+        assert_eq!(*ctx.state.last_daily_backfill.lock().await, None);
+        std::fs::remove_file(failure_path).unwrap();
+        let completion =
+            claim_daily_reconciliation(ctx.state.last_daily_backfill.clone(), day).unwrap();
+        start_reconciliation_write(ctx.clone(), day, recovered(day), completion);
+        ctx.session.tasks.join().await.unwrap();
+        let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["status"], "completed");
+        assert_eq!(*ctx.state.last_daily_backfill.lock().await, Some(day));
+    }
+
+    #[tokio::test]
+    async fn daily_admission_is_exclusive_and_cancellation_does_not_complete_the_job() {
+        let marker = Arc::new(Mutex::new(None));
+        let day = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let permit = claim_daily_reconciliation(marker.clone(), day).unwrap();
+        assert!(claim_daily_reconciliation(marker.clone(), day).is_none());
+        // Model a cancelled download after admission and before the completion marker is set.
+        let pending = async move {
+            let _permit = permit;
+            std::future::pending::<()>().await;
+        };
+        assert!(tokio::time::timeout(Duration::from_millis(1), pending)
+            .await
+            .is_err());
+        assert_eq!(*marker.lock().await, None);
+        let mut retry = claim_daily_reconciliation(marker.clone(), day).unwrap();
+        *retry = Some(day);
+        drop(retry);
+        assert!(claim_daily_reconciliation(marker.clone(), day).is_none());
+        assert!(claim_daily_reconciliation(marker, day.succ_opt().unwrap()).is_some());
     }
 }

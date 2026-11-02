@@ -14,8 +14,8 @@ pub(super) fn spawn_spot_trade_pipeline(
     let ctx_decode = ctx.clone();
     let pipeline_handle = pipeline.clone();
     let ctx_persist = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks.clone().graceful_service("Binance pipeline", async move {
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks.clone().graceful_service("Binance spot decode", async move {
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -62,8 +62,8 @@ pub(super) fn spawn_spot_trade_pipeline(
     let ctx_validate = ctx.clone();
     let pipeline_handle = pipeline_handle.clone();
     let connection_manager = connection_manager.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks.clone().graceful_service("Binance pipeline", async move {
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks.clone().graceful_service("Binance spot validate", async move {
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -91,7 +91,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                                 recovery_enabled = ctx_validate.spot_fetcher.history_allowed(&ctx_validate.binance.symbol), "missing trade IDs detected");
                             let ctx_handle = ctx_validate.clone();
                             let pipeline_handle = pipeline_handle.clone();
-                            ctx_handle.tasks.clone().spawn("Binance worker", async move {
+                            ctx_handle.session.tasks.clone().spawn("Binance worker", async move {
                                 if let Err(error) =
                                     detect_and_fill_gap(&ctx_handle, &pipeline_handle, last_ts, current_ts)
                                         .await
@@ -116,10 +116,10 @@ pub(super) fn spawn_spot_trade_pipeline(
         }
     });
 
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks
         .clone()
-        .graceful_service("Binance pipeline", async move {
+        .graceful_service("Binance spot persist", async move {
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -137,7 +137,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                                 envelope.trade.timestamp,
                             );
                             {
-                                let storage = ctx_persist.storage.lock().await;
+                                let storage = ctx_persist.state.storage.lock().await;
                                 if let Err(e) = storage.add_trade_async(stored_trade).await {
                                     error!(symbol = %ctx_persist.binance.symbol, error = %e, "failed to persist spot trade");
                                 }
@@ -153,10 +153,10 @@ pub(super) fn spawn_spot_trade_pipeline(
         });
 
     let ctx_aggregate = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks
         .clone()
-        .graceful_service("Binance pipeline", async move {
+        .graceful_service("Binance spot aggregate", async move {
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -180,7 +180,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                         }
 
                         {
-                            let mut aggregate = ctx_aggregate.market_aggregator.lock().await;
+                            let mut aggregate = ctx_aggregate.session.market_aggregator.lock().await;
                             let _ = aggregate.record_trade(NormalizedTrade {
                                 venue: Venue::Binance,
                                 market: MarketKind::Spot,
@@ -191,8 +191,8 @@ pub(super) fn spawn_spot_trade_pipeline(
                             });
                         }
 
-                        let mut builder = ctx_aggregate.builder.lock().await;
-                        let mut buffer = ctx_aggregate.buffer.lock().await;
+                        let mut builder = ctx_aggregate.state.builder.lock().await;
+                        let mut buffer = ctx_aggregate.state.buffer.lock().await;
 
                         if let Some(total_data) = builder.process_trade(
                             trade.price,
@@ -221,8 +221,8 @@ pub(super) fn spawn_open_interest_pipeline(
     let (validated_tx, mut validated_rx) = mpsc::channel::<OpenInterestSample>(capacity);
 
     let ctx_validate = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks.clone().graceful_service("Binance pipeline", async move {
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks.clone().graceful_service("Binance OI validate", async move {
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -245,10 +245,11 @@ pub(super) fn spawn_open_interest_pipeline(
     });
 
     let ctx_apply = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session
+        .tasks
         .clone()
-        .graceful_service("Binance pipeline", async move {
+        .graceful_service("Binance OI aggregate", async move {
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -258,7 +259,7 @@ pub(super) fn spawn_open_interest_pipeline(
                     }
                     msg = validated_rx.recv() => {
                         let Some(sample) = msg else { break; };
-                        let mut aggregate = ctx_apply.market_aggregator.lock().await;
+                        let mut aggregate = ctx_apply.session.market_aggregator.lock().await;
                         let accepted = aggregate.update_open_interest(
                             Venue::Binance,
                             sample.value,
@@ -273,8 +274,7 @@ pub(super) fn spawn_open_interest_pipeline(
                         if !accepted {
                             continue;
                         }
-                        ctx_apply
-                            .last_open_interest_ts
+                        ctx_apply.session.last_open_interest_ts
                             .fetch_max(sample.timestamp_ms, Ordering::Relaxed);
                         if let Some(price) = sample.price {
                             let _ = aggregate.update_perpetual_price(
@@ -302,8 +302,8 @@ pub(super) fn spawn_futures_trade_pipeline(
     let (persisted_tx, mut persisted_rx) = mpsc::channel::<Trade>(capacity);
 
     let ctx_decode = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks.clone().graceful_service("Binance pipeline", async move {
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks.clone().graceful_service("Binance futures decode", async move {
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -339,10 +339,11 @@ pub(super) fn spawn_futures_trade_pipeline(
 
     let ctx_validate = ctx.clone();
     let connection_manager = connection_manager.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session
+        .tasks
         .clone()
-        .graceful_service("Binance pipeline", async move {
+        .graceful_service("Binance futures validate", async move {
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -366,10 +367,10 @@ pub(super) fn spawn_futures_trade_pipeline(
         });
 
     let ctx_persist = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks
         .clone()
-        .graceful_service("Binance pipeline", async move {
+        .graceful_service("Binance futures persist", async move {
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -387,7 +388,7 @@ pub(super) fn spawn_futures_trade_pipeline(
                                 trade.timestamp,
                             );
                             {
-                                let storage = ctx_persist.futures_storage.lock().await;
+                                let storage = ctx_persist.state.futures_storage.lock().await;
                                 if let Err(error) = storage.add_trade_async(stored_trade).await {
                                     warn!(symbol = %ctx_persist.binance.symbol, %error, "failed to persist futures trade");
                                 }
@@ -403,8 +404,8 @@ pub(super) fn spawn_futures_trade_pipeline(
         });
 
     let ctx_aggregate = ctx.clone();
-    let mut shutdown_rx = ctx.shutdown_rx.clone();
-    ctx.tasks.clone().graceful_service("Binance pipeline", async move {
+    let mut shutdown_rx = ctx.session.shutdown_rx.clone();
+    ctx.session.tasks.clone().graceful_service("Binance futures aggregate", async move {
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -416,7 +417,7 @@ pub(super) fn spawn_futures_trade_pipeline(
                     let Some(trade) = msg else { break; };
                     let timer = PerfTimer::new("futures_trade_processing");
                     {
-                        let mut aggregate = ctx_aggregate.market_aggregator.lock().await;
+                        let mut aggregate = ctx_aggregate.session.market_aggregator.lock().await;
                         let _ = aggregate.record_trade(NormalizedTrade {
                             venue: Venue::Binance,
                             market: MarketKind::Perpetual,
@@ -426,8 +427,8 @@ pub(super) fn spawn_futures_trade_pipeline(
                             timestamp_ms: trade.timestamp,
                         });
                     }
-                    let mut builder = ctx_aggregate.builder.lock().await;
-                    let mut buffer = ctx_aggregate.buffer.lock().await;
+                    let mut builder = ctx_aggregate.state.builder.lock().await;
+                    let mut buffer = ctx_aggregate.state.buffer.lock().await;
 
                     if let Some(total_data) = builder.process_trade(
                         trade.price,
@@ -438,10 +439,10 @@ pub(super) fn spawn_futures_trade_pipeline(
                     ) {
                         buffer.push(total_data.clone());
 
-                        broadcast_all_updates(&ctx_aggregate, &total_data).await;
+                        broadcast_all_updates(&ctx_aggregate.publisher, &total_data).await;
                     } else {
                         if let Some(current_data) = builder.get_current_candle_data() {
-                            broadcast_all_updates(&ctx_aggregate, &current_data).await;
+                            broadcast_all_updates(&ctx_aggregate.publisher, &current_data).await;
                         }
                     }
 

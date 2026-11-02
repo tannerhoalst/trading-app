@@ -33,7 +33,7 @@ use crate::{
     health::HealthManager,
     metrics::MetricsCollector,
     rate_limiter::RateLimiterManager,
-    storage::minute_buffer::RollingWeeklyData,
+    storage::minute_buffer::MinuteHistory,
     storage::{DataStorage, StorageSettings},
 };
 
@@ -163,7 +163,7 @@ pub(super) async fn handle() -> Result<bool> {
 
                 // Check if buffer is empty
                 println!("\nBuffer Status:");
-                let buffer = RollingWeeklyData::new();
+                let buffer = MinuteHistory::new();
                 println!("  Empty: {}", buffer.is_empty());
                 println!("  Size: {} entries", buffer.len());
 

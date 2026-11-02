@@ -9,10 +9,8 @@ use reconciliation::*;
 use rest::*;
 use streams::*;
 use types::*;
-pub(crate) mod derivatives;
-use crate::api::publish::{
-    broadcast_all_updates, broadcast_historical_snapshot, send_system_event,
-};
+pub(crate) mod funding;
+use crate::api::publish::{broadcast_all_updates, send_system_event};
 use crate::app::market::{DailyReconciliationSettings, MarketContext};
 pub mod connection;
 pub mod history;
@@ -20,7 +18,6 @@ use chrono::{DateTime, Days, Duration as ChronoDuration, NaiveDate, TimeZone, Ut
 use futures_util::{SinkExt, StreamExt};
 use metrics::counter;
 use serde::Deserialize;
-use std::collections::HashSet;
 use std::convert::{TryFrom, TryInto};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -39,13 +36,13 @@ use crate::ingestion::aggregation::{MarketKind, NormalizedTrade, Venue};
 // === MATH MODULES ===
 use crate::domain::HistoricalMinute;
 use crate::indicators::candles::TradeType;
-use crate::storage::{DataStorage, StoredTrade};
+use crate::storage::StoredTrade;
 
 // === Professional Features ===
 use crate::config::BinanceConfig;
 use crate::error::{Result, TradingError};
 use crate::exchanges::binance::history::HistoricalDataFetcher;
-use crate::metrics::{MetricsCollector, PerfTimer};
+use crate::metrics::PerfTimer;
 use serde_json::{json, Value};
 
 // === Shared State ===
@@ -93,7 +90,7 @@ fn is_shutdown(shutdown_rx: &watch::Receiver<bool>) -> bool {
 }
 
 fn report_pipeline_closed(ctx: &MarketContext, pipeline: &str) {
-    if !is_shutdown(&ctx.shutdown_rx) {
+    if !is_shutdown(&ctx.session.shutdown_rx) {
         error!(pipeline, "market-data pipeline closed unexpectedly");
     }
 }
@@ -148,7 +145,7 @@ fn is_non_positive_trade_payload(value: &Value) -> bool {
 /// Enhanced main entry point with robust reconnection and data continuity
 pub async fn start_binance_stream(ctx: Arc<MarketContext>) {
     debug!(symbol = %ctx.binance.symbol, venue = "binance", "starting market-data streams");
-    if is_shutdown(&ctx.shutdown_rx) {
+    if is_shutdown(&ctx.session.shutdown_rx) {
         return;
     }
 
@@ -165,22 +162,23 @@ pub async fn start_binance_stream(ctx: Arc<MarketContext>) {
     ));
     let spot_trade_pipeline =
         spawn_spot_trade_pipeline(ctx.clone(), spot_connection_manager.clone());
-    start_daily_reconciliation_task_if_needed(ctx.clone(), spot_trade_pipeline.clone());
+    start_daily_reconciliation_task_if_needed(ctx.clone());
 
     let recovery_ctx = ctx.clone();
     let recovery_pipeline = spot_trade_pipeline.clone();
-    ctx.tasks
+    ctx.session
+        .tasks
         .spawn("Binance stored trade recovery", async move {
             restore_trade_tail(recovery_ctx, recovery_pipeline).await;
         });
 
-    ctx.tasks.service(
+    ctx.session.tasks.service(
         "Binance spot socket",
         start_enhanced_spot_stream(ctx.clone(), spot_connection_manager, spot_trade_pipeline),
     );
-    ctx.tasks.service(
+    ctx.session.tasks.service(
         "Binance futures socket",
         start_enhanced_futures_stream(ctx.clone()),
     );
-    crate::app::lifecycle::wait_for_shutdown(&mut ctx.shutdown_rx.clone()).await;
+    crate::app::lifecycle::wait_for_shutdown(&mut ctx.session.shutdown_rx.clone()).await;
 }

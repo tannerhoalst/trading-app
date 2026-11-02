@@ -1,3 +1,3 @@
 pub mod aggregation;
-pub mod derivatives;
+pub mod funding;
 pub mod live;

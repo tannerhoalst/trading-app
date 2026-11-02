@@ -1,7 +1,7 @@
 import { toEpochMilliseconds } from '../shared/timestamp.js';
 import { tradeDeltaToBar } from '../indicators/rollingCvd.js';
 import { openInterestCandle } from '../indicators/openInterest.js';
-export const SUPPORTED_SCHEMA_VERSION = 14;
+export const SUPPORTED_SCHEMA_VERSION = 15;
 
 export function parseMarketMessage(raw) {
 	let payload;
@@ -93,7 +93,7 @@ export function isMetricAvailable(row, metric) {
 	return row?.provenance?.[metric] !== 'unavailable';
 }
 
-export function derivativeMetricsToBar(metrics) {
+export function fundingMetricsToBar(metrics) {
 	const finite = (value) =>
 		value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))
 			? Number(value)
@@ -101,37 +101,9 @@ export function derivativeMetricsToBar(metrics) {
 	const mask = (value, maximum) =>
 		Number.isInteger(value) && value >= 0 && value <= maximum ? value : 0;
 	const fundingVenues = mask(metrics?.funding_venues, 15);
-	const premiumVenues = mask(metrics?.premium_venues, 15);
-	const premiumSamples =
-		Number.isInteger(metrics?.premium_samples) &&
-		metrics.premium_samples > 0 &&
-		metrics.premium_samples <= 12 &&
-		premiumVenues &&
-		finite(metrics?.premium_index) !== null
-			? metrics.premium_samples
-			: 0;
-	const liquidationVenues = mask(metrics?.liquidation_venues, 7);
-	const liquidations = finite(metrics?.liquidations);
-	const sideTotal = (value) => {
-		const amount = finite(value);
-		return liquidationVenues && amount !== null && amount >= 0 ? amount : null;
-	};
 	return {
 		fundingRate: fundingVenues ? finite(metrics?.funding_rate) : null,
-		fundingVenues,
-		premiumIndex: premiumSamples ? finite(metrics?.premium_index) : null,
-		premiumSamples,
-		premiumVenues: premiumSamples ? premiumVenues : 0,
-		premiumComponents: Array.isArray(metrics?.premium_components)
-			? metrics.premium_components.slice(0, 4)
-			: [],
-		premiumCoverageChanged: metrics?.premium_coverage_changed === true,
-		liquidations:
-			liquidationVenues && liquidations !== null && liquidations >= 0 ? liquidations : null,
-		longLiquidations: sideTotal(metrics?.long_liquidations),
-		shortLiquidations: sideTotal(metrics?.short_liquidations),
-		liquidationVenues,
-		liquidationPartial: metrics?.liquidation_partial !== false || liquidationVenues !== 7
+		fundingVenues
 	};
 }
 
@@ -153,18 +125,12 @@ export function historicalRowToBar(row) {
 			})
 		: null;
 	return {
-		...derivativeMetricsToBar(row.derivatives),
+		...fundingMetricsToBar(row.funding),
 		...tradeDeltaToBar(row.trade_delta, row.candle_open_time),
 		time: row.candle_open_time,
 		...candle,
 		openInterest: oi?.close ?? null,
-		openInterestOhlc: oi,
-		perpCvd: isMetricAvailable(row, 'perp_cvd')
-			? numberOrNull(row.cumulative_perp_volume_delta)
-			: null,
-		spotCvd: isMetricAvailable(row, 'spot_cvd')
-			? numberOrNull(row.cumulative_spot_volume_delta)
-			: null
+		openInterestOhlc: oi
 	};
 }
 
@@ -193,11 +159,11 @@ export function validateCandle(candle) {
 
 /** Normalize wire events once, before anything reaches the store or renderers. */
 export function liveMessageToPatch(payload) {
-	if (!['candle', 'derivatives', 'oi', 'cvd'].includes(payload.type)) return null;
+	if (!['candle', 'funding', 'oi', 'cvd'].includes(payload.type)) return null;
 	const time = toEpochMilliseconds(payload.time);
 	if (time % 60_000 !== 0) throw new Error('Market candle timestamp must be aligned to a minute');
 	if (payload.type === 'candle') return { time, ...validateCandle(payload) };
-	if (payload.type === 'derivatives') return { time, ...derivativeMetricsToBar(payload) };
+	if (payload.type === 'funding') return { time, ...fundingMetricsToBar(payload) };
 	if (payload.type === 'oi') {
 		const oi = openInterestCandle({
 			openInterest: finiteNumber(payload.value),
@@ -208,9 +174,7 @@ export function liveMessageToPatch(payload) {
 	if (payload.type === 'cvd')
 		return {
 			time,
-			...tradeDeltaToBar(payload.trade_delta, time),
-			perpCvd: finiteNumber(payload.perp_cvd),
-			spotCvd: finiteNumber(payload.spot_cvd)
+			...tradeDeltaToBar(payload.trade_delta, time)
 		};
 
 	return null;

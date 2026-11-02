@@ -51,8 +51,8 @@ pub(crate) fn parse_bybit(
     updates
 }
 
-use crate::domain::derivatives::{FundingObservation, LiquidatedSide, Liquidation};
-use crate::exchanges::http::{number, symbol, timestamp};
+use crate::domain::funding::FundingObservation;
+use crate::exchanges::http::{number, symbol};
 pub(crate) fn parse_funding(
     instrument: Instrument,
     rate: &Value,
@@ -70,55 +70,6 @@ pub(crate) fn parse_funding(
         )
     };
     FundingObservation::new(rate, hours, now)
-}
-
-pub(crate) fn parse_liquidations(
-    instrument: Instrument,
-    value: &Value,
-    _contract_base: Option<f64>,
-) -> Vec<Liquidation> {
-    let mut events = Vec::new();
-    let mut add =
-        |item: &Value, time_key: &str, notional: Option<f64>, side: Option<LiquidatedSide>| {
-            if let (Some(time), Some(notional), Some(side)) =
-                (timestamp(item, time_key), notional, side)
-            {
-                events.push(Liquidation {
-                    time,
-                    notional,
-                    side,
-                    key: item.to_string(),
-                });
-            }
-        };
-
-    if value.get("topic").and_then(Value::as_str)
-        != Some(format!("allLiquidation.{}", instrument.symbol()).as_str())
-    {
-        return events;
-    }
-    for item in value
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if symbol(item, "s", instrument.symbol()) {
-            add(
-                item,
-                "T",
-                number(item, "p").zip(number(item, "v")).map(|(p, q)| p * q),
-                // Bybit reports POSITION side, opposite to Binance's closing order side.
-                match item.get("S").and_then(Value::as_str) {
-                    Some("Buy") => Some(LiquidatedSide::Long),
-                    Some("Sell") => Some(LiquidatedSide::Short),
-                    _ => None,
-                },
-            );
-        }
-    }
-
-    events
 }
 
 pub(crate) async fn fetch_funding(

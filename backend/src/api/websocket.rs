@@ -1,7 +1,7 @@
 use super::protocol::*;
 use crate::config::TlsPaths;
 use crate::indicators::open_interest_profile::OpenInterestProfile;
-use crate::storage::minute_buffer::RollingWeeklyData;
+use crate::storage::minute_buffer::MinuteHistory;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     extract::{Query, State},
@@ -19,11 +19,10 @@ use tracing::{error, info, warn};
 #[derive(Clone)]
 pub struct AppState {
     pub symbol: String,
-    pub buffer: Arc<Mutex<RollingWeeklyData>>,
+    pub buffer: Arc<Mutex<MinuteHistory>>,
     pub tx: broadcast::Sender<String>,
     pub open_interest_profile: Arc<Mutex<OpenInterestProfile>>,
     pub shutdown_rx: watch::Receiver<bool>,
-    pub max_lag_events: u32,
 }
 
 const CLIENT_SEND_TIMEOUT_MS: u64 = 500;
@@ -126,7 +125,6 @@ async fn handle_ws(
 async fn handle_connection(mut socket: WebSocket, state: AppState, available_symbols: Vec<String>) {
     let mut rx = state.tx.subscribe();
     let mut shutdown_rx = state.shutdown_rx.clone();
-    let mut lag_events = 0u32;
     let protocol = serde_json::json!({
         "schema_version": WS_SCHEMA_VERSION,
         "type": "protocol",
@@ -144,31 +142,15 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
         return;
     }
 
-    {
-        let buffer = state.buffer.lock().await;
-        let total_points = buffer.len();
-        if total_points > 0 {
-            let mut data = buffer.get_deduplicated_candles();
-            for row in &mut data {
-                if row.candle_open_time < 1_000_000_000_000 {
-                    row.candle_open_time = row.candle_open_time.saturating_mul(1_000);
-                }
-                if row.current_time < 1_000_000_000_000 {
-                    row.current_time = row.current_time.saturating_mul(1_000);
-                }
-            }
-            if let Some(payload) = historical_payload(data) {
-                info!(
-                    "Sending {} unique candles to new client (from {} total points)",
-                    payload.count, total_points
-                );
-                let Ok(json) = serde_json::to_string(&payload) else {
-                    return;
-                };
-                if socket.send(Message::Text(json.into())).await.is_err() {
-                    return;
-                }
-            }
+    // Release the live buffer before serialization or a potentially slow client send.
+    let data = state.buffer.lock().await.get_all_data();
+    if let Some(payload) = historical_payload(data) {
+        info!(count = payload.count, "sending initial chart history");
+        let Ok(json) = serde_json::to_string(&payload) else {
+            return;
+        };
+        if send_with_timeout(&mut socket, json).await.is_err() {
+            return;
         }
     }
 
@@ -199,8 +181,9 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
                     warn!(skipped, "client lagged on live channel");
                     counter!("websocket_messages_dropped_total", "channel" => "live", "reason" => "lagged").increment(skipped);
-                    lag_events = lag_events.saturating_add(1);
-                    if state.max_lag_events > 0 && lag_events >= state.max_lag_events { break; }
+                    // Any dropped event may be a historical upsert. Reconnect for a complete
+                    // snapshot instead of silently retaining a chart with missing corrections.
+                    break;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
@@ -272,12 +255,14 @@ mod tests {
         markets
             .market("BTCUSDT")
             .unwrap()
+            .publisher
             .live_tx
             .send("bitcoin-only".into())
             .unwrap();
         markets
             .market("ENAUSDT")
             .unwrap()
+            .publisher
             .live_tx
             .send("ethena-only".into())
             .unwrap();
@@ -329,22 +314,86 @@ mod tests {
                 .is_err()
         );
         owner.trigger();
-        owner.join().await;
+        owner.join().await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_lagged_client_reconnects_to_a_complete_snapshot() {
+        use futures_util::StreamExt;
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = crate::app::test_market(directory.path());
+        let row: crate::domain::TotalData = serde_json::from_value(serde_json::json!({
+            "candle_open_time": 1_790_812_800, "current_time": 1_790_812_800_000_u64,
+            "candle": {"open":100,"high":100,"low":100,"close":100,"volume":1},
+            "open_interest":0,"cumulative_perp_volume_delta":0,"cumulative_spot_volume_delta":0
+        }))
+        .unwrap();
+        ctx.state.buffer.lock().await.push(row);
+        let (tx, _) = broadcast::channel(2);
+        let state = AppState {
+            symbol: "BTCUSDT".into(),
+            buffer: ctx.state.buffer.clone(),
+            tx: tx.clone(),
+            open_interest_profile: ctx.state.open_interest_profile.clone(),
+            shutdown_rx: ctx.session.shutdown_rx.clone(),
+        };
+        let router = Router::new()
+            .route(
+                "/ws",
+                get(
+                    |ws: WebSocketUpgrade, State(state): State<AppState>| async {
+                        ws.on_upgrade(move |socket| {
+                            handle_connection(socket, state, vec!["BTCUSDT".into()])
+                        })
+                    },
+                ),
+            )
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("ws://{address}/ws");
+        let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        for expected in ["protocol", "historical"] {
+            let message: serde_json::Value =
+                serde_json::from_str(&socket.next().await.unwrap().unwrap().into_text().unwrap())
+                    .unwrap();
+            assert_eq!(message["type"], expected);
+        }
+        // No awaits: the two-message broadcast buffer necessarily overflows on this runtime.
+        for _ in 0..16 {
+            tx.send("{}".into()).unwrap();
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            .await
+            .unwrap();
+        assert!(matches!(
+            closed,
+            None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
+        ));
+        let (mut restored, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        restored.next().await.unwrap().unwrap();
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&restored.next().await.unwrap().unwrap().into_text().unwrap())
+                .unwrap();
+        assert_eq!(snapshot["type"], "historical");
+        assert_eq!(snapshot["count"], 1);
+        assert_eq!(snapshot["data"][0]["candle"]["close"], 100.0);
+        restored.close(None).await.unwrap();
         server.abort();
     }
 
     #[test]
     fn cvd_message_uses_the_clean_schema() {
         let json = WebSocketMessage::CvdUpdate {
-            time: 1,
+            time: crate::domain::time::UnixMillis(1),
             trade_delta: None,
-            perp_cvd: 2.0,
-            spot_cvd: -3.0,
         }
         .to_json()
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["schema_version"], 14);
+        assert_eq!(value["schema_version"], 15);
         assert_eq!(value["type"], "cvd");
     }
 }

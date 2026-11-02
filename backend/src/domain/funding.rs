@@ -1,4 +1,4 @@
-//! Normalized funding observations and reported liquidations.
+//! Normalized funding observations.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FundingObservation {
     pub(crate) rate_8h: f64,
@@ -13,18 +13,4 @@ impl FundingObservation {
         let rate_8h = rate * 8.0 / hours;
         rate_8h.is_finite().then_some(Self { rate_8h, time })
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LiquidatedSide {
-    Long,
-    Short,
-}
-
-#[derive(Debug)]
-pub(crate) struct Liquidation {
-    pub(crate) time: u64,
-    pub(crate) notional: f64,
-    pub(crate) side: LiquidatedSide,
-    pub(crate) key: String,
 }
