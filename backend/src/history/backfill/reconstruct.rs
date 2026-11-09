@@ -41,6 +41,7 @@ pub(super) fn reconstruct_with_intervals(
         row.open_interest = 0.0;
         row.open_interest_ohlc = None;
         row.funding = Default::default();
+        row.provenance.funding = MetricSource::Unavailable;
         row.provenance.perp_cvd = MetricSource::Unavailable;
         row.provenance.spot_cvd = MetricSource::Unavailable;
         row.provenance.open_interest = MetricSource::Unavailable;
@@ -105,6 +106,8 @@ pub(super) fn reconstruct_with_intervals(
         }
         if trade_mask == u8::MAX {
             row.trade_delta = Some(TradeDelta {
+                coverage_mask: trade_mask,
+                finalized: true,
                 perp,
                 spot,
                 perp_volume: Some(perp_volume),
@@ -162,6 +165,7 @@ pub(super) fn reconstruct_with_intervals(
             moments.push(moment);
         }
         if funding_weight > 0.0 {
+            row.provenance.funding = MetricSource::HistoricalArchive;
             row.funding.funding_rate = Some(funding_sum / funding_weight);
         }
         output.push(row);

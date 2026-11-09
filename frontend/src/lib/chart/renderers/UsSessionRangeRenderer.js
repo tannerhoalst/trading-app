@@ -1,30 +1,19 @@
-import { calculateUsSessionRanges } from '../../indicators/usSessionRange.js';
-
 /** Draw the 09:30–16:00 America/New_York candle range on the main price pane. */
 export class UsSessionRangeRenderer {
 	constructor(options = {}) {
 		this.fillColor = options.fillColor || 'rgba(56, 189, 248, 0.045)';
 		this.lineColor = options.lineColor || 'rgba(56, 189, 248, 0.55)';
 		this.lineWidth = options.lineWidth || 1;
-		this.cacheKey = null;
 		this.cachedRanges = [];
 	}
 
-	getRanges(bars) {
-		if (!Array.isArray(bars) || bars.length === 0) return [];
-		const first = bars[0];
-		const last = bars[bars.length - 1];
-		const nextKey = [bars.length, first?.time, last?.time, last?.high, last?.low].join(':');
-		if (nextKey !== this.cacheKey) {
-			this.cacheKey = nextKey;
-			this.cachedRanges = calculateUsSessionRanges(bars);
-		}
-		return this.cachedRanges;
+	setRanges(ranges) {
+		this.cachedRanges = ranges ?? [];
 	}
 
 	getVisibleGeometry(bars, timeScale, priceScale, panel, plotWidth) {
 		const slotWidth = timeScale.getBarTotalWidth();
-		return this.getRanges(bars)
+		return this.cachedRanges
 			.map((range) => {
 				const left = timeScale.indexToX(range.firstIndex) - slotWidth / 2;
 				const right = timeScale.indexToX(range.lastIndex) + slotWidth / 2;
@@ -58,7 +47,6 @@ export class UsSessionRangeRenderer {
 	}
 
 	clear() {
-		this.cacheKey = null;
 		this.cachedRanges = [];
 	}
 }

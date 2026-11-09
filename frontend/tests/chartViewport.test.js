@@ -27,8 +27,8 @@ function fixture() {
 		endTimeMs: 1
 	});
 	chart.render = () => {};
-	chart.sequentialVwapRenderer = { cacheKey: null };
-	chart.usSessionRangeRenderer = { clear() {} };
+	chart.sequentialVwapRenderer = { setSnapshot() {} };
+	chart.usSessionRangeRenderer = { clear() {}, setRanges() {} };
 	chart.addData(Array.from({ length: 200 }, (_, i) => row(i)));
 	return chart;
 }

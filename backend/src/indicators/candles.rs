@@ -3,7 +3,10 @@ use crate::domain::{
 };
 use chrono::{DateTime, Datelike, Days, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 4;
 
@@ -54,9 +57,20 @@ pub enum TradeType {
     Spot,
 }
 
+#[derive(Debug)]
+struct PriceBucket {
+    candle: Candle,
+    first: (u64, u64),
+    last: (u64, u64),
+}
+
 /// Builds the Binance price candle plus the active cross-venue indicators.
 #[derive(Debug)]
 pub struct EnhancedCandlestickBuilder {
+    prices: BTreeMap<u64, PriceBucket>,
+    pending: BTreeSet<u64>,
+    pub feeds: super::trade_state::TradeState,
+    clock_ms: u64,
     current_candle: Option<Candle>,
     current_interval_time: Option<u64>,
     interval: Duration,
@@ -80,6 +94,10 @@ impl EnhancedCandlestickBuilder {
     #[must_use]
     pub fn with_config(interval_secs: u64, config: &IndicatorConfig) -> Self {
         Self {
+            prices: BTreeMap::new(),
+            pending: BTreeSet::new(),
+            feeds: Default::default(),
+            clock_ms: 0,
             current_candle: None,
             current_interval_time: None,
             interval: Duration::from_secs(interval_secs),
@@ -98,6 +116,24 @@ impl EnhancedCandlestickBuilder {
     #[must_use]
     pub fn session_start_for(&self, timestamp_ms: u64) -> u64 {
         weekly_session_anchor_ms(timestamp_ms, self.session_start)
+    }
+
+    pub fn replay_builder(&self) -> Self {
+        Self::with_config(
+            self.interval.as_secs(),
+            &IndicatorConfig {
+                weekly_session_start_utc: self.session_start,
+            },
+        )
+    }
+
+    pub fn restore_recent_open_interest(&mut self, rows: &[TotalData]) {
+        for row in rows.iter().rev().take(3) {
+            if let Some(ohlc) = row.open_interest_ohlc.filter(|c| c.coverage_complete) {
+                self.open_interest_candles
+                    .insert(row.candle_open_time_secs, ohlc);
+            }
+        }
     }
 
     pub fn seed_enriched_history(&mut self, rows: &[TotalData]) {
@@ -172,55 +208,139 @@ impl EnhancedCandlestickBuilder {
         true
     }
 
-    fn record_cvd(&mut self, price: f64, quantity_base: f64, is_buy: bool, trade_type: TradeType) {
-        let signed_notional = if is_buy { 1.0 } else { -1.0 } * price * quantity_base;
-        // Independent of the legacy weekly cumulative counters, including at the anchor.
-        if let Some(time) = self.cvd_current_interval {
-            let complete = self
-                .trade_deltas
-                .last_key_value()
-                .is_some_and(|(&last, _)| time == last || time == last + self.interval.as_secs());
-            let delta = self.trade_deltas.entry(time).or_insert(TradeDelta {
-                complete,
-                perp_volume: Some(0.0),
-                spot_volume: Some(0.0),
-                ..TradeDelta::default()
-            });
-            delta.trade_count = Some(delta.trade_count.unwrap_or(0).saturating_add(1));
-            match trade_type {
-                TradeType::Perp => {
-                    delta.perp += signed_notional;
-                    *delta.perp_volume.get_or_insert(0.0) += price * quantity_base;
-                }
-                TradeType::Spot => {
-                    delta.spot += signed_notional;
-                    *delta.spot_volume.get_or_insert(0.0) += price * quantity_base;
-                }
-            }
-            while self.trade_deltas.len() > 3 {
-                self.trade_deltas.pop_first();
-            }
-        }
+    fn record_cvd(
+        &mut self,
+        price: f64,
+        quantity_base: f64,
+        is_buy: bool,
+        trade_type: TradeType,
+        event_time: u64,
+        count: u64,
+    ) {
+        let signed = if is_buy { 1.0 } else { -1.0 } * price * quantity_base;
+        let time = event_time / 1_000 / self.interval.as_secs() * self.interval.as_secs();
+        let delta = self.trade_deltas.entry(time).or_insert(TradeDelta {
+            perp_volume: Some(0.0),
+            spot_volume: Some(0.0),
+            ..Default::default()
+        });
+        delta.trade_count = Some(delta.trade_count.unwrap_or(0).saturating_add(count));
         match trade_type {
-            TradeType::Perp => self.cumulative_perp_cvd += signed_notional,
-            TradeType::Spot => self.cumulative_spot_cvd += signed_notional,
+            TradeType::Perp => {
+                delta.perp += signed;
+                *delta.perp_volume.as_mut().unwrap() += price * quantity_base;
+            }
+            TradeType::Spot => {
+                delta.spot += signed;
+                *delta.spot_volume.as_mut().unwrap() += price * quantity_base;
+            }
         }
+        if self.session_start_for(event_time) == self.active_session_start_ms {
+            match trade_type {
+                TradeType::Perp => self.cumulative_perp_cvd += signed,
+                TradeType::Spot => self.cumulative_spot_cvd += signed,
+            }
+        }
+        self.pending.insert(time);
     }
 
     fn advance_cvd_interval(&mut self, event_time_ms: u64) -> bool {
-        let timestamp = event_time_ms / 1_000;
-        let interval_start = timestamp - timestamp % self.interval.as_secs();
-        match self.cvd_current_interval {
-            None => self.cvd_current_interval = Some(interval_start),
-            Some(current) if current == interval_start => {}
-            Some(current) if current < interval_start => {
-                self.cvd_completed_perp = self.cumulative_perp_cvd;
-                self.cvd_completed_spot = self.cumulative_spot_cvd;
-                self.cvd_current_interval = Some(interval_start);
-            }
-            Some(_) => return false,
+        let interval_start =
+            event_time_ms / 1_000 / self.interval.as_secs() * self.interval.as_secs();
+        if event_time_ms.saturating_add(super::trade_state::LATENESS_MS) < self.clock_ms {
+            return false;
         }
+        if self
+            .cvd_current_interval
+            .is_none_or(|current| current < interval_start)
+        {
+            self.cvd_completed_perp = self.cumulative_perp_cvd;
+            self.cvd_completed_spot = self.cumulative_spot_cvd;
+            self.cvd_current_interval = Some(interval_start);
+        }
+        self.clock_ms = self.clock_ms.max(event_time_ms);
         true
+    }
+
+    /// Ingest a validated exchange identity once. Production callers pass receipt time;
+    /// late trades update event-time buckets, never the current arrival-time bucket.
+    pub fn ingest(&mut self, trade: &crate::domain::NormalizedTrade, now: u64) -> bool {
+        if !trade.is_valid() || trade.count == 0 || trade.timestamp_ms > now.saturating_add(5_000) {
+            return false;
+        }
+        self.clock_ms = self.clock_ms.max(now);
+        if trade
+            .timestamp_ms
+            .saturating_add(super::trade_state::LATENESS_MS)
+            < self.clock_ms
+        {
+            self.feeds.gap(
+                trade.venue,
+                trade.market,
+                trade.timestamp_ms,
+                trade.timestamp_ms,
+            );
+            metrics::counter!("live_trade_rejections_total", "reason" => "late").increment(1);
+            return false;
+        }
+        if !self.feeds.accept(trade, now) {
+            return false;
+        }
+        // A successful socket handshake is not subscription confirmation. Start
+        // coverage at the first valid identified trade; heartbeats maintain it.
+        self.feeds.connected(trade.venue, trade.market, now);
+        let kind = if trade.market == crate::domain::MarketKind::Spot {
+            TradeType::Spot
+        } else {
+            TradeType::Perp
+        };
+        let primary =
+            trade.venue == crate::domain::Venue::Binance && matches!(kind, TradeType::Perp);
+        self.apply_trade(
+            trade.price,
+            trade.quantity_base,
+            trade.is_buy,
+            trade.timestamp_ms,
+            kind,
+            primary,
+            trade.id.as_deref().unwrap_or(""),
+            trade.count,
+        );
+        true
+    }
+
+    /// Finalize only after the lateness budget; publish changes before retiring buckets.
+    pub fn drain_updates(&mut self, now: u64) -> Vec<TotalData> {
+        self.clock_ms = self.clock_ms.max(now);
+        for (&time, delta) in &mut self.trade_deltas {
+            if !delta.finalized {
+                let end = (time + self.interval.as_secs()) * 1_000;
+                let mask = self.feeds.mask(time * 1_000, end);
+                let finalized = now >= end + super::trade_state::LATENESS_MS;
+                if delta.coverage_mask != mask || delta.finalized != finalized {
+                    delta.coverage_mask = mask;
+                    delta.finalized = finalized;
+                    delta.complete = finalized && mask == u8::MAX;
+                    self.pending.insert(time);
+                }
+            }
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let rows = pending
+            .into_iter()
+            .filter_map(|time| {
+                self.prices
+                    .get(&time)
+                    .map(|p| self.row(time, p.candle.clone()))
+            })
+            .collect();
+        let cutoff = now
+            .saturating_sub(super::trade_state::LATENESS_MS + self.interval.as_millis() as u64)
+            / 1_000;
+        self.prices.retain(|&t, _| t >= cutoff);
+        self.trade_deltas.retain(|&t, _| t >= cutoff);
+        self.feeds.prune(now);
+        rows
     }
 
     fn cvd_at_close(&self, interval_start: u64) -> (f64, f64) {
@@ -234,69 +354,99 @@ impl EnhancedCandlestickBuilder {
         }
     }
 
-    /// Record a trade from a secondary venue without allowing it to re-price the Binance candle.
     pub fn process_supplemental_trade(
         &mut self,
         price: f64,
-        quantity_base: f64,
-        is_buy: bool,
-        trade_time_ms: u64,
-        trade_type: TradeType,
+        quantity: f64,
+        buy: bool,
+        time: u64,
+        kind: TradeType,
     ) -> bool {
-        if !valid_trade(price, quantity_base, trade_time_ms)
-            || !self.ensure_session(trade_time_ms)
-            || !self.advance_cvd_interval(trade_time_ms)
-        {
+        if !valid_trade(price, quantity, time) || !self.advance_cvd_interval(time) {
             return false;
         }
-        self.record_cvd(price, quantity_base, is_buy, trade_type);
+        self.apply_trade(price, quantity, buy, time, kind, false, "", 1);
         true
     }
 
-    /// Process a primary Binance trade. Spot trades update CVD only; perpetual trades own OHLC.
     pub fn process_trade(
         &mut self,
         price: f64,
-        quantity_base: f64,
-        is_buy: bool,
-        trade_time_ms: u64,
-        trade_type: TradeType,
+        quantity: f64,
+        buy: bool,
+        time: u64,
+        kind: TradeType,
     ) -> Option<TotalData> {
-        if !valid_trade(price, quantity_base, trade_time_ms)
-            || !self.ensure_session(trade_time_ms)
-            || !self.advance_cvd_interval(trade_time_ms)
-        {
-            return None;
-        }
-        self.record_cvd(price, quantity_base, is_buy, trade_type);
-        if matches!(trade_type, TradeType::Spot) {
-            return None;
-        }
+        let previous = self.current_interval_time;
+        self.apply_trade(
+            price,
+            quantity,
+            buy,
+            time,
+            kind,
+            matches!(kind, TradeType::Perp),
+            "",
+            1,
+        );
+        previous
+            .filter(|&t| Some(t) != self.current_interval_time)
+            .and_then(|t| self.prices.get(&t).map(|p| self.row(t, p.candle.clone())))
+    }
 
-        let timestamp = trade_time_ms / 1_000;
-        let interval_start = timestamp - timestamp % self.interval.as_secs();
-        match self.current_interval_time {
-            Some(current) if current == interval_start => {
-                if let Some(candle) = &mut self.current_candle {
-                    candle.high = candle.high.max(price);
-                    candle.low = candle.low.min(price);
-                    candle.close = price;
-                    candle.volume += price * quantity_base;
+    #[allow(clippy::too_many_arguments)]
+    fn apply_trade(
+        &mut self,
+        price: f64,
+        quantity: f64,
+        buy: bool,
+        time: u64,
+        kind: TradeType,
+        primary: bool,
+        id: &str,
+        count: u64,
+    ) {
+        if !valid_trade(price, quantity, time) || !self.advance_cvd_interval(time) {
+            return;
+        }
+        // A delayed event from the previous weekly session still belongs to its minute.
+        if self.session_start_for(time) >= self.active_session_start_ms {
+            self.ensure_session(time);
+        }
+        self.record_cvd(price, quantity, buy, kind, time, count);
+        if !primary {
+            return;
+        }
+        let minute = time / 1_000 / self.interval.as_secs() * self.interval.as_secs();
+        let key = (time, id.parse::<u64>().unwrap_or(0));
+        self.prices
+            .entry(minute)
+            .and_modify(|bucket| {
+                bucket.candle.high = bucket.candle.high.max(price);
+                bucket.candle.low = bucket.candle.low.min(price);
+                bucket.candle.volume += price * quantity;
+                if key < bucket.first {
+                    bucket.first = key;
+                    bucket.candle.open = price;
                 }
-                None
-            }
-            Some(current) if current < interval_start => {
-                let finalized = self.current_candle.take()?;
-
-                let row = self.row(current, finalized);
-                self.start_candle(interval_start, price, quantity_base);
-                Some(row)
-            }
-            Some(_) => None,
-            None => {
-                self.start_candle(interval_start, price, quantity_base);
-                None
-            }
+                if key >= bucket.last {
+                    bucket.last = key;
+                    bucket.candle.close = price;
+                }
+            })
+            .or_insert(PriceBucket {
+                first: key,
+                last: key,
+                candle: Candle {
+                    open: price,
+                    high: price,
+                    low: price,
+                    close: price,
+                    volume: price * quantity,
+                },
+            });
+        if self.current_interval_time.is_none_or(|t| minute >= t) {
+            self.current_interval_time = Some(minute);
+            self.current_candle = Some(self.prices[&minute].candle.clone());
         }
     }
 
@@ -305,20 +455,11 @@ impl EnhancedCandlestickBuilder {
         Some(self.row(self.current_interval_time?, self.current_candle.clone()?))
     }
 
-    fn start_candle(&mut self, interval_start: u64, price: f64, quantity_base: f64) {
-        self.current_interval_time = Some(interval_start);
-        self.current_candle = Some(Candle {
-            open: price,
-            high: price,
-            low: price,
-            close: price,
-            volume: price * quantity_base,
-        });
-    }
-
     fn row(&self, candle_open_time_secs: u64, candle: Candle) -> TotalData {
         let (perp_cvd, spot_cvd) = self.cvd_at_close(candle_open_time_secs);
         TotalData {
+            candle_checked_at_ms: 0,
+            revisions: Default::default(),
             candle_open_time_secs,
             current_time_ms: current_unix_time(),
             candle,
@@ -335,6 +476,7 @@ impl EnhancedCandlestickBuilder {
             cumulative_spot_volume_delta: spot_cvd,
             funding: Default::default(),
             provenance: DataProvenance {
+                funding: MetricSource::Unavailable,
                 candle: MetricSource::LiveStream,
                 open_interest: if self
                     .open_interest_candles
@@ -599,8 +741,8 @@ mod tests {
             .unwrap();
         assert_eq!(current.perp, 100.0);
         assert_eq!(current.spot, -300.0);
-        assert!(current.complete);
-        // Snapshots replace the contribution; reading twice never increments it.
+        assert!(!current.complete); // Adjacent buckets alone do not prove feed coverage.
+                                    // Snapshots replace the contribution; reading twice never increments it.
         assert_eq!(
             builder
                 .get_current_candle_data()

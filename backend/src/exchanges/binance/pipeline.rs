@@ -26,24 +26,27 @@ pub(super) fn spawn_spot_trade_pipeline(
                 msg = raw_rx.recv() => {
                     let Some(input) = msg else { break; };
                     let (trade, policy, trade_id) = match input {
-                        TradeInput::Raw(value) => {
+                        TradeInput::Raw(value, received_at) => {
                             let raw_trade = match serde_json::from_value::<SpotTrade>(value) {
                                 Ok(raw_trade) => raw_trade,
                                 Err(err) => {
                                     warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "spot", error = %err, "invalid trade payload");
                                     ctx_decode.metrics.record_ws_error("spot", "invalid_trade_parse");
+                                    crate::ingestion::live::mark_trade_gap(&ctx_decode, Venue::Binance, MarketKind::Spot).await;
                                     continue;
                                 }
                             };
                             let trade_id = raw_trade.trade_id;
-                            let trade = match Trade::try_from(raw_trade) {
+                            let mut trade = match Trade::try_from(raw_trade) {
                                 Ok(trade) => trade,
                                 Err(err) => {
                                     warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "spot", error = %err, "invalid trade payload");
                                     ctx_decode.metrics.record_ws_error("spot", "invalid_trade_parse");
+                                    crate::ingestion::live::mark_trade_gap(&ctx_decode, Venue::Binance, MarketKind::Spot).await;
                                     continue;
                                 }
                             };
+                            trade.received_at_ms = received_at;
                             (trade, TradeIngestPolicy::live(), Some(trade_id))
                         }
                         TradeInput::Prepared(trade, policy) => (trade, policy, None),
@@ -76,6 +79,7 @@ pub(super) fn spawn_spot_trade_pipeline(
                     if !envelope.trade.is_valid() {
                         warn!(event = "feed.invalid_data", symbol = %ctx_validate.binance.symbol, venue = "binance", market = "spot", "invalid trade data");
                         ctx_validate.metrics.record_ws_error("spot", "invalid_trade_data");
+                        crate::ingestion::live::mark_trade_gap(&ctx_validate, Venue::Binance, MarketKind::Spot).await;
                         continue;
                     }
 
@@ -154,7 +158,8 @@ pub(super) fn spawn_spot_trade_pipeline(
 
     let ctx_aggregate = ctx.clone();
     let mut shutdown_rx = ctx.session.shutdown_rx.clone();
-    ctx.session.tasks
+    ctx.session
+        .tasks
         .clone()
         .graceful_service("Binance spot aggregate", async move {
             loop {
@@ -179,30 +184,12 @@ pub(super) fn spawn_spot_trade_pipeline(
                             continue;
                         }
 
-                        {
-                            let mut aggregate = ctx_aggregate.session.market_aggregator.lock().await;
-                            let _ = aggregate.record_trade(NormalizedTrade {
-                                venue: Venue::Binance,
-                                market: MarketKind::Spot,
-                                price: trade.price,
-                                quantity_base: trade.quantity,
-                                is_buy: !trade.is_buyer_maker,
-                                timestamp_ms: trade.timestamp,
-                            });
-                        }
-
-                        let mut builder = ctx_aggregate.state.builder.lock().await;
-                        let mut buffer = ctx_aggregate.state.buffer.lock().await;
-
-                        if let Some(total_data) = builder.process_trade(
-                            trade.price,
-                            trade.quantity,
-                            !trade.is_buyer_maker,
-                            trade.timestamp,
-                            TradeType::Spot,
-                        ) {
-                            buffer.push(total_data);
-                        }
+                        crate::ingestion::live::ingest_trade(&ctx_aggregate, NormalizedTrade {
+                            id: envelope.trade_id.map(|id| id.to_string()), count: 1,
+                            venue: Venue::Binance, market: MarketKind::Spot,
+                            price: trade.price, quantity_base: trade.quantity,
+                            is_buy: !trade.is_buyer_maker, timestamp_ms: trade.timestamp,
+                        }, trade.received_at_ms).await;
 
                         ctx_aggregate.metrics.record_trade("spot", timer.elapsed_micros() as f64);
                     }
@@ -259,6 +246,10 @@ pub(super) fn spawn_open_interest_pipeline(
                     }
                     msg = validated_rx.recv() => {
                         let Some(sample) = msg else { break; };
+                        if !crate::research::record(&ctx_apply, crate::storage::journal::Event::OpenInterest { venue: Venue::Binance, value_base: sample.value, exchange_time_ms: sample.timestamp_ms }, sample.received_at_ms).await { break; }
+                        if let Some(price) = sample.price {
+                            if !crate::research::record(&ctx_apply, crate::storage::journal::Event::PerpetualPrice { venue: Venue::Binance, price, exchange_time_ms: sample.timestamp_ms }, sample.received_at_ms).await { break; }
+                        }
                         let mut aggregate = ctx_apply.session.market_aggregator.lock().await;
                         let accepted = aggregate.update_open_interest(
                             Venue::Binance,
@@ -294,9 +285,9 @@ pub(super) fn spawn_open_interest_pipeline(
 pub(super) fn spawn_futures_trade_pipeline(
     ctx: Arc<MarketContext>,
     connection_manager: Arc<ConnectionManager>,
-) -> mpsc::Sender<Value> {
+) -> mpsc::Sender<(Value, u64)> {
     let capacity = pipeline_capacity(&ctx);
-    let (raw_tx, mut raw_rx) = mpsc::channel::<Value>(capacity);
+    let (raw_tx, mut raw_rx) = mpsc::channel::<(Value, u64)>(capacity);
     let (decoded_tx, mut decoded_rx) = mpsc::channel::<Trade>(capacity);
     let (validated_tx, mut validated_rx) = mpsc::channel::<Trade>(capacity);
     let (persisted_tx, mut persisted_rx) = mpsc::channel::<Trade>(capacity);
@@ -312,23 +303,26 @@ pub(super) fn spawn_futures_trade_pipeline(
                     }
                 }
                 msg = raw_rx.recv() => {
-                    let Some(value) = msg else { break; };
+                    let Some((value, received_at)) = msg else { break; };
                     let raw_trade = match serde_json::from_value::<PerpTrade>(value) {
                         Ok(raw_trade) => raw_trade,
                         Err(err) => {
                             warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "perpetual", error = %err, "invalid trade payload");
                             ctx_decode.metrics.record_ws_error("futures", "invalid_trade_parse");
+                            crate::ingestion::live::mark_trade_gap(&ctx_decode, Venue::Binance, MarketKind::Perpetual).await;
                             continue;
                         }
                     };
-                    let trade = match Trade::try_from(raw_trade) {
+                    let mut trade = match Trade::try_from(raw_trade) {
                         Ok(trade) => trade,
                         Err(err) => {
                             warn!(event = "feed.invalid_data", symbol = %ctx_decode.binance.symbol, venue = "binance", market = "perpetual", error = %err, "invalid trade payload");
                             ctx_decode.metrics.record_ws_error("futures", "invalid_trade_parse");
+                            crate::ingestion::live::mark_trade_gap(&ctx_decode, Venue::Binance, MarketKind::Perpetual).await;
                             continue;
                         }
                     };
+                    trade.received_at_ms = received_at;
                     if decoded_tx.send(trade).await.is_err() {
                         break;
                     }
@@ -355,6 +349,7 @@ pub(super) fn spawn_futures_trade_pipeline(
                         let Some(trade) = msg else { break; };
                         if !trade.is_valid() {
                             ctx_validate.metrics.record_ws_error("futures", "invalid_trade_data");
+                            crate::ingestion::live::mark_trade_gap(&ctx_validate, Venue::Binance, MarketKind::Perpetual).await;
                             continue;
                         }
                         connection_manager.update_last_trade(trade.timestamp).await;
@@ -416,35 +411,12 @@ pub(super) fn spawn_futures_trade_pipeline(
                 msg = persisted_rx.recv() => {
                     let Some(trade) = msg else { break; };
                     let timer = PerfTimer::new("futures_trade_processing");
-                    {
-                        let mut aggregate = ctx_aggregate.session.market_aggregator.lock().await;
-                        let _ = aggregate.record_trade(NormalizedTrade {
-                            venue: Venue::Binance,
-                            market: MarketKind::Perpetual,
-                            price: trade.price,
-                            quantity_base: trade.quantity,
-                            is_buy: !trade.is_buyer_maker,
-                            timestamp_ms: trade.timestamp,
-                        });
-                    }
-                    let mut builder = ctx_aggregate.state.builder.lock().await;
-                    let mut buffer = ctx_aggregate.state.buffer.lock().await;
-
-                    if let Some(total_data) = builder.process_trade(
-                        trade.price,
-                        trade.quantity,
-                        !trade.is_buyer_maker,
-                        trade.timestamp,
-                        TradeType::Perp,
-                    ) {
-                        buffer.push(total_data.clone());
-
-                        broadcast_all_updates(&ctx_aggregate.publisher, &total_data).await;
-                    } else {
-                        if let Some(current_data) = builder.get_current_candle_data() {
-                            broadcast_all_updates(&ctx_aggregate.publisher, &current_data).await;
-                        }
-                    }
+                    crate::ingestion::live::ingest_trade(&ctx_aggregate, NormalizedTrade {
+                        id: trade.id.map(|id| id.to_string()), count: 1,
+                        venue: Venue::Binance, market: MarketKind::Perpetual,
+                        price: trade.price, quantity_base: trade.quantity,
+                        is_buy: !trade.is_buyer_maker, timestamp_ms: trade.timestamp,
+                    }, trade.received_at_ms).await;
 
                     ctx_aggregate.metrics.record_trade("futures", timer.elapsed_micros() as f64);
                 }

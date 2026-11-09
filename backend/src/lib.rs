@@ -13,3 +13,7 @@ pub mod ingestion;
 pub mod metrics;
 pub mod rate_limiter;
 pub mod storage;
+
+pub mod research;
+
+pub mod features;

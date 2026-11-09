@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateSequentialVwaps } from '../src/lib/indicators/sequentialVwap.js';
+import { calculateSequentialVwaps } from '../../packages/market-features/sequentialVwap.js';
 import { SequentialVwapRenderer } from '../src/lib/chart/renderers/SequentialVwap.js';
-import { MarketDataStore } from '../src/lib/market/MarketDataStore.js';
-import { RollingBands } from '../src/lib/indicators/rollingBands.js';
+import { buildFeatureBars } from '../../packages/market-features/index.js';
+import { RollingBands } from '../../packages/market-features/rollingBands.js';
 
 const readyBands = (extra = {}) => ({
 	windowCount: 1440,
@@ -195,15 +195,15 @@ test('the first mature candle can begin an excursion whose seed follows the wick
 
 test('live groups stay provisional until the first inside candle closes and corrections can withdraw an anchor', () => {
 	const bars = [candle(0), candle(1, { high: 140 }), candle(2, { high: 130 })];
-	const renderer = new SequentialVwapRenderer();
-	assert.equal(resets(renderer.calculate(bars, { revision: 1 }), 'red')[0].status, 'live');
+	const calculate = (bars) => calculateSequentialVwaps(bars, { closedBarCount: bars.length - 1 });
+	assert.equal(resets(calculate(bars, { revision: 1 }), 'red')[0].status, 'live');
 	bars.push(candle(3));
-	assert.equal(resets(renderer.calculate(bars, { revision: 2 }), 'red')[0].status, 'live');
+	assert.equal(resets(calculate(bars, { revision: 2 }), 'red')[0].status, 'live');
 	bars.push(candle(4));
-	assert.equal(resets(renderer.calculate(bars, { revision: 3 }), 'red')[0].status, 'confirmed');
+	assert.equal(resets(calculate(bars, { revision: 3 }), 'red')[0].status, 'confirmed');
 	bars[1].high = 120;
 	bars[2].high = 120;
-	assert.equal(resets(renderer.calculate(bars, { revision: 4 }), 'red').length, 0);
+	assert.equal(resets(calculate(bars, { revision: 4 }), 'red').length, 0);
 });
 
 test('moving bands, not old percentage-distance records, determine qualification', () => {
@@ -355,16 +355,20 @@ test('startup extremes cannot participate before the full rolling window is read
 });
 
 test('fourteen days warm selected 5m bands but not a 15m window', () => {
-	const store = new MarketDataStore();
-	store.applyHistory(
-		Array.from({ length: 14 * 24 * 60 }, (_, i) => ({
-			candle_open_time: Date.UTC(2026, 9, 1) + i * 60000,
-			candle: { open: 100, high: 110 + (Math.floor(i / 5) % 2), low: 90, close: 100, volume: 10 }
-		}))
+	const minutes = Array.from({ length: 14 * 24 * 60 }, (_, i) => ({
+		time: Date.UTC(2026, 9, 1) + i * 60000,
+		open: 100,
+		high: 110 + (Math.floor(i / 5) % 2),
+		low: 90,
+		close: 100,
+		volume: 10
+	}));
+	assert.ok(
+		calculateSequentialVwaps(buildFeatureBars(minutes, '5m').bars).markers.every(
+			(m) => m.index >= 1439
+		)
 	);
-	assert.ok(calculateSequentialVwaps(store.bars).markers.every((m) => m.index >= 1439));
-	store.setTimeframe('15m');
-	assert.equal(calculateSequentialVwaps(store.bars).markers.length, 0);
+	assert.equal(calculateSequentialVwaps(buildFeatureBars(minutes, '15m').bars).markers.length, 0);
 });
 
 test('renderer puts provisional wick-extreme circles outside wicks and fills them after group confirmation', () => {
@@ -387,7 +391,14 @@ test('renderer puts provisional wick-extreme circles outside wicks and fills the
 		}
 	};
 	const renderer = new SequentialVwapRenderer();
-	const render = (bars, revision) =>
+	const render = (bars, revision) => {
+		const { redVwap, tealVwap, ...overlay } = calculateSequentialVwaps(bars, {
+			closedBarCount: bars.length - 1
+		});
+		bars.forEach((bar, i) => {
+			bar.sequentialVwap = { red: redVwap[i], teal: tealVwap[i] };
+		});
+		renderer.setSnapshot(overlay);
 		renderer.render(
 			ctx,
 			bars,
@@ -397,6 +408,7 @@ test('renderer puts provisional wick-extreme circles outside wicks and fills the
 			400,
 			{ revision }
 		);
+	};
 	const bars = [candle(0), candle(1, { high: 150, low: 50 }), candle(2)];
 	render(bars, 1);
 	assert.deepEqual(

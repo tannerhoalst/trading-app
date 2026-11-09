@@ -27,7 +27,11 @@ pub(crate) fn parse_hyperliquid(
             } else {
                 continue;
             };
-            if let Some(trade) = normalized_trade(
+            if !matches!(item.get("side").and_then(Value::as_str), Some("B" | "A")) {
+                updates.gaps.push((Venue::Hyperliquid, market));
+                continue;
+            }
+            if let Some(mut trade) = normalized_trade(
                 Venue::Hyperliquid,
                 market,
                 field_f64(item, "px"),
@@ -35,7 +39,15 @@ pub(crate) fn parse_hyperliquid(
                 item.get("side").and_then(Value::as_str) == Some("B"),
                 field_u64(item, "time"),
             ) {
+                trade.id = item.get("tid").and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+                trade.id = trade.id.map(|id| format!("{}:{id}", trade.timestamp_ms));
                 updates.trades.push(trade);
+            } else {
+                updates.gaps.push((Venue::Hyperliquid, market));
             }
         }
     } else if channel == "activeAssetCtx" {

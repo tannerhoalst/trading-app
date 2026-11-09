@@ -70,3 +70,23 @@ fn ethena_funding_uses_ethena_symbols_and_intervals() {
         0.0008
     );
 }
+
+#[test]
+fn live_adapters_retain_identities_execution_counts_and_reject_unknown_sides() {
+    let instrument = Instrument::Bitcoin;
+    let bybit = json!({"topic":"publicTrade.BTCUSDT","data":[{"s":"BTCUSDT","p":"100","v":"2","S":"Buy","T":1790812800000u64,"i":"trade-1"}]});
+    let parsed = bybit::parse_bybit(instrument, &bybit, MarketKind::Spot);
+    assert_eq!(parsed.trades[0].id.as_deref(), Some("trade-1"));
+    let mut bad = bybit.clone();
+    bad["data"][0]["S"] = json!("unknown");
+    let parsed = bybit::parse_bybit(instrument, &bad, MarketKind::Spot);
+    assert!(parsed.trades.is_empty());
+    assert_eq!(parsed.gaps.len(), 1);
+    let okx = json!({"arg":{"channel":"trades","instId":"BTC-USDT-SWAP"},"data":[{"instId":"BTC-USDT-SWAP","px":"100","sz":"2","side":"buy","ts":"1790812800000","tradeId":"123","count":"4"}]});
+    let parsed = okx::parse_okx(instrument, &okx, 0.01);
+    assert_eq!(parsed.trades[0].id.as_deref(), Some("123"));
+    assert_eq!(parsed.trades[0].count, 4);
+    let hl = json!({"channel":"trades","data":[{"coin":"BTC","px":"100","sz":"2","side":"B","time":1790812800000u64,"tid":456}]});
+    let parsed = hyperliquid::parse_hyperliquid(instrument, &hl, "@142");
+    assert_eq!(parsed.trades[0].id.as_deref(), Some("1790812800000:456"));
+}

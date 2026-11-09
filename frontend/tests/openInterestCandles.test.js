@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateCandles } from '../src/lib/market/timeframes.js';
-import { historicalRowToBar } from '../src/lib/market/protocol.js';
-import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
+import { aggregateCandles } from '../../packages/market-features/timeframes.js';
+import { historicalRowToBar } from '../../packages/market-features/protocol.js';
 import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
 import { openInterestCandle } from '../src/lib/indicators/openInterest.js';
 import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
@@ -46,12 +45,6 @@ test('OI OHLC survives history, chart storage, live corrections and larger timef
 		close: 120
 	});
 	assert.equal(aggregate.openInterest, 120);
-	const merged = mergeHistoricalAndLiveBars(
-		[history],
-		[bar(0, { open: 100, high: 160, low: 90, close: 130 })],
-		new Map()
-	);
-	assert.equal(merged[0].openInterestOhlc.high, 160);
 	assert.deepEqual(
 		aggregateCandles([{ ...history, openInterestOhlc: null }], '5m')[0].openInterestOhlc,
 		null
@@ -71,7 +64,8 @@ test('unverified old candles and missing minutes cannot create extrema in larger
 		'5m'
 	)[0];
 	assert.equal(result.openInterestOhlc.low, 200000);
-	assert.equal(result.openInterest, 200010);
+	assert.equal(result.openInterest, null);
+	assert.equal(result.openInterestOhlc.coverage_complete, false);
 	const data = new DataSeries();
 	data.loadBars(
 		[verified, bar(120000, { open: 200010, high: 200020, low: 200010, close: 200020 })],

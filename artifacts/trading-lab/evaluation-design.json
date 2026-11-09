@@ -1,0 +1,7 @@
+{
+  "train_ms": 3600000,
+  "test_ms": 1800000,
+  "embargo_ms": 300000,
+  "horizon_ms": 300000,
+  "holdout_start_ms": 1800009000000
+}

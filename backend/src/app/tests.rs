@@ -17,6 +17,8 @@ fn app(directory: &std::path::Path) -> AppContext {
 }
 fn row(time_ms: u64) -> TotalData {
     TotalData {
+        candle_checked_at_ms: 0,
+        revisions: Default::default(),
         candle_open_time_secs: time_ms / 1_000,
         current_time_ms: time_ms + 59_999,
         candle: Candle {
@@ -29,6 +31,8 @@ fn row(time_ms: u64) -> TotalData {
         open_interest: 0.0,
         open_interest_ohlc: None,
         trade_delta: Some(crate::domain::TradeDelta {
+            coverage_mask: 0,
+            finalized: false,
             spot: 2.0,
             perp: 5.0,
             trade_count: Some(7),

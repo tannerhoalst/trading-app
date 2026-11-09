@@ -5,15 +5,14 @@ import {
 	historicalRowToBar,
 	parseMarketMessage,
 	openInterestProfileMessageToState
-} from '../src/lib/market/protocol.js';
-import { mergeHistoricalAndLiveBars } from '../src/lib/market/history.js';
+} from '../../packages/market-features/protocol.js';
 
-test('parses schema v15 and rejects malformed or older messages', () => {
-	assert.equal(parseMarketMessage('{"schema_version":15,"type":"protocol"}').type, 'protocol');
+test('parses schema v18 and rejects malformed or older messages', () => {
+	assert.equal(parseMarketMessage('{"schema_version":18,"type":"protocol"}').type, 'protocol');
 	assert.throws(() => parseMarketMessage('{"schema_version":11,"type":"protocol"}'), /Unsupported/);
 	assert.throws(() => parseMarketMessage('{'), /Invalid WebSocket JSON/);
 	assert.throws(() => parseMarketMessage('{"schema_version":9,"type":"candle"}'), /Unsupported/);
-	assert.throws(() => parseMarketMessage('{"schema_version":15}'), /type discriminator/);
+	assert.throws(() => parseMarketMessage('{"schema_version":18}'), /type discriminator/);
 });
 
 test('historical rows expose only active aggregate indicators', () => {
@@ -42,46 +41,6 @@ test('historical rows expose only active aggregate indicators', () => {
 		assert.equal(field in bar, false);
 });
 
-test('late history preserves live bars and consumes pending indicator updates', () => {
-	const pending = new Map([
-		[1000, { openInterest: 12 }],
-		[3000, { openInterest: 99 }]
-	]);
-	const merged = mergeHistoricalAndLiveBars(
-		[
-			{
-				time: 1000,
-				open: 100,
-				high: 101,
-				low: 99,
-				close: 100,
-				volume: 1,
-				perpDelta: 50
-			}
-		],
-		[
-			{
-				time: 1000,
-				open: 100,
-				high: 103,
-				low: 99,
-				close: 102,
-				volume: 2,
-				perpDelta: null
-			},
-			{ time: 2000, open: 102, high: 104, low: 101, close: 103, volume: 3 }
-		],
-		pending
-	);
-
-	assert.equal(merged.length, 2);
-	assert.equal(merged[0].close, 102);
-	assert.equal(merged[0].perpDelta, 50);
-	assert.equal(merged[0].openInterest, 12);
-	assert.equal(merged[1].time, 2000);
-	assert.deepEqual(Array.from(pending.keys()), [3000]);
-});
-
 class FakeWebSocket {
 	static OPEN = 1;
 	constructor(url) {
@@ -103,7 +62,7 @@ test('client owns inbound message parsing', () => {
 	});
 	client.connect();
 	FakeWebSocket.instance.onopen();
-	FakeWebSocket.instance.onmessage({ data: '{"schema_version":15,"type":"protocol"}' });
+	FakeWebSocket.instance.onmessage({ data: '{"schema_version":18,"type":"protocol"}' });
 	assert.equal(messages[0].type, 'protocol');
 	client.disconnect();
 });
@@ -174,18 +133,19 @@ test('a market-specific connection rejects the wrong symbol and stale socket eve
 	client.connect();
 	const stale = FakeWebSocket.instance.onmessage;
 	client.connect();
-	stale({ data: JSON.stringify({ type: 'protocol', schema_version: 15, symbol: 'BTCUSDT' }) });
+	stale({ data: JSON.stringify({ type: 'protocol', schema_version: 18, symbol: 'BTCUSDT' }) });
 	assert.equal(errors.length, 0);
 	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
 	assert.equal(messages.length, 0);
+	client.connect();
 	FakeWebSocket.instance.onmessage({
-		data: JSON.stringify({ type: 'protocol', schema_version: 15, symbol: 'BTCUSDT' })
+		data: JSON.stringify({ type: 'protocol', schema_version: 18, symbol: 'BTCUSDT' })
 	});
 	assert.match(errors.at(-1).message, /Expected ENAUSDT/);
 	assert.equal(client.socket, null);
 	client.connect();
 	FakeWebSocket.instance.onmessage({
-		data: JSON.stringify({ type: 'protocol', schema_version: 15, symbol: 'ENAUSDT' })
+		data: JSON.stringify({ type: 'protocol', schema_version: 18, symbol: 'ENAUSDT' })
 	});
 	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
 	assert.equal(messages.length, 2);
@@ -235,9 +195,9 @@ test('queued events and retries cannot change a replacement connection or restar
 	const close = replacement.onclose;
 	close();
 	close();
-	assert.equal(timers.callbacks.length, 2);
+	assert.equal(timers.callbacks.length, 3); // Retry, inactivity deadline, replacement retry.
 	client.disconnect();
-	timers.callbacks[1]();
+	timers.callbacks[2]();
 	assert.equal(client.socket, null);
 	assert.equal(client.reconnectTimer, null);
 	assert.equal(statuses.length, count + 1);
@@ -270,7 +230,7 @@ test('constructor failures retry once and explicit stop prevents further retries
 	assert.deepEqual(statuses, ['connecting', 'error', 'connecting', 'connected']);
 	client.disconnect();
 	client.scheduleReconnect();
-	assert.equal(timers.callbacks.length, 1);
+	assert.equal(timers.callbacks.length, 2); // Retry plus the connected socket inactivity deadline.
 });
 
 test('consumer callbacks can stop or replace a connection without the old transition continuing', () => {
@@ -301,5 +261,55 @@ test('consumer callbacks can stop or replace a connection without the old transi
 	assert.notEqual(client.socket, replacement);
 	assert.equal(client.reconnectTimer, null);
 	assert.equal(timers.callbacks.length, 0);
+	client.disconnect();
+});
+
+test('silent feature stalls expire even while control messages continue, and old timers cannot close a replacement', () => {
+	const timers = [],
+		statuses = [];
+	const client = new MarketDataClient({
+		url: 'ws://example.test/ws',
+		WebSocketImpl: FakeWebSocket,
+		setTimeoutImpl: (callback) => {
+			timers.push(callback);
+			return timers.length - 1;
+		},
+		clearTimeoutImpl: () => {},
+		onStatus: (status) => statuses.push(status),
+		inactivityTimeoutMs: 100
+	});
+	client.connect();
+	const first = FakeWebSocket.instance;
+	first.onopen();
+	first.onmessage({ data: JSON.stringify({ type: 'system' }) });
+	timers[0]();
+	assert.equal(first.readyState, 3);
+	assert.equal(statuses.at(-1), 'error');
+	client.connect();
+	const next = FakeWebSocket.instance;
+	next.onopen();
+	timers[0]();
+	assert.equal(next.readyState, FakeWebSocket.OPEN);
+	client.disconnect();
+});
+
+test('a queued inactivity callback cannot close a connection refreshed by a newer feature', () => {
+	const timers = fakeTimers();
+	const client = new MarketDataClient({
+		url: 'ws://example.test/ws',
+		WebSocketImpl: FakeWebSocket,
+		...timers
+	});
+	client.connect();
+	const socket = client.socket;
+	socket.onopen();
+	const staleDeadline = timers.callbacks[0];
+	socket.onmessage({ data: JSON.stringify({ type: 'feature_delta', schema_version: 18 }) });
+	staleDeadline();
+	assert.equal(client.socket, socket);
+	assert.equal(socket.readyState, FakeWebSocket.OPEN);
+	timers.callbacks[1]();
+	assert.equal(socket.readyState, 3);
+	assert.equal(client.socket, null);
 	client.disconnect();
 });

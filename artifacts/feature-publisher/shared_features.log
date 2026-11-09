@@ -1,0 +1,64 @@
+TAP version 13
+# Subtest: a later correction cannot mutate an earlier decision or its source dataset
+ok 1 - a later correction cannot mutate an earlier decision or its source dataset
+  ---
+  duration_ms: 3.454806
+  type: 'test'
+  ...
+# Subtest: future exchange-time rows and unclosed bars cannot enter a decision
+ok 2 - future exchange-time rows and unclosed bars cannot enter a decision
+  ---
+  duration_ms: 0.585976
+  type: 'test'
+  ...
+# Subtest: journal gaps, wrong identities, wrong schemas, and clock rollback fail closed
+ok 3 - journal gaps, wrong identities, wrong schemas, and clock rollback fail closed
+  ---
+  duration_ms: 0.189852
+  type: 'test'
+  ...
+# Subtest: chart rendering and headless replay use identical rolling features
+ok 4 - chart rendering and headless replay use identical rolling features
+  ---
+  duration_ms: 66.61054
+  type: 'test'
+  ...
+# Subtest: appending arbitrary future events leaves a historical decision replay byte-identical
+ok 5 - appending arbitrary future events leaves a historical decision replay byte-identical
+  ---
+  duration_ms: 1.137469
+  type: 'test'
+  ...
+# Subtest: hidden warmup survives display clipping and corrections update dependent server features
+ok 6 - hidden warmup survives display clipping and corrections update dependent server features
+  ---
+  duration_ms: 1252.416604
+  type: 'test'
+  ...
+# Subtest: each supported view publishes the same closed decision as immutable replay
+ok 7 - each supported view publishes the same closed decision as immutable replay
+  ---
+  duration_ms: 37.956019
+  type: 'test'
+  ...
+# Subtest: a forming bar is visible while the decision remains closed and a correction cannot mutate a published frame
+ok 8 - a forming bar is visible while the decision remains closed and a correction cannot mutate a published frame
+  ---
+  duration_ms: 0.786719
+  type: 'test'
+  ...
+# Subtest: empty and sparse inputs produce explicit partial coverage instead of invented observations
+ok 9 - empty and sparse inputs produce explicit partial coverage instead of invented observations
+  ---
+  duration_ms: 0.72282
+  type: 'test'
+  ...
+1..9
+# tests 9
+# suites 0
+# pass 9
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1365.222

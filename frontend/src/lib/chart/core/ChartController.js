@@ -35,7 +35,14 @@ export class ChartController {
 			},
 			onMessage: (message) => {
 				if (message.type === 'system') return onSystem(message);
-				if (message.type === 'protocol') return onProtocol(message);
+				if (message.type === 'protocol') {
+					this.client.send(this.store.subscription);
+					return onProtocol(message);
+				}
+				if (message.type === 'feature_status') {
+					if (message.subscription_id === this.store.subscriptionId) onStatus('waiting', 0);
+					return;
+				}
 				if (message.type === 'open_interest_profile') {
 					const profile = openInterestProfileMessageToState(message);
 					this.renderer.setOpenInterestProfile(profile);
@@ -44,6 +51,12 @@ export class ChartController {
 				const change = this.store.applyMessage(message);
 				if (change) {
 					this.apply(change);
+					onStatus(
+						message.decision?.eligibility?.reasons?.includes('stale_market_data')
+							? 'stale'
+							: 'connected',
+						0
+					);
 					onData();
 				}
 			}
@@ -51,13 +64,15 @@ export class ChartController {
 	}
 
 	apply(change) {
-		if (change.kind === 'replace') this.renderer.addData(change.bars);
-		else for (const bar of change.bars) this.renderer.updateCandle(bar);
+		this.renderer.setFeatureOverlays(change.sequentialVwap, change.usSessionRanges);
+		if (change.kind === 'patch') this.renderer.patchData(change.bars, change.removed);
+		else this.renderer.addData(change.bars);
 	}
 
 	setTimeframe(timeframe) {
 		this.renderer.clearData();
-		this.apply(this.store.setTimeframe(timeframe));
+		this.store.setTimeframe(timeframe);
+		this.client.send(this.store.subscription);
 		this.renderer.setVisibleBars(getDefaultVisibleBars(timeframe));
 	}
 

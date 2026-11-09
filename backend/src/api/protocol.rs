@@ -17,6 +17,7 @@ pub(crate) struct ChartMinute {
     trade_delta: Option<TradeDelta>,
     funding: FundingMetrics,
     provenance: DataProvenance,
+    revisions: crate::domain::MinuteRevisions,
 }
 impl From<&TotalData> for ChartMinute {
     fn from(row: &TotalData) -> Self {
@@ -29,6 +30,7 @@ impl From<&TotalData> for ChartMinute {
             trade_delta: row.trade_delta,
             funding: row.funding,
             provenance: row.provenance.clone(),
+            revisions: row.revisions,
         }
     }
 }
@@ -51,15 +53,13 @@ impl HistoricalPayload {
         }
     }
 }
-pub(crate) fn historical_payload(data: Vec<crate::domain::TotalData>) -> Option<HistoricalPayload> {
-    (!data.is_empty()).then(|| HistoricalPayload::new(data))
-}
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum WebSocketMessage {
     #[serde(rename = "candle")]
     CandleUpdate {
+        revision: u64,
         time: UnixMillis,
         open: f64,
         high: f64,
@@ -75,6 +75,7 @@ pub enum WebSocketMessage {
     },
     #[serde(rename = "cvd")]
     CvdUpdate {
+        revision: u64,
         time: UnixMillis,
         trade_delta: Option<crate::domain::TradeDelta>,
     },
@@ -100,7 +101,7 @@ pub enum WebSocketMessage {
     },
 }
 
-pub const WS_SCHEMA_VERSION: u16 = 15;
+pub const WS_SCHEMA_VERSION: u16 = 18;
 
 #[derive(Serialize)]
 struct VersionedMessage<'a> {

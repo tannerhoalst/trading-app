@@ -1,200 +1,148 @@
-// @ts-check
-import { aggregateCandles, DEFAULT_TIMEFRAME, getIntervalStart, TIMEFRAMES } from './timeframes.js';
-import { historicalRowToBar, liveMessageToPatch } from './protocol.js';
-import { mergeHistoricalAndLiveBars } from './history.js';
-import { toEpochMilliseconds } from '../shared/timestamp.js';
-import { CHART_HISTORY_MINUTES, PRICE_HISTORY_MINUTES } from './retention.js';
-import { RollingBands } from '../indicators/rollingBands.js';
-import { rollingCvd } from '../indicators/rollingCvd.js';
+import { decodeChartBar, CHART_BAR_ENCODING } from '../../../../packages/market-features/wire.js';
+import {
+	DEFAULT_TIMEFRAME,
+	TIMEFRAMES,
+	FEATURE_STREAM_SCHEMA,
+	CHART_HISTORY_MINUTES
+} from '../../../../packages/market-features/contract.js';
 
-/**
- * Canonical minute data. History is replaceable; live patches contain only fields
- * actually received on the current connection, never a copied history snapshot.
- * Renderers receive derived bars and do not own reconciliation or retention.
- */
+/** Display state only. The server owns aggregation, indicators, corrections and retention. */
 export class MarketDataStore {
-	constructor({
-		maxMinutes = PRICE_HISTORY_MINUTES,
-		pendingTtlMs = 300_000,
-		maxPending = 2048,
-		now = Date.now
-	} = {}) {
-		this.maxMinutes = maxMinutes;
-		this.pendingTtlMs = pendingTtlMs;
-		this.maxPending = maxPending;
-		this.now = now;
-		/** @type {Map<number, import('./types').MarketBar>} */
-		this.minutes = new Map();
-		/** @type {Map<number, import('./types').LivePatch>} */
-		this.live = new Map();
-		/** @type {Map<number, {values: import('./types').LivePatch, receivedAt: number}>} */
-		this.pending = new Map();
+	constructor() {
 		this.timeframe = DEFAULT_TIMEFRAME;
-		/** @type {Map<number, import('./types').MarketBar>} */
-		this.aggregates = new Map();
-		this.latestTime = -Infinity;
-		this.rollingBands = null;
-		/** @type {Map<number, import('./types').MarketBar>} */
-		this.cvdHistory = new Map();
+		this.subscriptionId = 0;
+		this.rows = new Map();
+		this.revision = null;
+		this.epoch = null;
+		this.artifact = null;
+		this.identity = null;
 	}
 
 	beginConnection() {
-		// The reconnect snapshot is authoritative for the preceding connection.
-		// Retain displayed rows until it arrives, but release old live precedence.
-		this.live.clear();
-		this.pending.clear();
+		this.subscriptionId++;
+		this.revision = null;
+		this.epoch = null;
+		this.artifact = null;
 	}
 
 	get bars() {
-		return [...this.aggregates.values()].sort((a, b) => a.time - b.time);
+		return [...this.rows.values()].sort((a, b) => a.time - b.time);
 	}
-
-	get displayStart() {
-		return getIntervalStart(this.latestTime - (CHART_HISTORY_MINUTES - 1) * 60_000, this.timeframe);
+	get subscription() {
+		return {
+			type: 'subscribe_features',
+			timeframe: this.timeframe,
+			subscription_id: this.subscriptionId
+		};
 	}
 
 	setTimeframe(timeframe) {
-		if (!TIMEFRAMES[timeframe]) throw new Error(`Unsupported timeframe: ${timeframe}`);
+		if (!Object.hasOwn(TIMEFRAMES, timeframe))
+			throw new Error(`Unsupported timeframe: ${timeframe}`);
 		this.timeframe = timeframe;
-		return this.rebuild();
+		this.beginConnection();
+		this.rows.clear();
 	}
 
-	/** @returns {import('./types').ChartChange} */
-	rebuild() {
-		const minutes = [...this.minutes.values()].sort((a, b) => a.time - b.time);
-		this.rollingBands = new RollingBands();
-		this.aggregates = new Map();
-		const history = aggregateCandles(minutes, this.timeframe);
-		this.cvdHistory = new Map(history.map((bar) => [bar.time, bar]));
-		const cvd = rollingCvd(history);
-		for (const [index, bar] of history.entries()) {
-			// Warm both rolling indicators before exposing any chart candles.
-			const rollingBands = this.rollingBands.update(bar);
-			if (bar.time < this.displayStart) continue;
-			this.aggregates.set(bar.time, {
-				...bar,
-				rollingBands,
-				rollingCvd: cvd[index]
-			});
-		}
-		return { kind: 'replace', bars: this.bars };
-	}
-
-	prune() {
-		const cutoff = this.latestTime - this.maxMinutes * 60_000;
-		let removed = false;
-		for (const time of this.minutes.keys()) {
-			if (time <= cutoff) {
-				this.minutes.delete(time);
-				this.live.delete(time);
-				removed = true;
-			}
-		}
-		for (const [time, item] of this.pending) {
-			if (time <= cutoff || this.now() - item.receivedAt >= this.pendingTtlMs)
-				this.pending.delete(time);
-		}
-		while (this.pending.size > this.maxPending)
-			this.pending.delete(this.pending.keys().next().value);
-		// Advance the displayed window even if the older price buffer is not full yet.
-		if ([...this.aggregates.keys()].some((time) => time < this.displayStart)) removed = true;
-		return removed;
-	}
-
-	applyHistory(rows) {
-		// Validate the entire snapshot before mutating state.
-		const incoming = rows.map((row) =>
-			historicalRowToBar({
-				...row,
-				candle_open_time: toEpochMilliseconds(row.candle_open_time)
-			})
-		);
-		for (const bar of incoming) {
-			if (bar.time % 60_000 !== 0)
-				throw new Error('Market candle timestamp must be aligned to a minute');
-		}
-		const historical = new Map(this.minutes);
-		for (const bar of incoming) historical.set(bar.time, bar);
-		const pending = new Map(
-			[...this.pending]
-				.filter(([, entry]) => this.now() - entry.receivedAt < this.pendingTtlMs)
-				.map(([time, entry]) => [time, entry.values])
-		);
-		const merged = mergeHistoricalAndLiveBars(
-			[...historical.values()],
-			[...this.live.values()],
-			pending
-		);
-		for (const [time, entry] of this.pending) {
-			if (
-				!pending.has(time) &&
-				historical.has(time) &&
-				this.now() - entry.receivedAt < this.pendingTtlMs
-			) {
-				this.live.set(time, { ...this.live.get(time), time, ...entry.values });
-				this.pending.delete(time);
-			}
-		}
-		this.minutes = new Map(merged.map((bar) => [bar.time, bar]));
-		for (const bar of incoming) this.latestTime = Math.max(this.latestTime, bar.time);
-		this.prune();
-		return this.rebuild();
-	}
-
-	/** @returns {import('./types').ChartChange | null} */
 	applyMessage(message) {
-		this.prune();
-		if (message.type === 'historical') {
-			if (!Array.isArray(message.data)) throw new Error('Historical data must be an array');
-			return this.applyHistory(message.data);
-		}
-		const patch = liveMessageToPatch(message);
-		if (!patch) return null;
-		const { time } = patch;
-		if (time <= this.latestTime - this.maxMinutes * 60_000) return null;
-		if (message.type !== 'candle' && !this.minutes.has(time)) {
-			this.pending.set(time, {
-				values: { ...this.pending.get(time)?.values, ...patch },
-				receivedAt: this.now()
-			});
-			this.prune();
+		if (!['feature_snapshot', 'feature_delta'].includes(message.type)) return null;
+		if (message.subscription_id !== this.subscriptionId || message.timeframe !== this.timeframe)
 			return null;
-		}
-		const values = { ...patch, ...this.pending.get(time)?.values };
-		this.pending.delete(time);
-		this.live.set(time, { ...this.live.get(time), ...values });
-		this.minutes.set(time, { ...this.minutes.get(time), ...values });
-		this.latestTime = Math.max(this.latestTime, time);
-		if (this.prune()) return this.rebuild();
-		// Rebuild only the bucket affected by this update (including old corrections).
-		const start = getIntervalStart(time, this.timeframe);
-		// Price/volume and CVD corrections affect subsequent rolling results. Other
-		// indicators can retain their cached band and CVD snapshots.
 		if (
-			!this.rollingBands ||
-			(start < this.rollingBands.lastTime &&
-				(message.type === 'candle' || message.type === 'cvd' || !this.aggregates.has(start)))
+			message.feature_stream_schema !== FEATURE_STREAM_SCHEMA ||
+			message.feature_schema_version !== 2 ||
+			message.bar_encoding !== CHART_BAR_ENCODING ||
+			!Number.isSafeInteger(message.revision) ||
+			message.revision < 1 ||
+			typeof message.publisher_epoch !== 'string' ||
+			!message.publisher_epoch ||
+			typeof message.feature_artifact_sha256 !== 'string' ||
+			!message.feature_artifact_sha256
 		)
-			return this.rebuild();
-		const end = start + TIMEFRAMES[this.timeframe] * 1000;
-		const bucket = [];
-		for (let minute = start; minute < end; minute += 60_000) {
-			const bar = this.minutes.get(minute);
-			if (bar) bucket.push(bar);
+			throw new Error('Invalid feature publication contract');
+		if (
+			this.epoch === message.publisher_epoch &&
+			this.revision !== null &&
+			message.revision <= this.revision
+		)
+			return null;
+		if (
+			message.type === 'feature_delta' &&
+			(message.publisher_epoch !== this.epoch ||
+				message.base_revision !== this.revision ||
+				message.feature_artifact_sha256 !== this.artifact)
+		)
+			throw new Error('Feature revision gap; a new snapshot is required');
+		if (
+			!Array.isArray(message.bars) ||
+			message.bars.length > CHART_HISTORY_MINUTES ||
+			!message.sequential_vwap ||
+			!Array.isArray(message.sequential_vwap.segments) ||
+			!Array.isArray(message.sequential_vwap.markers) ||
+			!Array.isArray(message.us_session_ranges)
+		)
+			throw new Error('Invalid feature snapshot');
+		const replacing = message.type === 'feature_snapshot';
+		const rows = replacing ? new Map() : this.rows;
+		const removed = new Set(message.removed ?? []);
+		const changes = message.bars.map(decodeChartBar);
+		let size = rows.size;
+		if (message.type === 'feature_delta') {
+			if (
+				!Array.isArray(message.removed) ||
+				message.removed.some((time) => !Number.isSafeInteger(time))
+			)
+				throw new Error('Invalid feature removals');
+			for (const time of removed) if (rows.has(time)) size--;
 		}
-		const bar = aggregateCandles(bucket, this.timeframe)[0];
-		if (!bar) return null;
-		bar.rollingBands =
-			start >= this.rollingBands.lastTime
-				? this.rollingBands.update(bar)
-				: this.rollingBands.values.get(start);
-		this.cvdHistory.set(start, bar);
-		// Only the latest CVD score changes on a live replacement. Older corrections rebuild above.
-		bar.rollingCvd =
-			message.type === 'cvd' || message.type === 'candle' || !this.aggregates.has(start)
-				? rollingCvd([...this.cvdHistory.values()]).at(-1)
-				: this.aggregates.get(start).rollingCvd;
-		this.aggregates.set(start, bar);
-		return { kind: 'update', bars: [bar] };
+		let previous = -Infinity;
+		for (const bar of changes) {
+			if (
+				!Number.isSafeInteger(bar.time) ||
+				bar.time % (TIMEFRAMES[this.timeframe] * 1000) !== 0 ||
+				bar.time <= previous ||
+				!['open', 'high', 'low', 'close', 'volume'].every((key) => Number.isFinite(bar[key])) ||
+				bar.low <= 0 ||
+				bar.volume < 0 ||
+				bar.low > Math.min(bar.open, bar.close) ||
+				bar.high < Math.max(bar.open, bar.close, bar.low) ||
+				!Object.hasOwn(bar, 'rollingBands') ||
+				!Object.hasOwn(bar, 'rollingCvd') ||
+				!Object.hasOwn(bar, 'sequentialVwap')
+			)
+				throw new Error('Invalid computed feature bar');
+			previous = bar.time;
+			if (removed.has(bar.time)) throw new Error('Conflicting feature patch');
+			if (!rows.has(bar.time)) size++;
+		}
+		if (size > CHART_HISTORY_MINUTES) throw new Error('Feature retention exceeded');
+		// Validate atomically before replacing anything the renderer can see.
+		const index = (i) => Number.isInteger(i) && i >= 0 && i < size;
+		if (
+			message.sequential_vwap.segments.some((s) => !index(s.anchorIndex) || !index(s.endIndex)) ||
+			message.sequential_vwap.markers.some((m) => !index(m.index)) ||
+			message.us_session_ranges.some((r) => !index(r.firstIndex) || !index(r.lastIndex))
+		)
+			throw new Error('Feature overlay index is outside its snapshot');
+		for (const time of removed) rows.delete(time);
+		for (const bar of changes) rows.set(bar.time, bar);
+		this.rows = rows;
+		this.revision = message.revision;
+		this.epoch = message.publisher_epoch;
+		this.artifact = message.feature_artifact_sha256;
+		this.identity = {
+			throughSequence: message.through_sequence,
+			journalHash: message.journal_hash,
+			inputCutoff: message.input_cutoff_ms,
+			publishedAt: message.published_at_ms,
+			availableAt: message.durable_available_at_ms
+		};
+		return {
+			kind: replacing ? 'replace' : 'patch',
+			bars: replacing ? this.bars : changes,
+			removed: [...removed],
+			sequentialVwap: message.sequential_vwap,
+			usSessionRanges: message.us_session_ranges
+		};
 	}
 }

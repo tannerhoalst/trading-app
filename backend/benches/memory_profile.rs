@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 fn make_total_data(timestamp: u64) -> TotalData {
     TotalData {
+        candle_checked_at_ms: 0,
+        revisions: Default::default(),
         candle_open_time_secs: timestamp,
         current_time_ms: timestamp * 1_000,
         candle: Candle {

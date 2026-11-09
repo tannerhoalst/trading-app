@@ -136,7 +136,8 @@ pub async fn run() -> Result<()> {
     }
 
     // Load configuration
-    let config = Config::load(&config_path())?;
+    let mut config = Config::load(&config_path())?;
+    super::cli::collection_overrides(&mut config, &std::env::args().skip(1).collect::<Vec<_>>())?;
 
     // Initialize logging
     init_logging(&config);
@@ -169,7 +170,11 @@ pub async fn run() -> Result<()> {
     let metrics_handle = init_metrics(&config)?;
     let lifecycle = TaskSupervisor::new();
     super::monitoring::start_process_memory_monitor(config.performance.memory_limit_mb, &lifecycle);
-    let history_scheduler = crate::history::scheduler::HistoryScheduler::new();
+    let history_scheduler = if config.collection.mode == config::CollectionMode::Service {
+        crate::history::scheduler::HistoryScheduler::service(config.collection.instruments.clone())
+    } else {
+        crate::history::scheduler::HistoryScheduler::new()
+    };
     let markets = super::registry::MarketRegistry::new(
         config.clone(),
         lifecycle.clone(),
@@ -182,6 +187,7 @@ pub async fn run() -> Result<()> {
             markets.clone(),
             history_scheduler.clone(),
             lifecycle.clone(),
+            config.collection.clone(),
         ),
     );
     let app_state = crate::api::websocket::MarketStates {
@@ -272,6 +278,11 @@ pub async fn run() -> Result<()> {
         .map_err(|error| error::TradingError::SystemError(error.into()))?;
     let mut save_error = None;
     for ready in markets.initialized() {
+        crate::ingestion::live::publish_trade_minutes(
+            &ready.market,
+            crate::domain::time::current_unix_time(),
+        )
+        .await;
         let app = &ready.app;
         if let Err(error) = lifecycle
             .finish_write(
@@ -335,6 +346,10 @@ pub(super) async fn start_market(
     let initial_storage_bytes = DataStorage::dir_size_bytes(&storage_dir);
     app.metrics.set_storage_size_bytes(initial_storage_bytes);
 
+    lifecycle.graceful_service(
+        "feature publisher",
+        crate::features::run(market.clone(), storage_dir.clone()),
+    );
     super::monitoring::start(app, lifecycle);
 
     let persistence = Arc::new(super::persistence::Persistence::new(

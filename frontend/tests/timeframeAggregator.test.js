@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateCandles, DEFAULT_TIMEFRAME } from '../src/lib/market/timeframes.js';
+import { aggregateCandles, DEFAULT_TIMEFRAME } from '../../packages/market-features/timeframes.js';
 
 test('dashboard defaults to five-minute candles', () => {
 	assert.equal(DEFAULT_TIMEFRAME, '5m');

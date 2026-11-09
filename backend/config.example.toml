@@ -1,8 +1,12 @@
-# Collect both markets continuously; binance.symbol selects the default connection.
+# Display markets and service subscriptions are separate.
 markets = ["BTCUSDT", "ENAUSDT"]
 
 # Trading Backend Configuration (desktop defaults)
 # Copy this file to config.toml and adjust values as needed
+
+[collection]
+mode = "service"
+instruments = ["BTCUSDT"]
 
 [server]
 host = "127.0.0.1"

@@ -11,6 +11,8 @@
 	$: statusColor =
 		{
 			connected: 'bg-green-500',
+			stale: 'bg-yellow-500',
+			waiting: 'bg-yellow-500',
 			connecting: 'bg-yellow-500',
 			disconnected: 'bg-red-500',
 			reconnecting: 'bg-orange-500',
@@ -21,6 +23,8 @@
 	$: statusText =
 		{
 			connected: 'Connected',
+			stale: 'Market data delayed',
+			waiting: 'Waiting for features',
 			connecting: 'Connecting...',
 			disconnected: 'Disconnected',
 			reconnecting: `Reconnecting (${reconnectAttempts}/${attemptsLabel})`,

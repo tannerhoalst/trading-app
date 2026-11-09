@@ -23,7 +23,7 @@ escape_sed_replacement() {
   printf '%s' "$1" | sed 's/[&|]/\\&/g'
 }
 
-for command in cargo npm sed systemctl; do
+for command in cargo node npm sed systemctl; do
   require_command "$command"
 done
 

@@ -41,19 +41,25 @@ impl Persistence {
             })
             .collect::<Vec<_>>();
         drop(builder);
+        let mut sessions = std::collections::BTreeMap::<u64, Vec<crate::domain::TotalData>>::new();
         for (session, row) in rows {
-            let time = row.candle_open_time_secs;
-            let funding = row.funding;
-            let path = minutes::minute_rows_path(&self.directory, session);
-            tokio::task::spawn_blocking(move || minutes::append(&path, session, now, &row))
+            sessions.entry(session).or_default().push(row);
+        }
+        for (session, rows) in sessions {
+            for batch in rows.chunks(256) {
+                let path = minutes::minute_rows_path(&self.directory, session);
+                let saved = batch.to_vec();
+                tokio::task::spawn_blocking(move || {
+                    minutes::append_batch(&path, session, now, &saved)
+                })
                 .await
                 .map_err(|e| TradingError::SystemError(e.to_string()))??;
-            *cursor = Some(cursor.unwrap_or(0).max(time));
-            state
-                .buffer
-                .lock()
-                .await
-                .mark_funding_persisted(time, funding);
+                let mut buffer = state.buffer.lock().await;
+                for row in batch {
+                    *cursor = Some(cursor.unwrap_or(0).max(row.candle_open_time_secs));
+                    buffer.mark_row_persisted(row);
+                }
+            }
         }
         if checkpoint.session_start_ms != 0 {
             let path = checkpoints::checkpoint_path(&self.directory);

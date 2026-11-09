@@ -5,6 +5,11 @@ Complete tasks in phase order unless a task is explicitly research-only or safet
 that can be developed earlier. Checking a task means its code, tests, documentation, and acceptance
 evidence are complete—not merely that an initial implementation exists.
 
+The research/shadow increment is documented in [the trading laboratory](../../packages/trading-lab/README.md).
+Checked items below refer to this single-instrument, taker-only research implementation. They do
+not imply calibrated order-book execution, a production exchange adapter, validated alpha, or
+completion of any phase's promotion gate.
+
 ## Current foundation
 
 - [x] Collect Binance BTCUSDT spot and perpetual live market data.
@@ -24,12 +29,14 @@ evidence are complete—not merely that an initial implementation exists.
 - [ ] Define the first research horizons: 5 and 15 minutes by default.
 - [ ] Define initial hard risk limits and emergency behavior before writing an execution adapter.
 - [ ] Define the minimum historical coverage and market regimes required for model evaluation.
-- [ ] Adopt an experiment-naming and versioning convention.
-- [ ] Record the rule that models cannot change hard risk limits or directly call exchange APIs.
+- [x] Adopt an experiment-naming and versioning convention.
+- [x] Record the rule that models cannot change hard risk limits or directly call exchange APIs.
 
 ## Phase 1: canonical data foundation
 
-See [Phase 1](01-data-foundation.md).
+See [Phase 1](01-data-foundation.md). The implemented market-data subset and acceptance evidence
+are documented in [the research data contract](../research-data-contract.md). Broader items below
+include future order-book, account, and execution work and remain separate gates.
 
 ### Storage and schemas
 
@@ -104,7 +111,7 @@ See [Phase 2](02-features-and-models.md).
 - [ ] Define an event-based exhaustion/continuation sample without future-conditioned selection.
 - [ ] Implement an experiment registry that records every tried variant and failure.
 - [ ] Store hypothesis, datasets, folds, parameters, seeds, code revision, artifacts, and reports.
-- [ ] Create always-flat, passive-exposure, price-only, trend, and mean-reversion benchmarks.
+- [x] Create always-flat, passive-exposure, price-only, trend, and mean-reversion benchmarks.
 
 ### Model ladder
 
@@ -118,7 +125,7 @@ See [Phase 2](02-features-and-models.md).
 - [ ] Evaluate an OU model only on tested stationary residuals such as comparable-quote basis.
 - [ ] Evaluate a causal filtered regime/state-space model if simple baselines justify it.
 - [ ] Defer sequence neural networks until sufficient data and baseline evidence exist.
-- [ ] Defer reinforcement learning until the simulator has demonstrated realistic behavior.
+- [x] Defer reinforcement learning until the simulator has demonstrated realistic behavior.
 
 ### Strategy candidates
 
@@ -140,23 +147,23 @@ See [Phase 3](03-backtesting-and-validation.md).
 
 - [ ] Define shared interfaces for event source, feature engine, model, policy, risk, execution, and
   ledger.
-- [ ] Implement a deterministic availability-time replay clock.
-- [ ] Implement a portfolio and cash/position/P&L ledger.
+- [x] Implement a deterministic availability-time replay clock.
+- [x] Implement a portfolio and cash/position/P&L ledger.
 - [ ] Implement an order lifecycle with acknowledgement, partial fill, cancel, expire, reject, and
   unknown states.
-- [ ] Prevent fills at prices or events used to make the same decision.
+- [x] Prevent fills at prices or events used to make the same decision.
 - [ ] Model configured decision, transport, exchange, and cancellation latency.
 - [ ] Model maker/taker fees, spread crossing, depth-based slippage, and partial fills.
 - [ ] Model symbol filters, order rejection, rate limits, and unavailable/stale data.
 - [ ] Model funding, margin, leverage, liquidation, and capital usage where applicable.
 - [ ] Implement conservative maker queue/fill assumptions or restrict early tests to taker fills.
 - [ ] Emit immutable decision, risk, order, fill, ledger, and performance logs.
-- [ ] Add deterministic replay and accounting-invariant tests.
+- [x] Add deterministic replay and accounting-invariant tests.
 
 ### Validation
 
-- [ ] Implement rolling or expanding chronological walk-forward folds.
-- [ ] Purge and embargo overlapping label intervals at fold boundaries.
+- [x] Implement rolling or expanding chronological walk-forward folds.
+- [x] Purge and embargo overlapping label intervals at fold boundaries.
 - [ ] Reserve a final untouched holdout before model/strategy selection.
 - [ ] Fit transformations only on each fold's training interval.
 - [ ] Report gross/net results by fold, regime, side, session, and order type.
@@ -181,10 +188,10 @@ See [Phase 4](04-shadow-and-paper-trading.md).
 ### Runtime modes and records
 
 - [ ] Add fail-closed `observe`, `shadow`, `paper`, and `live` runtime modes.
-- [ ] Keep `live` disabled by default and impossible to enable from model output/frontend input.
+- [x] Keep `live` disabled by default and impossible to enable from model output/frontend input.
 - [ ] Run shared feature/model/strategy code in replay, shadow, paper, and eventual live modes.
 - [ ] Log live input watermarks, features, forecasts, proposed orders, risk decisions, and costs.
-- [ ] Implement a deterministic local paper exchange adapter.
+- [x] Implement a deterministic local paper exchange adapter.
 - [ ] Add a supported exchange test/demo adapter for API plumbing where available and eligible.
 - [ ] Add live-versus-replay feature and decision parity reports.
 - [ ] Add feature, score, calibration, cost, and outcome drift monitoring.
@@ -210,7 +217,7 @@ See [Phase 5](05-execution-and-risk.md).
 
 ### Risk engine
 
-- [ ] Implement a separate, deterministic, fail-closed risk engine.
+- [x] Implement a separate, deterministic, fail-closed risk engine.
 - [ ] Validate allowed venue/account/symbol/side/order-type configuration.
 - [ ] Enforce maximum order, position, gross exposure, leverage, and open-order limits.
 - [ ] Enforce daily loss, total drawdown, consecutive-loss, and concentration limits.

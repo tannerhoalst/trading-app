@@ -1,4 +1,4 @@
-//! Configured markets stay cold until their first frontend chart connection.
+//! Initialize configured service subscriptions at startup; other display markets stay lazy.
 use super::{
     lifecycle::TaskSupervisor, market::MarketContext, persistence::Persistence, state::AppContext,
 };
@@ -100,6 +100,9 @@ impl MarketRegistry {
                     self.0.selection.clone(),
                 )
                 .await?;
+                if app.config.collection.mode == crate::config::CollectionMode::Service && !app.config.collection.instruments.contains(&instrument) {
+                    market.health.update_component("collection", crate::health::HealthStatus::Degraded, Some("live collection is disabled for this instrument; configure collection.instruments or --collect".into()));
+                }
                 Ok(ReadyMarket {
                     app,
                     market,
@@ -110,7 +113,7 @@ impl MarketRegistry {
         self.0.initialized.send_replace(());
         Ok(AppState {
             symbol: symbol.to_owned(),
-            buffer: ready.app.buffer.clone(),
+            features: ready.app.research.features.clone(),
             tx: ready.app.live_tx.clone(),
             open_interest_profile: ready.app.open_interest_profile.clone(),
             shutdown_rx: self.0.tasks.subscribe(),
@@ -192,11 +195,21 @@ async fn dispatch(
         return (status, Json(serde_json::json!({"status":"idle", "symbol":symbol, "message":"market initializes when its chart is opened"}))).into_response();
     };
     let app = &ready.app;
+    if matches!(kind, RouteKind::Data) && request.uri().path() == "/collection" {
+        return Json(serde_json::json!({"mode":app.config.collection.mode, "subscriptions":app.config.collection.instruments,
+            "symbol":symbol, "events_committed":app.research.events.committed_sequence(),
+            "revisions_committed":app.research.minutes.committed_sequence(), "feature_schema_version":crate::research::FEATURE_SCHEMA,
+            "feature_artifact_sha256":crate::research::feature_hash()})).into_response();
+    }
     let router = match kind {
         RouteKind::Data => crate::api::http::create_api_router_with_metrics(
             app.metrics.clone(),
             app.storage.clone(),
-        ),
+        )
+        .merge(crate::api::research::router(
+            app.research.clone(),
+            symbol.clone(),
+        )),
         RouteKind::Health => crate::health::health_routes(app.health_manager.clone()),
         RouteKind::Admin => crate::api::admin::admin_routes(
             app.storage.clone(),
@@ -367,9 +380,9 @@ mod tests {
         );
         let first = first.unwrap();
         let second = second.unwrap();
-        assert!(Arc::ptr_eq(&first.buffer, &second.buffer));
+        assert!(first.tx.same_channel(&second.tx));
         let again = registry.open_chart("ENAUSDT").await.unwrap();
-        assert!(Arc::ptr_eq(&first.buffer, &again.buffer));
+        assert!(first.tx.same_channel(&again.tx));
         assert_eq!(registry.initialized().count(), 2);
         let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         assert!(output.contains("ENAUSDT"));

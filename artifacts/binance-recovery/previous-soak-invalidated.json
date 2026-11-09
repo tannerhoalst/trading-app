@@ -1,0 +1,14 @@
+{
+  "accepted": false,
+  "reason": "superseded: sampling discontinuity and no source/per-feed freshness acceptance",
+  "samples": 997,
+  "discontinuities": [
+    {
+      "before": "2026-11-08T18:58:05.009293+00:00",
+      "after": "2026-11-09T09:01:04.034454+00:00",
+      "wall_gap_seconds": 50579.025161,
+      "monotonic_gap_seconds": 6.135000000000218
+    }
+  ],
+  "replacement": "binance-recovery-v3"
+}

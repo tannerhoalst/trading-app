@@ -72,34 +72,28 @@ test('funding changes green to red exactly at zero and breaks at missing values'
 	);
 });
 
-test('funding restores closing estimates through history, live replacement, and timeframe changes', async () => {
-	const { MarketDataStore } = await import('../src/lib/market/MarketDataStore.js');
-	const { fundingMetricsToBar } = await import('../src/lib/market/protocol.js');
-	const start = Date.UTC(2026, 9, 1);
-	const metrics = (funding_rate) => ({
-		funding_rate,
-		funding_venues: 15
-	});
+test('server funding uses closing estimates and preserves missing observations', async () => {
+	const { buildFeatureBars } = await import('../../packages/market-features/index.js');
+	const { fundingMetricsToBar } = await import('../../packages/market-features/protocol.js');
 	const rows = [0.0001, -0.0002, 0, 0.0004, 0.0005].map((rate, i) => ({
-		candle_open_time: start + i * 60000,
-		candle: { open: 100, high: 101, low: 99, close: 100, volume: 1 },
-		funding: metrics(rate)
+		time: Date.UTC(2026, 9, 1) + i * 60000,
+		open: 100,
+		high: 101,
+		low: 99,
+		close: 100,
+		volume: 1,
+		fundingRate: rate,
+		fundingVenues: 15
 	}));
-	const store = new MarketDataStore();
-	store.applyHistory(rows);
-	assert.equal(store.bars[0].fundingRate, 0.0005);
-	assert.equal(store.bars[0].fundingVenues, 15);
-	store.applyMessage({ type: 'funding', time: start + 4 * 60000, ...metrics(-0.0006) });
-	store.applyHistory(rows);
-	assert.equal(store.bars[0].fundingRate, -0.0006);
-	store.setTimeframe('1m');
+	assert.equal(buildFeatureBars(rows).bars[0].fundingRate, 0.0005);
+	rows[4].fundingRate = -0.0006;
+	assert.equal(buildFeatureBars(rows).bars[0].fundingRate, -0.0006);
 	assert.deepEqual(
-		store.bars.map((bar) => bar.fundingRate),
+		buildFeatureBars(rows, '1m').bars.map((b) => b.fundingRate),
 		[0.0001, -0.0002, 0, 0.0004, -0.0006]
 	);
-	store.setTimeframe('5m');
-	store.applyMessage({ type: 'funding', time: start + 4 * 60000, ...metrics(null) });
-	assert.equal(store.bars[0].fundingRate, null);
+	rows[4].fundingRate = null;
+	assert.equal(buildFeatureBars(rows).bars[0].fundingRate, null);
 	assert.equal(fundingMetricsToBar({ funding_rate: 0, funding_venues: 1 }).fundingRate, 0);
 	assert.equal(fundingMetricsToBar({ funding_rate: 0.01, funding_venues: 0 }).fundingRate, null);
 	assert.equal(fundingMetricsToBar({ funding_rate: 0.01, funding_venues: 63 }).fundingRate, null);

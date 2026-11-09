@@ -1,4 +1,5 @@
 //! Binance stream wiring and shared connector helpers.
+mod heartbeat;
 mod pipeline;
 mod reconciliation;
 pub(crate) mod rest;
@@ -10,7 +11,7 @@ use rest::*;
 use streams::*;
 use types::*;
 pub(crate) mod funding;
-use crate::api::publish::{broadcast_all_updates, send_system_event};
+use crate::api::publish::send_system_event;
 use crate::app::market::{DailyReconciliationSettings, MarketContext};
 pub mod connection;
 pub mod history;
@@ -35,7 +36,6 @@ use crate::ingestion::aggregation::{MarketKind, NormalizedTrade, Venue};
 
 // === MATH MODULES ===
 use crate::domain::HistoricalMinute;
-use crate::indicators::candles::TradeType;
 use crate::storage::StoredTrade;
 
 // === Professional Features ===

@@ -1,9 +1,10 @@
 import { test, expect } from '@playwright/test';
+import { featureSocket } from './featureSocket.js';
 
 const start = Date.UTC(2026, 9, 1);
 function historical(price = 100, minutes = 1000) {
 	return {
-		schema_version: 15,
+		schema_version: 18,
 		type: 'historical',
 		data: Array.from({ length: minutes }, (_, i) => ({
 			candle_open_time: start + i * 60_000,
@@ -41,12 +42,13 @@ async function setup(page) {
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const connections = [];
-	await page.routeWebSocket('**:3001/ws?*', (socket) => {
+	await page.routeWebSocket('**:3001/ws?*', (transport) => {
+		const socket = featureSocket(transport);
 		connections.push(socket);
 		socket.send(
 			JSON.stringify({
 				type: 'protocol',
-				schema_version: 15,
+				schema_version: 18,
 				symbol: new URL(socket.url()).searchParams.get('symbol')
 			})
 		);
@@ -97,12 +99,33 @@ test('tape speed sums trades within the selected candle and replaces live correc
 	connections[0].send(
 		JSON.stringify({
 			type: 'cvd',
-			schema_version: 15,
+			schema_version: 18,
 			time: start + 999 * 60000,
 			trade_delta: { perp: 0, spot: 0, trade_count: 60, complete: true }
 		})
 	);
 	await expect.poll(() => page.evaluate(() => window.tapeLabels.includes('160'))).toBe(true);
+	const corrected = payload.data.at(-1);
+	corrected.revisions = { candle: 1, trades: 10 };
+	corrected.trade_delta.trade_count = 600;
+	connections[0].send(
+		JSON.stringify({ type: 'historical', schema_version: 18, data: [corrected] })
+	);
+	await expect.poll(() => page.evaluate(() => window.tapeLabels.includes('700'))).toBe(true);
+	connections[0].send(
+		JSON.stringify({
+			type: 'cvd',
+			schema_version: 18,
+			revision: 9,
+			time: corrected.candle_open_time,
+			trade_delta: { perp: 0, spot: 0, trade_count: 60, complete: false }
+		})
+	);
+	connections[0].send(
+		JSON.stringify({ type: 'historical', schema_version: 18, data: [corrected] })
+	);
+	await expect.poll(() => page.evaluate(() => window.tapeLabels.includes('700'))).toBe(true);
+
 	expect(errors).toEqual([]);
 });
 
@@ -353,7 +376,7 @@ test('history refresh, timeframe changes and old candle corrections redraw the c
 	connections[0].send(
 		JSON.stringify({
 			type: 'candle',
-			schema_version: 15,
+			schema_version: 18,
 			time: start + 900 * 60_000,
 			open: 210,
 			high: 500,
@@ -752,10 +775,11 @@ test('switches BTC and Ethena with isolated history, preserved timeframe and pre
 			return fillText.call(this, text, ...args);
 		};
 	});
-	await page.routeWebSocket('**:3001/ws?*', (socket) => {
+	await page.routeWebSocket('**:3001/ws?*', (transport) => {
+		const socket = featureSocket(transport);
 		connections.push(socket);
 		const symbol = new URL(socket.url()).searchParams.get('symbol');
-		socket.send(JSON.stringify({ type: 'protocol', schema_version: 15, symbol }));
+		socket.send(JSON.stringify({ type: 'protocol', schema_version: 18, symbol }));
 		if (symbol === 'BTCUSDT') socket.send(JSON.stringify(historical(60000)));
 	});
 	await page.goto('/');

@@ -1,4 +1,3 @@
-import { rollingCvd } from '../../indicators/rollingCvd.js';
 import { openInterestCandle } from '../../indicators/openInterest.js';
 import { formatGroupedInteger } from '../../shared/numberFormat.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
@@ -48,8 +47,16 @@ export class OpenInterestCvdRenderer extends SignedFlowIndicator {
 			return;
 		const bars = this.dataSeries?.bars ?? [];
 		// Store snapshots include hidden trade-flow history; never renormalize them after clipping.
-		const fallback = bars.some((bar) => !bar.rollingCvd) ? rollingCvd(bars) : [];
-		this.results = bars.map((bar, index) => bar.rollingCvd ?? fallback[index]);
+		const patch = this.dataSeries?.lastPatch;
+		if (
+			this.cachedSeries === this.dataSeries &&
+			this.dataSeries.revision === this.cachedRevision + 1 &&
+			patch &&
+			!patch.structural &&
+			this.results.length === bars.length
+		) {
+			for (const index of patch.indices) this.results[index] = bars[index].rollingCvd ?? null;
+		} else this.results = bars.map((bar) => bar.rollingCvd ?? null);
 		this.cachedSeries = this.dataSeries;
 		this.cachedRevision = this.dataSeries?.revision;
 	}

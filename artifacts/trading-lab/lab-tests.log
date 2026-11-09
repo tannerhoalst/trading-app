@@ -1,0 +1,202 @@
+TAP version 13
+# Subtest: decimal precision is explicit and accounting closes exactly through partial close and reversal
+ok 1 - decimal precision is explicit and accounting closes exactly through partial close and reversal
+  ---
+  duration_ms: 1.478974
+  type: 'test'
+  ...
+# Subtest: funding signs, rounding and duplicate settlement identities are correct
+ok 2 - funding signs, rounding and duplicate settlement identities are correct
+  ---
+  duration_ms: 0.226139
+  type: 'test'
+  ...
+# Subtest: fixed-point ledger conserves cash under many partial round trips
+ok 3 - fixed-point ledger conserves cash under many partial round trips
+  ---
+  duration_ms: 4.99656
+  type: 'test'
+  ...
+# Subtest: live mode and leverage above full collateralization are rejected
+ok 4 - live mode and leverage above full collateralization are rejected
+  ---
+  duration_ms: 0.633586
+  type: 'test'
+  ...
+# Subtest: no fills can use the signal observation or precede decision, transport and acknowledgement
+ok 5 - no fills can use the signal observation or precede decision, transport and acknowledgement
+  ---
+  duration_ms: 2.908025
+  type: 'test'
+  ...
+# Subtest: partial fills consume bounded liquidity and IOC remainder is cancelled
+ok 6 - partial fills consume bounded liquidity and IOC remainder is cancelled
+  ---
+  duration_ms: 1.538635
+  type: 'test'
+  ...
+# Subtest: duplicate client IDs are idempotent; conflicting intent identities fail
+ok 7 - duplicate client IDs are idempotent; conflicting intent identities fail
+  ---
+  duration_ms: 1.019411
+  type: 'test'
+  ...
+# Subtest: cancellation races cannot fill before acknowledgement or after cancellation takes effect
+ok 8 - cancellation races cannot fill before acknowledgement or after cancellation takes effect
+  ---
+  duration_ms: 1.356928
+  type: 'test'
+  ...
+# Subtest: reduce-only emergency flatten cannot reverse inventory
+ok 9 - reduce-only emergency flatten cannot reverse inventory
+  ---
+  duration_ms: 1.235913
+  type: 'test'
+  ...
+# Subtest: unknown orders block resubmission until complete account reconciliation
+ok 10 - unknown orders block resubmission until complete account reconciliation
+  ---
+  duration_ms: 1.194436
+  type: 'test'
+  ...
+# Subtest: account or order mismatches latch risk and never silently overwrite accounting
+ok 11 - account or order mismatches latch risk and never silently overwrite accounting
+  ---
+  duration_ms: 0.967104
+  type: 'test'
+  ...
+# Subtest: daily loss and drawdown halt entries independently of model output
+ok 12 - daily loss and drawdown halt entries independently of model output
+  ---
+  duration_ms: 1.346768
+  type: 'test'
+  ...
+# Subtest: every exposure rule and health rule rejects independently
+ok 13 - every exposure rule and health rule rejects independently
+  ---
+  duration_ms: 3.285285
+  type: 'test'
+  ...
+# Subtest: future revisions and future quotes leave earlier decisions byte-identical
+ok 14 - future revisions and future quotes leave earlier decisions byte-identical
+  ---
+  duration_ms: 2.416202
+  type: 'test'
+  ...
+# Subtest: ineligible publications cannot execute and shadow records actual delayed decision time
+ok 15 - ineligible publications cannot execute and shadow records actual delayed decision time
+  ---
+  duration_ms: 1.290033
+  type: 'test'
+  ...
+# Subtest: stale underlying feeds are independently rejected even if publication claims eligibility
+ok 16 - stale underlying feeds are independently rejected even if publication claims eligibility
+  ---
+  duration_ms: 0.854425
+  type: 'test'
+  ...
+# Subtest: audit chain detects corruption, torn tails and competing writers
+ok 17 - audit chain detects corruption, torn tails and competing writers
+  ---
+  duration_ms: 1.627971
+  type: 'test'
+  ...
+# Subtest: complete replay, fees, orders and decisions reproduce byte-for-byte across independent runs and restart
+ok 18 - complete replay, fees, orders and decisions reproduce byte-for-byte across independent runs and restart
+  ---
+  duration_ms: 38.573733
+  type: 'test'
+  ...
+# Subtest: chronological folds purge overlapping labels, embargo boundaries and leave holdout unopened
+ok 19 - chronological folds purge overlapping labels, embargo boundaries and leave holdout unopened
+  ---
+  duration_ms: 25.63028
+  type: 'test'
+  ...
+# Subtest: ridge training is deterministic and contains no evaluation rows
+ok 20 - ridge training is deterministic and contains no evaluation rows
+  ---
+  duration_ms: 0.400002
+  type: 'test'
+  ...
+# Subtest: entry reservation includes all open orders and rate limits remain independent
+ok 21 - entry reservation includes all open orders and rate limits remain independent
+  ---
+  duration_ms: 1.59498
+  type: 'test'
+  ...
+# Subtest: an execution-price jump outside protection cancels instead of violating reserved exposure
+ok 22 - an execution-price jump outside protection cancels instead of violating reserved exposure
+  ---
+  duration_ms: 0.689108
+  type: 'test'
+  ...
+# Subtest: missing feeds, observation counts and finalized coverage cannot be hidden behind eligible=true
+ok 23 - missing feeds, observation counts and finalized coverage cannot be hidden behind eligible=true
+  ---
+  duration_ms: 2.374916
+  type: 'test'
+  ...
+# Subtest: audit metadata and UTF-8 records are protected by the same hash chain
+ok 24 - audit metadata and UTF-8 records are protected by the same hash chain
+  ---
+  duration_ms: 2.313201
+  type: 'test'
+  ...
+# Subtest: disk write failure produces no durable acknowledgement
+ok 25 - disk write failure produces no durable acknowledgement
+  ---
+  duration_ms: 0.350079
+  type: 'test'
+  ...
+# Subtest: cancel-all and disable remain latched across exact decision replay
+ok 26 - cancel-all and disable remain latched across exact decision replay
+  ---
+  duration_ms: 1.348763
+  type: 'test'
+  ...
+# Subtest: stale account snapshots cannot resolve a submission made after their timestamp
+ok 27 - stale account snapshots cannot resolve a submission made after their timestamp
+  ---
+  duration_ms: 0.672247
+  type: 'test'
+  ...
+# Subtest: trained model provenance prevents applying future training knowledge to an earlier decision
+ok 28 - trained model provenance prevents applying future training knowledge to an earlier decision
+  ---
+  duration_ms: 0.644485
+  type: 'test'
+  ...
+# Subtest: a complete shared-engine snapshot is admitted without a separate frontend feature implementation
+ok 29 - a complete shared-engine snapshot is admitted without a separate frontend feature implementation
+  ---
+  duration_ms: 45.544256
+  type: 'test'
+  ...
+# Subtest: flat-price labels have no directional signal while both directions retain trading costs
+ok 30 - flat-price labels have no directional signal while both directions retain trading costs
+  ---
+  duration_ms: 0.542747
+  type: 'test'
+  ...
+# Subtest: labels reject invalid horizons, stale quotes and entries after order expiry
+ok 31 - labels reject invalid horizons, stale quotes and entries after order expiry
+  ---
+  duration_ms: 0.959079
+  type: 'test'
+  ...
+# Subtest: SIGKILL after a durable submission replays exactly and creates no duplicate economic order
+ok 32 - SIGKILL after a durable submission replays exactly and creates no duplicate economic order
+  ---
+  duration_ms: 42.073947
+  type: 'test'
+  ...
+1..32
+# tests 32
+# suites 0
+# pass 32
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 152.433331

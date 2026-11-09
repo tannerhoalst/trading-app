@@ -39,7 +39,14 @@ pub(crate) fn parse_okx(
                     size
                 }
             });
-            if let Some(trade) = normalized_trade(
+            if !matches!(
+                item.get("side").and_then(Value::as_str),
+                Some("buy" | "sell")
+            ) {
+                updates.gaps.push((Venue::Okx, market));
+                continue;
+            }
+            if let Some(mut trade) = normalized_trade(
                 Venue::Okx,
                 market,
                 field_f64(item, "px"),
@@ -47,7 +54,15 @@ pub(crate) fn parse_okx(
                 item.get("side").and_then(Value::as_str) == Some("buy"),
                 field_u64(item, "ts"),
             ) {
+                trade.id = item.get("tradeId").and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+                trade.count = field_u64(item, "count").unwrap_or(1);
                 updates.trades.push(trade);
+            } else {
+                updates.gaps.push((Venue::Okx, market));
             }
         } else if channel == "open-interest" {
             if let (Some(oi), Some(timestamp)) = (field_f64(item, "oiCcy"), field_u64(item, "ts")) {

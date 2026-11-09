@@ -17,7 +17,9 @@ export interface OpenInterestOhlc {
 }
 
 export interface MarketBar extends Candle {
-	rollingCvd?: ReturnType<typeof import('../indicators/rollingCvd.js').rollingCvd>[number] | null;
+	candleRevision?: number;
+	tradeRevision?: number;
+	rollingCvd?: { score: number | null; partial: boolean } | null;
 	rollingBands?: {
 		vwap: number | null;
 		bandStd: number | null;
@@ -44,6 +46,7 @@ export interface MarketBar extends Candle {
 
 export type LivePatch = Partial<MarketBar> & Pick<MarketBar, 'time'>;
 export interface ChartChange {
-	kind: 'replace' | 'update';
+	kind: 'replace' | 'patch';
+	removed?: number[];
 	bars: MarketBar[];
 }

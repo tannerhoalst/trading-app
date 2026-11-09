@@ -1,0 +1,54 @@
+{
+  "passed": true,
+  "records": 146,
+  "audit_hash": "886a62aa3e1bf3ace3480d7c2c1117342294d052aa582cd4bd461fc0c35bbea0",
+  "report": {
+    "schema_version": 1,
+    "mode": "paper",
+    "model": {
+      "schema_version": 1,
+      "version": "benchmark-models-v1",
+      "name": "trend",
+      "threshold": 0.0005,
+      "weights": [
+        0,
+        1,
+        0,
+        0
+      ],
+      "training": null
+    },
+    "risk_version": "c0787f54d6aa617dd6f4feb6e8a09db0741903b73b47066764cfb87dccf212c5",
+    "decisions": 36,
+    "eligible": 36,
+    "blocked": 0,
+    "orders": 11,
+    "fills": 11,
+    "rejections": 0,
+    "turnover": "772.795530",
+    "max_drawdown": "0.101606",
+    "peak": "10001.856019",
+    "net_pnl": "1.853019",
+    "gross_pnl": "2.232390",
+    "ledger": {
+      "cash": "10001.550099",
+      "position": "-0.00100000",
+      "cost_basis": "70.385920",
+      "realized_pnl": "1.929470",
+      "unrealized_pnl": "0.302920",
+      "equity": "10001.853019",
+      "fees": "0.386403",
+      "funding": "0.007032",
+      "mark_price": "70083.000000"
+    },
+    "halted": null,
+    "disabled": false,
+    "unresolved_orders": [],
+    "pending_actions": 0,
+    "final_market_age_ms": 299400,
+    "flatten_requested": false,
+    "flatten_remaining": "0.00000000",
+    "autonomous_execution_enabled": false,
+    "assumptions": "Research parameters, not a verified exchange fee/filter schedule. Taker IOC only. Trade-derived quotes are a proxy, not recorded depth. No funded execution adapter."
+  }
+}

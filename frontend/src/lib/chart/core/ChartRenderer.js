@@ -174,7 +174,6 @@ export class ChartRenderer {
 			this.dataSeries.addBar(data);
 		}
 		this.timeScale.setData(this.dataSeries.bars);
-		this.invalidateCalculations();
 		this.updatePriceScale();
 		this.render();
 	}
@@ -182,10 +181,15 @@ export class ChartRenderer {
 	/**
 	 * Update existing candle (real-time updates)
 	 */
+	patchData(bars, removed) {
+		if (this.dataSeries.applyPatch(bars, removed)) this.timeScale.setData(this.dataSeries.bars);
+		this.updatePriceScale();
+		this.render();
+	}
+
 	updateCandle(bar) {
 		this.dataSeries.updateLastBar(bar);
 		this.timeScale.setData(this.dataSeries.bars);
-		this.invalidateCalculations();
 		this.updatePriceScale();
 		this.render();
 	}
@@ -301,6 +305,7 @@ export class ChartRenderer {
 
 	clearData() {
 		debug('[ChartRenderer] Clearing all data');
+		this.setFeatureOverlays(null, []);
 		this.dataSeries.clear();
 		this.timeScale.reset();
 		this.render();
@@ -330,9 +335,9 @@ export class ChartRenderer {
 		return () => this.renderListeners.delete(callback);
 	}
 
-	invalidateCalculations() {
-		this.sequentialVwapRenderer.cacheKey = null;
-		this.usSessionRangeRenderer.clear();
+	setFeatureOverlays(sequentialVwap, usSessionRanges) {
+		this.sequentialVwapRenderer.setSnapshot(sequentialVwap);
+		this.usSessionRangeRenderer.setRanges(usSessionRanges);
 	}
 
 	viewportChanged() {
@@ -495,8 +500,7 @@ export class ChartRenderer {
 					this.timeScale,
 					this.priceScale,
 					panel,
-					this.width - this.rightMargin,
-					{ revision: this.dataSeries.revision }
+					this.width - this.rightMargin
 				);
 			}
 

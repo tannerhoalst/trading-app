@@ -67,7 +67,7 @@ impl MarketAggregator {
             .collect()
     }
 
-    pub fn record_trade(&mut self, trade: NormalizedTrade) -> bool {
+    pub fn record_trade(&mut self, trade: &NormalizedTrade) -> bool {
         if !trade.is_valid() {
             return false;
         }
@@ -259,6 +259,8 @@ mod tests {
         timestamp_ms: u64,
     ) -> NormalizedTrade {
         NormalizedTrade {
+            id: None,
+            count: 1,
             venue,
             market,
             price,
@@ -341,7 +343,7 @@ mod tests {
         let now = 1_000_000;
         let mut aggregate = MarketAggregator::new(15, 120);
         for venue in Venue::ALL {
-            assert!(aggregate.record_trade(trade(venue, MarketKind::Spot, 100.0, 1.0, now)));
+            assert!(aggregate.record_trade(&trade(venue, MarketKind::Spot, 100.0, 1.0, now)));
             assert!(aggregate.update_perpetual_price(venue, 101.0, now));
             assert!(aggregate.update_open_interest(venue, 10.0, now));
         }
@@ -357,8 +359,8 @@ mod tests {
     fn perpetual_prices_use_oi_instead_of_cross_venue_volume() {
         let now = 1_000_000;
         let mut aggregate = MarketAggregator::new(15, 120);
-        assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
-        assert!(aggregate.record_trade(trade(Venue::Bybit, MarketKind::Spot, 110.0, 999.0, now)));
+        assert!(aggregate.record_trade(&trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
+        assert!(aggregate.record_trade(&trade(Venue::Bybit, MarketKind::Spot, 110.0, 999.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 104.0, now));
         assert!(aggregate.update_open_interest(Venue::Binance, 1.0, now));
         assert!(aggregate.update_perpetual_price(Venue::Bybit, 108.0, now));
@@ -394,7 +396,7 @@ mod tests {
         let mut aggregate = MarketAggregator::new(10, 10);
         let old = 1_000_000;
         let now = old + 20_000;
-        assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
+        assert!(aggregate.record_trade(&trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 101.0, old));
         assert!(aggregate.update_open_interest(Venue::Binance, 10.0, old));
         assert!(aggregate.snapshot(now).is_none());
@@ -404,7 +406,7 @@ mod tests {
     fn profile_uses_only_open_interest_with_a_fresh_venue_price() {
         let now = 1_000_000;
         let mut aggregate = MarketAggregator::new(15, 120);
-        assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
+        assert!(aggregate.record_trade(&trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 101.0, now));
         assert!(aggregate.update_open_interest(Venue::Binance, 10.0, now));
         assert!(aggregate.update_open_interest(Venue::Bybit, 20.0, now));
@@ -434,7 +436,7 @@ mod tests {
         let observed_at = 1_000_000;
         let now = observed_at + 20_000;
         let mut aggregate = MarketAggregator::new(15, 120);
-        assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
+        assert!(aggregate.record_trade(&trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, now)));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 101.0, now));
         assert!(aggregate.update_open_interest(Venue::Binance, 10.0, observed_at));
 
@@ -450,9 +452,15 @@ mod tests {
         let mut aggregate = MarketAggregator::new(15, 120);
         assert!(aggregate.update_open_interest(Venue::Binance, 100.0, 2_000));
         assert!(!aggregate.update_open_interest(Venue::Binance, 50.0, 1_000));
-        assert!(aggregate.record_trade(trade(Venue::Binance, MarketKind::Spot, 100.0, 1.0, 2_000)));
+        assert!(aggregate.record_trade(&trade(
+            Venue::Binance,
+            MarketKind::Spot,
+            100.0,
+            1.0,
+            2_000
+        )));
         assert!(aggregate.update_perpetual_price(Venue::Binance, 101.0, 2_000));
-        assert!(aggregate.record_trade(trade(
+        assert!(aggregate.record_trade(&trade(
             Venue::Binance,
             MarketKind::Perpetual,
             99.0,
@@ -482,7 +490,9 @@ mod availability_tests {
         assert!(feeds
             .iter()
             .all(|feed| !feed.perpetual_fresh && feed.open_interest_age_ms.is_none()));
-        aggregate.record_trade(NormalizedTrade {
+        aggregate.record_trade(&NormalizedTrade {
+            id: None,
+            count: 1,
             venue: Venue::Binance,
             market: MarketKind::Spot,
             price: 100.0,

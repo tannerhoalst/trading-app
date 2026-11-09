@@ -20,7 +20,11 @@ pub(crate) fn parse_bybit(
             if item.get("s").and_then(Value::as_str) != Some(instrument.symbol()) {
                 continue;
             }
-            if let Some(trade) = normalized_trade(
+            if !matches!(item.get("S").and_then(Value::as_str), Some("Buy" | "Sell")) {
+                updates.gaps.push((Venue::Bybit, market));
+                continue;
+            }
+            if let Some(mut trade) = normalized_trade(
                 Venue::Bybit,
                 market,
                 field_f64(item, "p"),
@@ -28,7 +32,14 @@ pub(crate) fn parse_bybit(
                 item.get("S").and_then(Value::as_str) == Some("Buy"),
                 field_u64(item, "T"),
             ) {
+                trade.id = item.get("i").and_then(|v| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
                 updates.trades.push(trade);
+            } else {
+                updates.gaps.push((Venue::Bybit, market));
             }
         }
     } else if topic == format!("tickers.{}", instrument.symbol())

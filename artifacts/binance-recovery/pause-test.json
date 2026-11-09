@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "scenario": "SIGSTOP monitor for 16 seconds, SIGCONT; live collector untouched",
+  "monitor_exit_code": 1,
+  "detected_failures": [
+    "sampling_gap_exceeded"
+  ],
+  "report": "/mnt/vrdata/trading-app/logs/acceptance/binance-recovery-v3-pause-test/report.json"
+}

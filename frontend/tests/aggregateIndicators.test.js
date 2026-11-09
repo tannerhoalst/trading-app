@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
 import { TapeSpeedRenderer } from '../src/lib/chart/renderers/TapeSpeedRenderer.js';
-import { fundingMetricsToBar } from '../src/lib/market/protocol.js';
+import { fundingMetricsToBar } from '../../packages/market-features/protocol.js';
 import { ChartRenderer } from '../src/lib/chart/core/ChartRenderer.js';
 test('open interest line scales to verified closing values rather than intrabar extrema', () => {
 	const indicator = new OpenInterestCvdRenderer();

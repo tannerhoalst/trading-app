@@ -149,6 +149,7 @@ pub(super) async fn fetch_open_interest_history(
                         .filter(|notional| notional.is_finite() && *notional > 0.0)
                         .map(|notional| notional / value);
                     batch_samples.push(OpenInterestSample {
+                        received_at_ms: current_unix_time(),
                         value,
                         price: price.filter(|_| value > 0.0),
                         timestamp_ms: item.timestamp,

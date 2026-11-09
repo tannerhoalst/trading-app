@@ -1,0 +1,207 @@
+{
+  "passed": false,
+  "frozen_fixture": true,
+  "responsive_clients": 4,
+  "non_reading_tcp_clients": 2,
+  "duration_seconds": 30,
+  "clients": [
+    {
+      "timeframe": "1m",
+      "frames": 29,
+      "snapshots": 1,
+      "deltas": 28,
+      "max_bytes": 7619548,
+      "max_age_ms": 142,
+      "revision": 29,
+      "epoch": "6da778103d3c1ecf5ec6c360f9c84969412c17d85b8bd867bb9a3b30c74cc915"
+    },
+    {
+      "timeframe": "1m",
+      "frames": 29,
+      "snapshots": 1,
+      "deltas": 28,
+      "max_bytes": 7619548,
+      "max_age_ms": 146,
+      "revision": 29,
+      "epoch": "6da778103d3c1ecf5ec6c360f9c84969412c17d85b8bd867bb9a3b30c74cc915"
+    },
+    {
+      "timeframe": "5m",
+      "frames": 30,
+      "snapshots": 1,
+      "deltas": 29,
+      "max_bytes": 1545116,
+      "max_age_ms": 98,
+      "revision": 30,
+      "epoch": "6da778103d3c1ecf5ec6c360f9c84969412c17d85b8bd867bb9a3b30c74cc915"
+    },
+    {
+      "timeframe": "15m",
+      "frames": 29,
+      "snapshots": 1,
+      "deltas": 28,
+      "max_bytes": 493942,
+      "max_age_ms": 6,
+      "revision": 29,
+      "epoch": "6da778103d3c1ecf5ec6c360f9c84969412c17d85b8bd867bb9a3b30c74cc915"
+    }
+  ],
+  "send_timeouts": 2,
+  "max_minute_stall_ms": 30079,
+  "backend_rss_before": 240496640,
+  "backend_rss_peak": 759447552,
+  "backend_rss_growth": 518950912,
+  "samples": [
+    {
+      "elapsed_ms": 1003,
+      "rss_bytes": 240832512,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 2006,
+      "rss_bytes": 384286720,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 3009,
+      "rss_bytes": 434774016,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 4012,
+      "rss_bytes": 501534720,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 5013,
+      "rss_bytes": 531566592,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 6017,
+      "rss_bytes": 580124672,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 7020,
+      "rss_bytes": 609988608,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 8023,
+      "rss_bytes": 617070592,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 9026,
+      "rss_bytes": 638664704,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 10028,
+      "rss_bytes": 651792384,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 11031,
+      "rss_bytes": 651796480,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 12033,
+      "rss_bytes": 651800576,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 13035,
+      "rss_bytes": 676028416,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 14038,
+      "rss_bytes": 676790272,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 15040,
+      "rss_bytes": 678666240,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 16043,
+      "rss_bytes": 699523072,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 17046,
+      "rss_bytes": 707309568,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 18049,
+      "rss_bytes": 707309568,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 19052,
+      "rss_bytes": 722227200,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 20054,
+      "rss_bytes": 722743296,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 21056,
+      "rss_bytes": 722767872,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 22059,
+      "rss_bytes": 722767872,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 23061,
+      "rss_bytes": 723611648,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 24064,
+      "rss_bytes": 723611648,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 25066,
+      "rss_bytes": 758218752,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 26068,
+      "rss_bytes": 758226944,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 27070,
+      "rss_bytes": 758644736,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 28073,
+      "rss_bytes": 758644736,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 29077,
+      "rss_bytes": 758644736,
+      "revision": 28858
+    },
+    {
+      "elapsed_ms": 30079,
+      "rss_bytes": 759447552,
+      "revision": 28858
+    }
+  ],
+  "feature_artifact_sha256": "7627ab211af74598dbe2c9e47e9d484ce7707bacc0f6c65263691428345bede1"
+}

@@ -1,0 +1,732 @@
+npm notice run bitcoin-market-observatory-ui@0.1.0 test
+npm notice run node --test tests/*.test.js
+TAP version 13
+# Subtest: open interest line scales to verified closing values rather than intrabar extrema
+ok 1 - open interest line scales to verified closing values rather than intrabar extrema
+  ---
+  duration_ms: 0.746199
+  type: 'test'
+  ...
+# Subtest: CVD omits background guides
+ok 2 - CVD omits background guides
+  ---
+  duration_ms: 0.130751
+  type: 'test'
+  ...
+# Subtest: obsolete derivative fields are ignored while funding survives
+ok 3 - obsolete derivative fields are ignored while funding survives
+  ---
+  duration_ms: 0.401933
+  type: 'test'
+  ...
+# Subtest: four panes cover the canvas without overlaps
+ok 4 - four panes cover the canvas without overlaps
+  ---
+  duration_ms: 0.137524
+  type: 'test'
+  ...
+# Subtest: tape speed draws a orange physical-pixel line and breaks across unavailable counts
+ok 5 - tape speed draws a orange physical-pixel line and breaks across unavailable counts
+  ---
+  duration_ms: 0.314652
+  type: 'test'
+  ...
+# Subtest: price ticks exclude arbitrary visible extrema beside rounded ticks
+ok 6 - price ticks exclude arbitrary visible extrema beside rounded ticks
+  ---
+  duration_ms: 0.800759
+  type: 'test'
+  ...
+# Subtest: a narrow range still receives one legible interior tick
+ok 7 - a narrow range still receives one legible interior tick
+  ---
+  duration_ms: 0.087772
+  type: 'test'
+  ...
+# Subtest: small indicator axes omit edge, crowded, and live-badge labels
+ok 8 - small indicator axes omit edge, crowded, and live-badge labels
+  ---
+  duration_ms: 0.18947
+  type: 'test'
+  ...
+# Subtest: candles use filled white up bodies and gray down bodies with matching wicks
+ok 9 - candles use filled white up bodies and gray down bodies with matching wicks
+  ---
+  duration_ms: 0.485627
+  type: 'test'
+  ...
+# Subtest: renderer fills white and gray bodies and draws matching thin wicks and white dojis
+ok 10 - renderer fills white and gray bodies and draws matching thin wicks and white dojis
+  ---
+  duration_ms: 0.816598
+  type: 'test'
+  ...
+# Subtest: new candles stay visible while following live, including retention at capacity
+ok 11 - new candles stay visible while following live, including retention at capacity
+  ---
+  duration_ms: 4.846374
+  type: 'test'
+  ...
+# Subtest: panned history preserves its timestamp anchor across prepends and trimming
+ok 12 - panned history preserves its timestamp anchor across prepends and trimming
+  ---
+  duration_ms: 2.876274
+  type: 'test'
+  ...
+# Subtest: pan and zoom recompute the price scale without waiting for a market event
+ok 13 - pan and zoom recompute the price scale without waiting for a market event
+  ---
+  duration_ms: 1.037598
+  type: 'test'
+  ...
+# Subtest: wheel and reset interaction delegate to the viewport API
+ok 14 - wheel and reset interaction delegate to the viewport API
+  ---
+  duration_ms: 1.05552
+  type: 'test'
+  ...
+# Subtest: authoritative candle corrections can shrink the stored high and raise its low
+ok 15 - authoritative candle corrections can shrink the stored high and raise its low
+  ---
+  duration_ms: 1.119708
+  type: 'test'
+  ...
+# Subtest: live following advances the range as a growing series receives new candles
+ok 16 - live following advances the range as a growing series receives new candles
+  ---
+  duration_ms: 1.96417
+  type: 'test'
+  ...
+# Subtest: enabled outer bands fit with padding and follow the visible window and live changes
+ok 17 - enabled outer bands fit with padding and follow the visible window and live changes
+  ---
+  duration_ms: 3.97782
+  type: 'test'
+  ...
+# Subtest: unavailable and invalid deviation bands cannot distort the price scale
+ok 18 - unavailable and invalid deviation bands cannot distort the price scale
+  ---
+  duration_ms: 1.865176
+  type: 'test'
+  ...
+# Subtest: price scale converts a cursor Y coordinate back to the displayed BTC price
+ok 19 - price scale converts a cursor Y coordinate back to the displayed BTC price
+  ---
+  duration_ms: 0.715803
+  type: 'test'
+  ...
+# Subtest: open-interest cursor uses the visible raw BTC axis
+ok 20 - open-interest cursor uses the visible raw BTC axis
+  ---
+  duration_ms: 0.576355
+  type: 'test'
+  ...
+# Subtest: signed-flow axis remains centered around zero
+ok 21 - signed-flow axis remains centered around zero
+  ---
+  duration_ms: 0.787145
+  type: 'test'
+  ...
+# Subtest: CVD line direction follows the interval change, not the cumulative sign
+ok 22 - CVD line direction follows the interval change, not the cumulative sign
+  ---
+  duration_ms: 0.12437
+  type: 'test'
+  ...
+# Subtest: same-sign scores preserve center brightness and hold the outer half-candle colors
+ok 23 - same-sign scores preserve center brightness and hold the outer half-candle colors
+  ---
+  duration_ms: 1.076309
+  type: 'test'
+  ...
+# Subtest: red/cyan transitions preserve the whole neutral interval instead of only a zero crossing
+ok 24 - red/cyan transitions preserve the whole neutral interval instead of only a zero crossing
+  ---
+  duration_ms: 0.797022
+  type: 'test'
+  ...
+# Subtest: neutral centers and same-sign transitions stay black up to the one-sigma threshold
+ok 25 - neutral centers and same-sign transitions stay black up to the one-sigma threshold
+  ---
+  duration_ms: 0.44366
+  type: 'test'
+  ...
+# Subtest: zero scores are neutral observations; unavailable candles leave their entire slot empty
+ok 26 - zero scores are neutral observations; unavailable candles leave their entire slot empty
+  ---
+  duration_ms: 0.155618
+  type: 'test'
+  ...
+# Subtest: viewport edges use neighboring candle centers for the same blend as the full chart
+ok 27 - viewport edges use neighboring candle centers for the same blend as the full chart
+  ---
+  duration_ms: 0.191103
+  type: 'test'
+  ...
+# Subtest: compatible npm and Cargo updates queue native auto-merge behind required checks
+ok 28 - compatible npm and Cargo updates queue native auto-merge behind required checks
+  ---
+  duration_ms: 1.041625
+  type: 'test'
+  ...
+# Subtest: auto-merge remains off without strict required checks or repository opt-in
+ok 29 - auto-merge remains off without strict required checks or repository opt-in
+  ---
+  duration_ms: 0.750347
+  type: 'test'
+  ...
+# Subtest: manual-review changes disable previously queued auto-merge
+ok 30 - manual-review changes disable previously queued auto-merge
+  ---
+  duration_ms: 0.456434
+  type: 'test'
+  ...
+# Subtest: stale workflow events cannot queue merges, and privileged workflow never checks out PR code
+ok 31 - stale workflow events cannot queue merges, and privileged workflow never checks out PR code
+  ---
+  duration_ms: 0.188528
+  type: 'test'
+  ...
+# Subtest: production UI has no feature engine imports or calculation fallbacks
+ok 32 - production UI has no feature engine imports or calculation fallbacks
+  ---
+  duration_ms: 13.031247
+  type: 'test'
+  ...
+# Subtest: funding keeps zero visible and preserves percentage conversion
+ok 33 - funding keeps zero visible and preserves percentage conversion
+  ---
+  duration_ms: 1.209635
+  type: 'test'
+  ...
+# Subtest: funding changes green to red exactly at zero and breaks at missing values
+ok 34 - funding changes green to red exactly at zero and breaks at missing values
+  ---
+  duration_ms: 0.395381
+  type: 'test'
+  ...
+# Subtest: server funding uses closing estimates and preserves missing observations
+ok 35 - server funding uses closing estimates and preserves missing observations
+  ---
+  duration_ms: 7.552765
+  type: 'test'
+  ...
+# Subtest: display patches retain series and score arrays until the time structure changes
+ok 36 - display patches retain series and score arrays until the time structure changes
+  ---
+  duration_ms: 45.32655
+  type: 'test'
+  ...
+# Subtest: parses schema v18 and rejects malformed or older messages
+ok 37 - parses schema v18 and rejects malformed or older messages
+  ---
+  duration_ms: 0.810728
+  type: 'test'
+  ...
+# Subtest: historical rows expose only active aggregate indicators
+ok 38 - historical rows expose only active aggregate indicators
+  ---
+  duration_ms: 0.337804
+  type: 'test'
+  ...
+# Subtest: client owns inbound message parsing
+ok 39 - client owns inbound message parsing
+  ---
+  duration_ms: 0.328988
+  type: 'test'
+  ...
+# Subtest: accepts aggregate BTC open-interest profiles
+ok 40 - accepts aggregate BTC open-interest profiles
+  ---
+  duration_ms: 0.177558
+  type: 'test'
+  ...
+# Subtest: accepts the sampled archive profile without mislabelling it as complete history
+ok 41 - accepts the sampled archive profile without mislabelling it as complete history
+  ---
+  duration_ms: 0.140069
+  type: 'test'
+  ...
+# Subtest: replacing or disposing a socket detaches its callbacks and cancels reconnects
+ok 42 - replacing or disposing a socket detaches its callbacks and cancels reconnects
+  ---
+  duration_ms: 0.176286
+  type: 'test'
+  ...
+# Subtest: a market-specific connection rejects the wrong symbol and stale socket events
+ok 43 - a market-specific connection rejects the wrong symbol and stale socket events
+  ---
+  duration_ms: 0.302258
+  type: 'test'
+  ...
+# Subtest: queued events and retries cannot change a replacement connection or restart a stopped client
+ok 44 - queued events and retries cannot change a replacement connection or restart a stopped client
+  ---
+  duration_ms: 0.471742
+  type: 'test'
+  ...
+# Subtest: constructor failures retry once and explicit stop prevents further retries
+ok 45 - constructor failures retry once and explicit stop prevents further retries
+  ---
+  duration_ms: 0.283013
+  type: 'test'
+  ...
+# Subtest: consumer callbacks can stop or replace a connection without the old transition continuing
+ok 46 - consumer callbacks can stop or replace a connection without the old transition continuing
+  ---
+  duration_ms: 0.295025
+  type: 'test'
+  ...
+# Subtest: silent feature stalls expire even while control messages continue, and old timers cannot close a replacement
+ok 47 - silent feature stalls expire even while control messages continue, and old timers cannot close a replacement
+  ---
+  duration_ms: 0.186204
+  type: 'test'
+  ...
+# Subtest: a queued inactivity callback cannot close a connection refreshed by a newer feature
+ok 48 - a queued inactivity callback cannot close a connection refreshed by a newer feature
+  ---
+  duration_ms: 0.130952
+  type: 'test'
+  ...
+# Subtest: display preserves supplied features without deriving them from prices or volume
+ok 49 - display preserves supplied features without deriving them from prices or volume
+  ---
+  duration_ms: 1.364751
+  type: 'test'
+  ...
+# Subtest: corrections replace entire computed rows and overlays atomically, even shrinking values
+ok 50 - corrections replace entire computed rows and overlays atomically, even shrinking values
+  ---
+  duration_ms: 0.245233
+  type: 'test'
+  ...
+# Subtest: missing revisions fail closed; a full snapshot recovers a coalesced watch update
+ok 51 - missing revisions fail closed; a full snapshot recovers a coalesced watch update
+  ---
+  duration_ms: 0.367099
+  type: 'test'
+  ...
+# Subtest: rapid A/B/A changes reject queued outputs from earlier subscriptions
+ok 52 - rapid A/B/A changes reject queued outputs from earlier subscriptions
+  ---
+  duration_ms: 0.193898
+  type: 'test'
+  ...
+# Subtest: reconnect accepts a fresh epoch and prevents cross-epoch deltas
+ok 53 - reconnect accepts a fresh epoch and prevents cross-epoch deltas
+  ---
+  duration_ms: 0.306175
+  type: 'test'
+  ...
+# Subtest: malformed bars, schema changes, and invalid overlay indices cannot partially mutate state
+ok 54 - malformed bars, schema changes, and invalid overlay indices cannot partially mutate state
+  ---
+  duration_ms: 0.843809
+  type: 'test'
+  ...
+# Subtest: retention removals and upserts preserve sorted bars and explicit missing features
+ok 55 - retention removals and upserts preserve sorted bars and explicit missing features
+  ---
+  duration_ms: 0.193868
+  type: 'test'
+  ...
+# Subtest: renderer never computes a missing CVD value as a fallback
+ok 56 - renderer never computes a missing CVD value as a fallback
+  ---
+  duration_ms: 0.212022
+  type: 'test'
+  ...
+# Subtest: ordinary patches preserve untouched row identity and return only changed bars
+ok 57 - ordinary patches preserve untouched row identity and return only changed bars
+  ---
+  duration_ms: 0.235625
+  type: 'test'
+  ...
+# Subtest: groups rounded integers every three digits
+ok 58 - groups rounded integers every three digits
+  ---
+  duration_ms: 0.587596
+  type: 'test'
+  ...
+# Subtest: renders non-finite values as zero
+ok 59 - renders non-finite values as zero
+  ---
+  duration_ms: 0.089706
+  type: 'test'
+  ...
+# Subtest: OI OHLC survives history, chart storage, live corrections and larger timeframes
+ok 60 - OI OHLC survives history, chart storage, live corrections and larger timeframes
+  ---
+  duration_ms: 1.587753
+  type: 'test'
+  ...
+# Subtest: unverified old candles and missing minutes cannot create extrema in larger OI candles
+ok 61 - unverified old candles and missing minutes cannot create extrema in larger OI candles
+  ---
+  duration_ms: 1.111885
+  type: 'test'
+  ...
+# Subtest: OI line breaks at missing/unverified samples and remains one physical pixel on HiDPI
+ok 62 - OI line breaks at missing/unverified samples and remains one physical pixel on HiDPI
+  ---
+  duration_ms: 0.61721
+  type: 'test'
+  ...
+# Subtest: OI profile uses uniform green/red opacity regardless of value-area membership
+ok 63 - OI profile uses uniform green/red opacity regardless of value-area membership
+  ---
+  duration_ms: 0.839341
+  type: 'test'
+  ...
+# Subtest: rolling bands use volume-weighted HLC3 with the same inner/outer multipliers
+ok 64 - rolling bands use volume-weighted HLC3 with the same inner/outer multipliers
+  ---
+  duration_ms: 2.092577
+  type: 'test'
+  ...
+# Subtest: exactly the latest 1440 candles remain and width contracts when old volatility expires
+ok 65 - exactly the latest 1440 candles remain and width contracts when old volatility expires
+  ---
+  duration_ms: 9.203325
+  type: 'test'
+  ...
+# Subtest: live replacements replace volume and price without advancing or double-counting the window
+ok 66 - live replacements replace volume and price without advancing or double-counting the window
+  ---
+  duration_ms: 0.823191
+  type: 'test'
+  ...
+# Subtest: rolling bands continue across Monday without resetting
+ok 67 - rolling bands continue across Monday without resetting
+  ---
+  duration_ms: 0.814916
+  type: 'test'
+  ...
+# Subtest: zero-volume and invalid slots cannot create weight and their partial flag expires
+ok 68 - zero-volume and invalid slots cannot create weight and their partial flag expires
+  ---
+  duration_ms: 0.127665
+  type: 'test'
+  ...
+# Subtest: tree summaries agree with a direct two-pass calculation after many evictions
+ok 69 - tree summaries agree with a direct two-pass calculation after many evictions
+  ---
+  duration_ms: 13.566998
+  type: 'test'
+  ...
+# Subtest: tiny dispersion at a large price stays numerically stable
+ok 70 - tiny dispersion at a large price stays numerically stable
+  ---
+  duration_ms: 0.35175
+  type: 'test'
+  ...
+# Subtest: server aggregates before rolling calculations on each timeframe
+ok 71 - server aggregates before rolling calculations on each timeframe
+  ---
+  duration_ms: 1.251062
+  type: 'test'
+  ...
+# Subtest: server corrections replace dependent features and chart storage preserves them
+ok 72 - server corrections replace dependent features and chart storage preserves them
+  ---
+  duration_ms: 1.9536
+  type: 'test'
+  ...
+# Subtest: readiness counts traded samples, rejects partial inputs and does not advance on live replacements
+ok 73 - readiness counts traded samples, rejects partial inputs and does not advance on live replacements
+  ---
+  duration_ms: 3.361782
+  type: 'test'
+  ...
+# Subtest: missing band values break paths instead of connecting across the gap
+ok 74 - missing band values break paths instead of connecting across the gap
+  ---
+  duration_ms: 0.974982
+  type: 'test'
+  ...
+# Subtest: latest guide sits three candles ahead with four signed percentages relative to VWAP
+ok 75 - latest guide sits three candles ahead with four signed percentages relative to VWAP
+  ---
+  duration_ms: 0.657976
+  type: 'test'
+  ...
+# Subtest: rolling paths cross calendar resets but still break at unavailable observations
+ok 76 - rolling paths cross calendar resets but still break at unavailable observations
+  ---
+  duration_ms: 0.175254
+  type: 'test'
+  ...
+# Subtest: short history uses all observed cumulative values without a calendar cutoff
+ok 77 - short history uses all observed cumulative values without a calendar cutoff
+  ---
+  duration_ms: 0.926172
+  type: 'test'
+  ...
+# Subtest: distribution observations expire after exactly 1440 candles on every selectable timeframe
+ok 78 - distribution observations expire after exactly 1440 candles on every selectable timeframe
+  ---
+  duration_ms: 6.399124
+  type: 'test'
+  ...
+# Subtest: missing candle slots count toward expiry without inventing imbalance observations
+ok 79 - missing candle slots count toward expiry without inventing imbalance observations
+  ---
+  duration_ms: 1.098871
+  type: 'test'
+  ...
+# Subtest: flat paths, one-sided paths, and subdued background opacity
+ok 80 - flat paths, one-sided paths, and subdued background opacity
+  ---
+  duration_ms: 0.22162
+  type: 'test'
+  ...
+# Subtest: matches independently computed cumulative imbalance distribution through expiry and gaps
+ok 81 - matches independently computed cumulative imbalance distribution through expiry and gaps
+  ---
+  duration_ms: 129.082897
+  type: 'test'
+  ...
+# Subtest: live replacements are idempotent and future extremes never recolor earlier candles
+ok 82 - live replacements are idempotent and future extremes never recolor earlier candles
+  ---
+  duration_ms: 0.881128
+  type: 'test'
+  ...
+# Subtest: short and partial history scores immediately using available deltas across gaps
+ok 83 - short and partial history scores immediately using available deltas across gaps
+  ---
+  duration_ms: 0.116866
+  type: 'test'
+  ...
+# Subtest: gradient background fills the panel height before the thin white OI line
+ok 84 - gradient background fills the panel height before the thin white OI line
+  ---
+  duration_ms: 0.745087
+  type: 'test'
+  ...
+# Subtest: CVD coverage counts expire missing and partial samples without claiming complete warmup
+ok 85 - CVD coverage counts expire missing and partial samples without claiming complete warmup
+  ---
+  duration_ms: 0.262575
+  type: 'test'
+  ...
+# Subtest: brightness uses actual z-scores without normalizing to the largest observation
+ok 86 - brightness uses actual z-scores without normalizing to the largest observation
+  ---
+  duration_ms: 0.310654
+  type: 'test'
+  ...
+# Subtest: large cumulative offsets and expired outliers retain finite centered moments
+ok 87 - large cumulative offsets and expired outliers retain finite centered moments
+  ---
+  duration_ms: 0.187707
+  type: 'test'
+  ...
+# Subtest: line sources remain volume-weighted high/mid and mid/low
+ok 88 - line sources remain volume-weighted high/mid and mid/low
+  ---
+  duration_ms: 6.760812
+  type: 'test'
+  ...
+# Subtest: wicks trigger beyond both the outer band and previous VWAP; touching the band does not
+ok 89 - wicks trigger beyond both the outer band and previous VWAP; touching the band does not
+  ---
+  duration_ms: 0.477463
+  type: 'test'
+  ...
+# Subtest: outer-band excursions cannot restart on the wrong side of the previous VWAP
+ok 90 - outer-band excursions cannot restart on the wrong side of the previous VWAP
+  ---
+  duration_ms: 0.697599
+  type: 'test'
+  ...
+# Subtest: a whole outside run retains its wick extreme, including non-record intervening candles and ties
+ok 91 - a whole outside run retains its wick extreme, including non-record intervening candles and ties
+  ---
+  duration_ms: 0.356418
+  type: 'test'
+  ...
+# Subtest: the previous line extends through the group and is not replaced as the comparison baseline
+ok 92 - the previous line extends through the group and is not replaced as the comparison baseline
+  ---
+  duration_ms: 0.415157
+  type: 'test'
+  ...
+# Subtest: an initially rejected run can qualify at a later new wick extreme
+ok 93 - an initially rejected run can qualify at a later new wick extreme
+  ---
+  duration_ms: 0.209568
+  type: 'test'
+  ...
+# Subtest: the first mature candle can begin an excursion whose seed follows the wick extreme
+ok 94 - the first mature candle can begin an excursion whose seed follows the wick extreme
+  ---
+  duration_ms: 0.254099
+  type: 'test'
+  ...
+# Subtest: live groups stay provisional until the first inside candle closes and corrections can withdraw an anchor
+ok 95 - live groups stay provisional until the first inside candle closes and corrections can withdraw an anchor
+  ---
+  duration_ms: 0.17294
+  type: 'test'
+  ...
+# Subtest: moving bands, not old percentage-distance records, determine qualification
+ok 96 - moving bands, not old percentage-distance records, determine qualification
+  ---
+  duration_ms: 0.251214
+  type: 'test'
+  ...
+# Subtest: unready or invalid bands cannot seed or restart, but existing VWAPs keep accumulating
+ok 97 - unready or invalid bands cannot seed or restart, but existing VWAPs keep accumulating
+  ---
+  duration_ms: 0.394098
+  type: 'test'
+  ...
+# Subtest: invalid OHLC, placeholders, and zero volume break paths and groups before reseeding
+ok 98 - invalid OHLC, placeholders, and zero volume break paths and groups before reseeding
+  ---
+  duration_ms: 0.227851
+  type: 'test'
+  ...
+# Subtest: a wide wick candle can start independent excursions on both sides without overlapping lines
+ok 99 - a wide wick candle can start independent excursions on both sides without overlapping lines
+  ---
+  duration_ms: 0.136232
+  type: 'test'
+  ...
+# Subtest: visibility keeps the 72-candle minimum with an active global wick-extreme exception
+ok 100 - visibility keeps the 72-candle minimum with an active global wick-extreme exception
+  ---
+  duration_ms: 0.433411
+  type: 'test'
+  ...
+# Subtest: prefix replay sees only known wick extremes and price-unit scaling preserves anchors
+ok 101 - prefix replay sees only known wick extremes and price-unit scaling preserves anchors
+  ---
+  duration_ms: 0.908529
+  type: 'test'
+  ...
+# Subtest: startup extremes cannot participate before the full rolling window is ready
+ok 102 - startup extremes cannot participate before the full rolling window is ready
+  ---
+  duration_ms: 9.725751
+  type: 'test'
+  ...
+# Subtest: fourteen days warm selected 5m bands but not a 15m window
+ok 103 - fourteen days warm selected 5m bands but not a 15m window
+  ---
+  duration_ms: 48.17323
+  type: 'test'
+  ...
+# Subtest: renderer puts provisional wick-extreme circles outside wicks and fills them after group confirmation
+ok 104 - renderer puts provisional wick-extreme circles outside wicks and fills them after group confirmation
+  ---
+  duration_ms: 0.572908
+  type: 'test'
+  ...
+# Subtest: dashboard defaults to five-minute candles
+ok 105 - dashboard defaults to five-minute candles
+  ---
+  duration_ms: 0.63856
+  type: 'test'
+  ...
+# Subtest: aggregation uses closing aggregate indicator observations
+ok 106 - aggregation uses closing aggregate indicator observations
+  ---
+  duration_ms: 0.9037
+  type: 'test'
+  ...
+# Subtest: converts epoch seconds to milliseconds
+ok 107 - converts epoch seconds to milliseconds
+  ---
+  duration_ms: 0.450713
+  type: 'test'
+  ...
+# Subtest: preserves epoch milliseconds
+ok 108 - preserves epoch milliseconds
+  ---
+  duration_ms: 0.109132
+  type: 'test'
+  ...
+# Subtest: rejects invalid timestamps
+ok 109 - rejects invalid timestamps
+  ---
+  duration_ms: 0.218944
+  type: 'test'
+  ...
+# Subtest: assigns each regional session and overlap on a summer date
+ok 110 - assigns each regional session and overlap on a summer date
+  ---
+  duration_ms: 0.645041
+  type: 'test'
+  ...
+# Subtest: moves London and New York UTC boundaries with daylight saving time
+ok 111 - moves London and New York UTC boundaries with daylight saving time
+  ---
+  duration_ms: 0.179432
+  type: 'test'
+  ...
+# Subtest: colors candles from their UTC timestamp
+ok 112 - colors candles from their UTC timestamp
+  ---
+  duration_ms: 0.107749
+  type: 'test'
+  ...
+# Subtest: rejects invalid session inputs
+ok 113 - rejects invalid session inputs
+  ---
+  duration_ms: 0.289425
+  type: 'test'
+  ...
+# Subtest: uses the open-interest cyan hue for the session range box
+ok 114 - uses the open-interest cyan hue for the session range box
+  ---
+  duration_ms: 0.489866
+  type: 'test'
+  ...
+# Subtest: uses America/New_York cash hours on both sides of daylight-saving time
+ok 115 - uses America/New_York cash hours on both sides of daylight-saving time
+  ---
+  duration_ms: 0.198768
+  type: 'test'
+  ...
+# Subtest: excludes weekends and premarket candles
+ok 116 - excludes weekends and premarket candles
+  ---
+  duration_ms: 0.603575
+  type: 'test'
+  ...
+# Subtest: uses only in-session candles to calculate the observed rectangle
+ok 117 - uses only in-session candles to calculate the observed rectangle
+  ---
+  duration_ms: 0.547932
+  type: 'test'
+  ...
+# Subtest: does not build ranges from continuity placeholders
+ok 118 - does not build ranges from continuity placeholders
+  ---
+  duration_ms: 0.126514
+  type: 'test'
+  ...
+# Subtest: last-price line is only drawn when its indicator is enabled
+ok 119 - last-price line is only drawn when its indicator is enabled
+  ---
+  duration_ms: 2.044147
+  type: 'test'
+  ...
+# Subtest: ENA prices retain five decimals while Bitcoin retains two
+ok 120 - ENA prices retain five decimals while Bitcoin retains two
+  ---
+  duration_ms: 0.179641
+  type: 'test'
+  ...
+1..120
+# tests 120
+# suites 0
+# pass 120
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 236.46591

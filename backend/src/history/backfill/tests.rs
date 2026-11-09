@@ -36,6 +36,8 @@ fn parse(rows: Vec<Row>) -> Result<FileSummary> {
 }
 fn row(time: u64) -> TotalData {
     TotalData {
+        candle_checked_at_ms: 0,
+        revisions: Default::default(),
         candle_open_time_secs: time / 1_000,
         current_time_ms: time + MINUTE - 1,
         candle: Candle {
@@ -146,6 +148,8 @@ fn complete_files() -> BTreeMap<(u64, usize), FileSummary> {
         .enumerate()
         .map(|(index, spec)| {
             let mut file = FileSummary {
+                provider: Provider::Legacy,
+                validation: Default::default(),
                 version: CACHE_VERSION,
                 hour: TIME,
                 source: index,
@@ -252,7 +256,7 @@ fn backfill_cache_keeps_the_second_week_and_expires_older_hours() {
 }
 
 #[test]
-fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
+fn cache_round_trip_and_repeated_merge_protect_reconciled_observations() {
     let dir = tempfile::tempdir().unwrap();
     let summary = parse(vec![trade(1, TIME, "100", false)]).unwrap();
     let path = cache_path(dir.path(), TIME, 0);
@@ -286,6 +290,8 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
     live.provenance.perp_cvd = MetricSource::LiveStream;
     live.provenance.spot_cvd = MetricSource::LiveStream;
     live.trade_delta = Some(TradeDelta {
+        coverage_mask: 0,
+        finalized: false,
         perp: 123.0,
         spot: 456.0,
         trade_count: None,
@@ -296,7 +302,7 @@ fn cache_round_trip_and_repeated_merge_preserve_live_observations() {
     live.funding.funding_rate = Some(0.0);
     buffer.push(live);
     buffer.merge_archive(historical);
-    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 123.0);
+    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 800.0);
     assert_eq!(
         buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
         Some(24)
@@ -319,7 +325,7 @@ fn old_caches_refresh_only_sources_with_new_fields() {
 }
 
 #[test]
-fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
+fn tape_backfill_requires_all_feeds_and_replaces_incomplete_live_counts() {
     let mut files = complete_files();
     let evaluate = |files: &BTreeMap<_, _>| {
         reconstruct(&[row(TIME)], files, TIME, TIME + HOUR)
@@ -334,6 +340,8 @@ fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
     live.provenance.perp_cvd = MetricSource::PersistedLive;
     live.provenance.spot_cvd = MetricSource::PersistedLive;
     live.trade_delta = Some(TradeDelta {
+        coverage_mask: 0,
+        finalized: false,
         trade_count: Some(7),
         perp_volume: Some(10.0),
         spot_volume: Some(10.0),
@@ -345,7 +353,7 @@ fn tape_backfill_requires_all_feeds_and_never_replaces_live_counts() {
     buffer.merge_archive(vec![archived]);
     assert_eq!(
         buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
-        Some(7)
+        Some(24)
     );
 }
 
@@ -358,6 +366,8 @@ fn flow_volume_upgrade_replaces_legacy_ratios_atomically_and_preserves_new_live_
     legacy.provenance.perp_cvd = MetricSource::PersistedLive;
     legacy.provenance.spot_cvd = MetricSource::PersistedLive;
     legacy.trade_delta = Some(TradeDelta {
+        coverage_mask: 255,
+        finalized: true,
         perp: 123.0,
         spot: -45.0,
         trade_count: Some(7),
@@ -375,6 +385,7 @@ fn flow_volume_upgrade_replaces_legacy_ratios_atomically_and_preserves_new_live_
     assert!(!upgraded.complete);
     legacy.trade_delta.as_mut().unwrap().perp_volume = Some(200.0);
     legacy.trade_delta.as_mut().unwrap().spot_volume = Some(100.0);
+    let mut buffer = crate::storage::minute_buffer::MinuteHistory::new();
     buffer.push(legacy);
     buffer.merge_archive(vec![archive]);
     let live = buffer.get_all_data()[0].trade_delta.unwrap();
@@ -392,6 +403,8 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
             saved.provenance.candle = MetricSource::PersistedLive;
             saved.provenance.open_interest = MetricSource::PersistedLive;
             saved.trade_delta = Some(TradeDelta {
+                coverage_mask: 0,
+                finalized: false,
                 complete: true,
                 trade_count: None,
                 ..Default::default()
@@ -412,6 +425,8 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
         let delta = row.trade_delta.as_mut().unwrap();
         delta.perp_volume = Some(0.0);
         delta.spot_volume = Some(0.0);
+        delta.coverage_mask = 255;
+        delta.finalized = true;
     }
     // An observed zero is valid. Complete new-format hours retain the optimization.
     assert_eq!(complete_local_hours(&rows).get(&TIME), Some(&60));
@@ -822,13 +837,16 @@ async fn batched_history_matches_full_reconstruction_and_publishes_only_changes(
             crate::domain::time::UnixMillis(range.end + MINUTE),
         )
         .await;
-    let (full, moments) = reconstruct(&rows, &files, range.start, range.end);
+    let (mut full, moments) = reconstruct(&rows, &files, range.start, range.end);
     let actual_profile = ctx.state.open_interest_profile.lock().await.clone();
     let mut expected_profile = actual_profile.clone();
     expected_profile.replace_historical_minutes(&moments, range.end + MINUTE);
     assert!(expected_profile.snapshot().total_open_interest_activity > 0.0);
     assert_eq!(actual_profile.snapshot(), expected_profile.snapshot());
     let actual = ctx.state.buffer.lock().await.get_all_data();
+    for (expected, observed) in full.iter_mut().zip(&actual) {
+        expected.revisions = observed.revisions;
+    }
     assert_eq!(
         actual.iter().map(ChartMinute::from).collect::<Vec<_>>(),
         full.iter().map(ChartMinute::from).collect::<Vec<_>>()
@@ -869,13 +887,16 @@ async fn batched_history_matches_full_reconstruction_and_publishes_only_changes(
             crate::domain::time::UnixMillis(range.end + MINUTE),
         )
         .await;
-    let (full, moments) = reconstruct(&rows, &files, range.start, range.end);
+    let (mut full, moments) = reconstruct(&rows, &files, range.start, range.end);
     let actual_profile = ctx.state.open_interest_profile.lock().await.clone();
     let mut expected_profile = actual_profile.clone();
     expected_profile.replace_historical_minutes(&moments, range.end + MINUTE);
     assert!(expected_profile.snapshot().total_open_interest_activity > 0.0);
     assert_eq!(actual_profile.snapshot(), expected_profile.snapshot());
     let actual = ctx.state.buffer.lock().await.get_all_data();
+    for (expected, observed) in full.iter_mut().zip(&actual) {
+        expected.revisions = observed.revisions;
+    }
     assert_eq!(
         actual.iter().map(ChartMinute::from).collect::<Vec<_>>(),
         full.iter().map(ChartMinute::from).collect::<Vec<_>>()

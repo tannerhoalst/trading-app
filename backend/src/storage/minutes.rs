@@ -27,18 +27,36 @@ pub fn minute_rows_path(data_dir: &Path, session_start_ms: u64) -> PathBuf {
 }
 
 pub fn append(path: &Path, session_start_ms: u64, saved_at_ms: u64, row: &TotalData) -> Result<()> {
+    append_batch(
+        path,
+        session_start_ms,
+        saved_at_ms,
+        std::slice::from_ref(row),
+    )
+}
+
+/// One durable append per bounded batch, including revisions of older minutes.
+pub fn append_batch(
+    path: &Path,
+    session_start_ms: u64,
+    saved_at_ms: u64,
+    rows: &[TotalData],
+) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| TradingError::ConfigError("minute-row path has no parent".to_string()))?;
     fs::create_dir_all(parent)?;
-    let envelope = PersistedMinuteRow {
-        schema_version: MINUTE_ROW_SCHEMA_VERSION,
-        session_start_ms,
-        saved_at_ms,
-        row: row.clone(),
-    };
-    let mut bytes = serde_json::to_vec(&envelope)?;
-    bytes.push(b'\n');
+    let mut bytes = Vec::new();
+    for row in rows {
+        let envelope = PersistedMinuteRow {
+            schema_version: MINUTE_ROW_SCHEMA_VERSION,
+            session_start_ms,
+            saved_at_ms,
+            row: row.clone(),
+        };
+        serde_json::to_writer(&mut bytes, &envelope)?;
+        bytes.push(b'\n');
+    }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(&bytes)?;
     file.sync_data()?;
@@ -71,6 +89,10 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
             continue;
         }
         let mut row = envelope.row;
+        // Legacy completeness was inferred from adjacent buckets, not feed coverage.
+        if let Some(delta) = &mut row.trade_delta {
+            delta.complete &= delta.coverage_mask == u8::MAX && delta.finalized;
+        }
         // Old extrema may combine totals from different venue sets. Keep the saved file intact,
         // but do not restore OI that cannot be verified as the same four-venue aggregate.
         if !row
@@ -81,6 +103,16 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
             row.open_interest_ohlc = None;
             row.provenance.open_interest = crate::domain::MetricSource::Unavailable;
         }
+        if row.provenance.funding == crate::domain::MetricSource::Unavailable
+            && row.funding.funding_rate.is_some()
+            && matches!(
+                row.provenance.candle,
+                crate::domain::MetricSource::LiveStream
+                    | crate::domain::MetricSource::PersistedLive
+            )
+        {
+            row.provenance.funding = crate::domain::MetricSource::PersistedLive;
+        }
         row.provenance.mark_persisted();
         rows.insert(row.candle_open_time_secs, row);
     }
@@ -89,14 +121,10 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
 
 #[must_use]
 pub fn merge(remote: Vec<TotalData>, persisted: Vec<TotalData>) -> Vec<TotalData> {
-    let mut rows = remote
-        .into_iter()
-        .map(|row| (row.candle_open_time_secs, row))
-        .collect::<BTreeMap<_, _>>();
-    for row in persisted {
-        rows.insert(row.candle_open_time_secs, row);
-    }
-    rows.into_values().collect()
+    let mut history = super::minute_buffer::MinuteHistory::new();
+    history.replace_all(persisted);
+    history.merge_prices(remote);
+    history.get_all_data()
 }
 
 fn valid_row(row: &TotalData) -> bool {
@@ -121,6 +149,8 @@ mod tests {
 
     fn row(time: u64, close: f64) -> TotalData {
         TotalData {
+            candle_checked_at_ms: 0,
+            revisions: Default::default(),
             candle_open_time_secs: time,
             current_time_ms: time * 1_000,
             candle: Candle {
@@ -137,6 +167,7 @@ mod tests {
             cumulative_spot_volume_delta: 3.0,
             funding: Default::default(),
             provenance: DataProvenance {
+                funding: MetricSource::Unavailable,
                 candle: MetricSource::LiveStream,
                 open_interest: MetricSource::LiveStream,
                 perp_cvd: MetricSource::LiveStream,
@@ -180,6 +211,8 @@ mod tests {
         let path = minute_rows_path(directory.path(), session);
         let mut saved = row(session / 1_000, 100.0);
         saved.trade_delta = Some(crate::domain::TradeDelta {
+            coverage_mask: 255,
+            finalized: true,
             perp: -125.0,
             spot: 50.0,
             trade_count: Some(12),

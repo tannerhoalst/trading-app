@@ -1,0 +1,58 @@
+{
+  "passed": true,
+  "headless_before_browser": true,
+  "replay_matches_live_decision": true,
+  "feature_artifact_sha256": "a78b01ebd5b139c80bc12f09bd74f0d8e3ee8a8549613226ebecd16104f5912d",
+  "source_sequence": 18294,
+  "source_journal_hash": "61e0d8f42cad84dd01ade1a158de2de4a62c06806a2e2ad401f838ea565d8bc1",
+  "input_from_ms": 1792512120000,
+  "node_version": "v22.23.2",
+  "publications": [
+    {
+      "type": "feature_snapshot",
+      "timeframe": "5m",
+      "subscription_id": 1,
+      "revision": 331,
+      "bars": 4033,
+      "bytes": 5215866
+    },
+    {
+      "type": "feature_snapshot",
+      "timeframe": "1m",
+      "subscription_id": 2,
+      "revision": 1,
+      "bars": 20160,
+      "bytes": 26225780
+    },
+    {
+      "type": "feature_snapshot",
+      "timeframe": "15m",
+      "subscription_id": 3,
+      "revision": 1,
+      "bars": 1345,
+      "bytes": 1715708
+    },
+    {
+      "type": "feature_snapshot",
+      "timeframe": "5m",
+      "subscription_id": 4,
+      "revision": 335,
+      "bars": 4033,
+      "bytes": 5215869
+    },
+    {
+      "type": "feature_delta",
+      "timeframe": "5m",
+      "subscription_id": 4,
+      "revision": 336,
+      "base_revision": 335,
+      "bars": 1,
+      "bytes": 10541
+    }
+  ],
+  "statuses": [
+    "waiting",
+    "waiting"
+  ],
+  "javascript_errors": []
+}

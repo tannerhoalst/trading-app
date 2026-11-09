@@ -80,6 +80,16 @@ pub(super) async fn handle() -> Result<bool> {
                 eprintln!("Usage: {} config <generate|validate> [path]", args[0]);
                 std::process::exit(1);
             }
+            "dataset" => {
+                crate::research::cli(&args[2..])
+                    .map_err(crate::error::TradingError::SystemError)?;
+                return Ok(true);
+            }
+            "replay-bundle" => {
+                crate::research::replay::cli(&args[2..])
+                    .map_err(crate::error::TradingError::SystemError)?;
+                return Ok(true);
+            }
             "backfill" => {
                 // Handle backfill command
                 let hours = args
@@ -218,6 +228,7 @@ pub(super) async fn handle() -> Result<bool> {
 
                 return Ok(true);
             }
+            "--collect" | "--collection-mode" => return Ok(false),
             "--version" | "-v" => {
                 println!("Trading Backend v{}", env!("CARGO_PKG_VERSION"));
                 return Ok(true);
@@ -232,6 +243,10 @@ pub(super) async fn handle() -> Result<bool> {
                 println!("  check-health               Run comprehensive health check");
                 println!("  show-metrics               Display system metrics");
                 println!("  reset-limits               Reset all rate limits");
+                println!("  dataset ROOT SYMBOL AS_OF_MS FROM_MS TO_MS OUTPUT  Export an offline immutable dataset");
+                println!("  replay-bundle ROOT SYMBOL FROM_MS TO_MS OUTPUT  Export causal replay inputs from an offline root");
+                println!("  --collect BTCUSDT,ENAUSDT  Service subscriptions (default: BTCUSDT)");
+                println!("  --collection-mode service|on_demand  Collection lifecycle");
                 println!("  --version, -v              Show version");
                 println!("  --help, -h                 Show this help");
                 println!("\nEnvironment variables:");
@@ -253,4 +268,38 @@ pub(super) async fn handle() -> Result<bool> {
     }
 
     Ok(false)
+}
+
+/// Apply service flags after file/environment configuration, rejecting unknown arguments.
+pub(super) fn collection_overrides(config: &mut Config, args: &[String]) -> Result<()> {
+    let mut index = 0;
+    while index < args.len() {
+        let value = args.get(index + 1).ok_or_else(|| {
+            crate::error::TradingError::ConfigError("collection flag requires a value".into())
+        })?;
+        match args[index].as_str() {
+            "--collect" => {
+                config.collection.set_instruments(value)?;
+                config.collection.mode = config::CollectionMode::Service;
+            }
+            "--collection-mode" => {
+                config.collection.mode = match value.as_str() {
+                    "service" => config::CollectionMode::Service,
+                    "on_demand" => config::CollectionMode::OnDemand,
+                    _ => {
+                        return Err(crate::error::TradingError::ConfigError(
+                            "collection mode must be service or on_demand".into(),
+                        ))
+                    }
+                }
+            }
+            flag => {
+                return Err(crate::error::TradingError::ConfigError(format!(
+                    "unknown service flag: {flag}"
+                )))
+            }
+        }
+        index += 2;
+    }
+    config.validate()
 }

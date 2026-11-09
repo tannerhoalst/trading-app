@@ -9,15 +9,15 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 - Aggregate each market’s spot/perpetual taker flow and base-asset-normalized perpetual open interest across all four
   venues; retain Binance price-candle trade inputs.
 - Weight perpetual prices and funding by fresh base-asset open interest;
-  keep CVD and total OI as sums. Rolling deviation bands use candle OHLCV in the frontend.
+  keep CVD and total OI as sums. Rolling deviation bands use candle OHLCV in the supervised server feature worker.
 - Build canonical one-minute candles and the Pecker-derived decision metrics.
 - Bootstrap paired spot/perpetual kline history and five-minute open-interest history.
 - Persist raw events, completed live metric rows, and cumulative metric checkpoints.
-- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v15.
+- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v17.
 
 The backend supplies aligned `trade_delta` minute totals. Weekly cumulative counters remain in
 storage/checkpoints only; the chart uses a dedicated DTO without legacy fields.
-The Open Interest background is calculated in the frontend from those minute totals, using a
+The Open Interest background score is calculated in the server feature worker from those minute totals, using a
 1,440-candle population z-score and a transparent +/-1 region. Its opacity gradually approaches
 50%; neither z-scores nor background colors are persisted or sent by the backend. See the
 [canonical CVD definition](../docs/indicators.md#aggregate-cvd) and
@@ -37,8 +37,8 @@ This starts the backend and dashboard together. To run only the backend, use
 `cargo run --release --locked -p backend`.
 
 BTCUSDT and ENAUSDT (Ethena) have separate snapshots, live channels, and persistent data.
-Markets initialize lazily when first opened. Only the selected chart collects live data and downloads
-history; switching charts pauses the previous market. BTC uses the existing storage root; ENA uses its `markets/ENAUSDT/` subdirectory.
+Service subscriptions initialize at startup and collect without a browser. The default is BTCUSDT;
+`--collect BTCUSDT,ENAUSDT` enables both. Chart selection does not affect service collection. BTC uses the existing storage root; ENA uses its `markets/ENAUSDT/` subdirectory.
 The selector connects to `/ws?symbol=ENAUSDT` or `/ws?symbol=BTCUSDT`. Historical inputs and
 indicator formulas are identical, with asset-specific symbols, contract sizes and price precision.
 
@@ -63,18 +63,13 @@ Raw trades flush when a batch reaches 8192; periodic flush checks run every five
 shutdown also drains the writer. These bounded queues provide burst headroom, not extra chart retention or a
 guarantee of higher sustained throughput. The existing release profile enables optimization and LTO,
 and Tokio sizes its worker pool from the available CPUs unless `TOKIO_WORKER_THREADS` is overridden.
-No fixed Raspberry Pi CPU count is imposed. Provider request throttles and selected-chart-only history
-downloads apply on every machine. Historical downloads wait for a chart connection and never
-advance automatically to unselected pairs. Live collection also waits for selection. Only one pair's
-exchange sockets, REST polling and ingest workers run at a time. A switch
-cancels the old network tasks and joins their children before starting the latest selected pair.
-Closing all chart connections stops live collection; a headless process stays idle. Market storage,
-checkpoint restoration, local-history loading, and background persistence initialize once, on the
-first chart connection for that pair. Startup and shutdown do not access an unseen pair's files.
-HTTP health inspection reports `idle` for unopened pairs; data/admin endpoints return HTTP 503 until
-the chart initializes, while admin authentication remains enforced. Inspection never initializes a
-market. Local caches and
-saved chart state remain available. The latest connected chart controls selection with multiple clients.
+No fixed Raspberry Pi CPU count is imposed. Service mode starts live collection and historical
+recovery for `collection.instruments` (BTCUSDT by default) without a chart connection. Provider
+limits and the shared history slot still apply. Unsubscribed display markets load saved state on
+first view without opening exchange feeds. HTTP inspection does not initialize them.
+
+Set `collection.mode = "on_demand"` or pass `--collection-mode on_demand` only when chart-driven
+collection is desired. That mode retains the prior selection, cancellation, and idle behavior.
 
 The optional `deploy/raspberry-pi/config.toml` keeps its separate compact settings. Explicit values
 in existing custom configurations continue to take precedence over generated desktop defaults.
@@ -85,12 +80,12 @@ trades after a short timeout. Real disk-write errors remain visible in logs and 
 
 Spot gap detection uses the trade ID in [Binance's raw trade stream](https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams#trade-streams).
 A quiet interval with consecutive IDs does not trigger recovery. Missing IDs, startup recovery,
-and reconnections fetch historical trades only for the selected chart, including gaps shorter than a second. These
+and reconnections fetch historical trades only for subscribed markets (the selected chart in on-demand mode), including gaps shorter than a second. These
 recovery jobs restore raw history; authoritative indicator backfill remains separate. Market
 symbols in recovery logs identify which coin is loading. Successful backfill `INFO` messages
-are normal progress reports. Selection is checked before every raw-trade recovery request/retry and
-legacy open-interest history page. A request already in flight may finish after switching charts;
-unselected recovery skips new requests without blocking live connections or tripping the API breaker.
+are normal progress reports. Subscription admission is checked before every recovery request/retry and
+legacy open-interest history page. In on-demand mode, an in-flight request may finish after switching
+charts; unselected recovery skips new requests without blocking live connections.
 Connection-manager recovery owns a scoped lock: cancellation releases it, and only a successful
 paginated range fetch records coverage. Failed or oversized gaps remain uncovered; later completed
 intervals do not hide earlier gaps. Short gaps use the same pagination as long gaps.
@@ -125,9 +120,8 @@ Set `monitoring.log_level = "debug"` (or `RUST_LOG=backend=debug`) for detailed 
 Set `monitoring.log_format = "json"` for structured ingestion into a log viewer; JSON output and
 redirected terminal logs contain no ANSI color codes. `market.selected`, `collection.started`, and
 `collection.stopped` explain selection and live-session transitions. Idle feeds are explicitly marked
-paused in health details; they do not retain old live-freshness flags. Existing disk data is retained,
-but periods spent on another chart are not collected live. Available historical data fills gaps when
-returning to a pair.
+paused in health details in on-demand mode; service subscriptions continue across chart changes.
+Existing disk data is retained in both modes.
 
 ## Verify
 
@@ -165,6 +159,29 @@ Historical rows carry field-level provenance. Exchange history remains authorita
 OHLCV; locally persisted live rows enrich aggregate indicator fields after
 restart. Missing history is represented as unavailable, never as fabricated zeroes.
 
+Indicator trade backfill reuses cached hours, then prefers Bybit/OKX official daily archives with
+CryptoHFTData as the hourly fallback. Binance retains its direct minute-klines and OI APIs;
+Hyperliquid trades and the existing higher-frequency OI/funding observations retain their current
+archive sources. Daily downloads are bounded and decoded off the async runtime; only validated
+days contribute summaries. Cache schema 6 records provider, validation time, content fingerprint, revision, and reconciliation
+state. Compatible older caches remain readable and enter periodic revalidation.
+See [historical availability](../docs/indicators.md#historical-availability) for precedence and limits.
+
+The opt-in overlap test downloads four official daily files and compares one hour of Bybit/OKX
+spot/perpetual trade counts, quote volumes, and signed deltas against CryptoHFTData:
+
+```bash
+BACKFILL_SMOKE_SYMBOL=BTCUSDT BACKFILL_SMOKE_HOUR_MS=1793534400000 \
+  cargo test -p backend live_official_overlap --locked -- --ignored --nocapture
+```
+
+Repeat with `ENAUSDT`; omit the hour to use 12:00 UTC three days ago. On 2026-11-08, both symbols
+passed for 2026-11-01 12:00–13:00 UTC: all eight feed comparisons matched total trade counts and
+quote volumes, with no minute exceeding the test's 1% volume/delta/count tolerance. This is an
+overlap check, not proof that every historical day is complete. Normal tests use local fixtures
+and HTTP servers, covering schema/units/time boundaries, corruption, duplicates, provider
+precedence, fallback, cache compatibility, and chart-selection admission.
+
 The live open-interest profile groups changes in aggregate base-asset open interest by the contemporaneous
 OI-weighted perpetual price. Only venues with both fresh OI and a fresh perpetual price contribute
 to profile deltas. A coverage-set change rebases the comparison level, preventing a disconnected
@@ -190,7 +207,7 @@ process lifecycle.
 state and task ownership, and `MarketPublisher` supplies the broadcast capability. Persistence
 accepts only `MarketState`; live publishing accepts only `MarketPublisher`. `MinuteHistory` is
 the bounded minute buffer and `FundingMetrics` describes the remaining funding observations.
-The wire uses schema 15 and explicit `UnixMillis`; stored candle keys remain seconds. Backend and
+The wire uses schema 18 and explicit `UnixMillis`; stored candle keys remain seconds. Backend and
 frontend must be rebuilt together. Existing schema-7 minutes and schema-4 checkpoints are reusable.
 
 The API circuit breaker uses explicit closed/open/half-open phases. Each request owns an admission
@@ -200,10 +217,11 @@ still contribute request metrics but cannot change the current phase or release 
 Transitions log `event="circuit.transition"` with the circuit name and previous/next phase.
 
 Backfill reconstruction runs on the blocking pool, batches changes for at least 30 seconds between
-completed-hour refreshes, and transmits only changed minutes. It reconstructs the affected range
+request-boundary refreshes, and commits changed canonical minutes to the research journal. It reconstructs the affected range
 with eleven-minute carry context; changed inferred funding intervals fall back to a full rebuild.
-Cache scans and reconnects preserve complete history. The initial WebSocket send does not hold
-the minute-buffer lock while serializing or waiting on the client.
+The feature worker receives committed rows, recomputes dependent outputs, and publishes snapshots
+and patches. Cache scans and reconnects preserve retained history. WebSocket sends use cached
+feature publications and never hold the minute-buffer lock.
 
 Workers log their names when shutdown takes over five seconds. Cancellable services have a
 ten-second deadline; writers and the final persistence phase have a 120-second drain deadline.
@@ -223,3 +241,15 @@ measurement, not an exchange-download or end-to-end loading benchmark. Productio
 and `history_published_bytes_total`, labeled by symbol. Debug `history.published` events include
 ranges, rows, bytes, and duration. Use these to assess CPU and wire savings independently of the
 archive provider's rate limit.
+
+## Durable research inputs
+
+See [the research contract](../docs/research-data-contract.md) for journal schema 2, dataset exports,
+as-of/revision APIs, and the shared feature package. Legacy compact `StoredTrade` files remain
+compatible display/recovery storage; `research/events` is the authoritative identified input journal.
+
+The server feature publisher requires Node 22.13+ or 24+ at runtime. It supervises one worker per
+initialized market, publishes a headless 5m decision view, and serves revisioned chart features on
+demand. Browser clients no longer receive raw minutes for local feature execution. See the
+[server publication contract](../docs/research-data-contract.md#server-feature-publication) for
+subscriptions, failure behavior, resource bounds, and exact replay inputs.

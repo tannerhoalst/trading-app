@@ -94,6 +94,8 @@ pub(super) fn summarize(
         unit,
         minutes: BTreeMap::new(),
         observations: 0,
+        provider: Provider::CryptoHftData,
+        validation: Default::default(),
     };
     let mut ids = HashMap::new();
     for row in rows {

@@ -1,4 +1,5 @@
 //! Binance streams.
+use super::heartbeat::Heartbeat;
 use super::*;
 /// Enhanced spot stream with connection management
 pub(super) async fn start_enhanced_spot_stream(
@@ -82,9 +83,10 @@ pub(super) async fn start_enhanced_spot_stream(
         }
 
         // Set up health monitoring
-        let ping_interval_secs = connection_manager.ping_interval_secs().max(1);
-        let health_check_interval = tokio::time::interval(Duration::from_secs(ping_interval_secs));
-        tokio::pin!(health_check_interval);
+        let mut heartbeat = Heartbeat::new(
+            connection_manager.ping_interval_secs(),
+            connection_manager.pong_timeout_secs(),
+        );
 
         let (mut write, mut read) = ws_stream.split();
 
@@ -99,6 +101,8 @@ pub(super) async fn start_enhanced_spot_stream(
                 msg = read.next() => {
                     match msg {
                         Some(Ok(Message::Text(text))) => {
+                            let received_at_ms = current_unix_time();
+                            ctx.state.builder.lock().await.feeds.heartbeat(Venue::Binance, MarketKind::Spot, current_unix_time());
                             // Record WebSocket message metric
                             ctx.metrics.record_ws_message("spot");
 
@@ -107,7 +111,7 @@ pub(super) async fn start_enhanced_spot_stream(
                                 if stream_msg.stream.contains("@trade") {
                                     tokio::select! {
                                         _ = shutdown_rx.changed() => break,
-                                        result = trade_pipeline.send_raw(stream_msg.data) => {
+                                        result = trade_pipeline.send_raw(stream_msg.data, received_at_ms) => {
                                             if result.is_err() {
                                                 report_pipeline_closed(&ctx, "spot_trade");
                                                 break;
@@ -117,6 +121,7 @@ pub(super) async fn start_enhanced_spot_stream(
                                 }
                             } else {
                                 ctx.metrics.record_ws_error("spot", "invalid_stream_format");
+                                crate::ingestion::live::mark_trade_gap(&ctx, Venue::Binance, MarketKind::Spot).await;
                             }
                         }
                         Some(Ok(Message::Ping(payload))) => {
@@ -127,10 +132,10 @@ pub(super) async fn start_enhanced_spot_stream(
                                 break;
                             }
                         }
-                        Some(Ok(Message::Pong(_))) => {
+                        Some(Ok(Message::Pong(payload))) => {
+                            ctx.state.builder.lock().await.feeds.heartbeat(Venue::Binance, MarketKind::Spot, current_unix_time());
                             ctx.metrics.record_ws_message("spot_pong");
-                            ctx.session.last_spot_pong_ts
-                                .store(current_unix_time(), Ordering::Relaxed);
+                            heartbeat.acknowledge(&payload, tokio::time::Instant::now());
                         }
                         Some(Ok(Message::Close(frame))) => {
                             debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", feed = "trades", ?frame, "market-data stream closed by peer");
@@ -152,34 +157,44 @@ pub(super) async fn start_enhanced_spot_stream(
                 }
 
                 // Periodic health check
-                _ = health_check_interval.tick() => {
+                _ = tokio::time::sleep_until(heartbeat.deadline()) => {
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", "checking feed health");
-                    let now = current_unix_time();
-                    let last_ping = ctx.session.last_spot_ping_ts.load(Ordering::Relaxed);
-                    let last_pong = ctx.session.last_spot_pong_ts.load(Ordering::Relaxed);
-                    let pong_timeout_ms = connection_manager
-                        .pong_timeout_secs()
-                        .saturating_mul(1000);
-                    if pong_timeout_ms > 0
-                        && last_ping > 0
-                        && last_pong < last_ping
-                        && now.saturating_sub(last_ping) > pong_timeout_ms
-                    {
-                        ctx.metrics.record_ws_error("spot", "pong_timeout");
-                        break;
-                    }
-                    if !connection_manager.monitor_health(&mut write).await {
+                    let payload = match heartbeat.poll(tokio::time::Instant::now()) {
+                        Ok(Some(payload)) => payload,
+                        Ok(None) => continue,
+                        Err(()) => {
+                            ctx.metrics.record_ws_error("spot", "pong_timeout");
+                            break;
+                        }
+                    };
+                    if !connection_manager.monitor_health(&mut write, payload).await {
                         ctx.metrics.record_ws_error("spot", "health_ping_failed");
                         break;
                     }
-                    ctx.session.last_spot_ping_ts.store(now, Ordering::Relaxed);
-                    // The connection is implicitly healthy if we're still receiving messages
                     let state = connection_manager.get_state().await;
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "spot", uptime_secs = state.uptime_seconds(), trades_processed = state.trades_processed, "feed status");
                 }
             }
         }
 
+        if !crate::research::record(
+            &ctx,
+            crate::storage::journal::Event::Feed {
+                venue: Venue::Binance,
+                market: MarketKind::Spot,
+                status: "disconnected".into(),
+            },
+            current_unix_time(),
+        )
+        .await
+        {
+            break;
+        }
+        ctx.state.builder.lock().await.feeds.disconnected(
+            Venue::Binance,
+            MarketKind::Spot,
+            current_unix_time(),
+        );
         ctx.metrics.set_connection_count(0.0);
 
         if is_shutdown(&shutdown_rx) {
@@ -274,6 +289,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                         last_success = Instant::now();
                         let observed_at = current_unix_time();
                         let sample = OpenInterestSample {
+                            received_at_ms: current_unix_time(),
                             value: oi,
                             price: None,
                             timestamp_ms: observed_at,
@@ -346,9 +362,10 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
         };
 
         ctx.metrics.set_connection_count(2.0); // Both spot and futures connected
-        let ping_interval_secs = connection_manager.ping_interval_secs().max(1);
-        let health_check_interval = tokio::time::interval(Duration::from_secs(ping_interval_secs));
-        tokio::pin!(health_check_interval);
+        let mut heartbeat = Heartbeat::new(
+            connection_manager.ping_interval_secs(),
+            connection_manager.pong_timeout_secs(),
+        );
 
         let (mut write, mut read) = ws_stream.split();
 
@@ -362,6 +379,8 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                         msg = read.next() => {
                             match msg {
                                 Some(Ok(Message::Text(text))) => {
+                            let received_at_ms = current_unix_time();
+                            ctx.state.builder.lock().await.feeds.heartbeat(Venue::Binance, MarketKind::Perpetual, current_unix_time());
                                     ctx.metrics.record_ws_message("futures");
 
                                     if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
@@ -385,7 +404,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                             }
                                             tokio::select! {
                                                 _ = shutdown_rx.changed() => break,
-                                                result = trade_tx.send(data_field.clone()) => {
+                                                result = trade_tx.send((data_field.clone(), received_at_ms)) => {
                                                     if result.is_err() {
                                                         report_pipeline_closed(&ctx, "futures_trade");
                                                         break;
@@ -395,6 +414,7 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                         }
                                     } else {
                                         ctx.metrics.record_ws_error("futures", "invalid_json");
+                                        crate::ingestion::live::mark_trade_gap(&ctx, Venue::Binance, MarketKind::Perpetual).await;
                                     }
                                 }
                                 Some(Ok(Message::Ping(payload))) => {
@@ -405,10 +425,10 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                                         break;
                                     }
                                 }
-                                Some(Ok(Message::Pong(_))) => {
+                                Some(Ok(Message::Pong(payload))) => {
+                            ctx.state.builder.lock().await.feeds.heartbeat(Venue::Binance, MarketKind::Perpetual, current_unix_time());
                                     ctx.metrics.record_ws_message("futures_pong");
-                                    ctx.session.last_futures_pong_ts
-                                        .store(current_unix_time(), Ordering::Relaxed);
+                                    heartbeat.acknowledge(&payload, tokio::time::Instant::now());
                                 }
                                 Some(Ok(Message::Close(frame))) => {
                                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", feed = "trades", ?frame, "market-data stream closed by peer");
@@ -429,34 +449,44 @@ pub(super) async fn start_enhanced_futures_stream(ctx: Arc<MarketContext>) {
                             }
                         }
 
-                _ = health_check_interval.tick() => {
+                _ = tokio::time::sleep_until(heartbeat.deadline()) => {
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", "checking feed health");
-                    let now = current_unix_time();
-                    let last_ping = ctx.session.last_futures_ping_ts.load(Ordering::Relaxed);
-                    let last_pong = ctx.session.last_futures_pong_ts.load(Ordering::Relaxed);
-                    let pong_timeout_ms = connection_manager
-                        .pong_timeout_secs()
-                        .saturating_mul(1000);
-                    if pong_timeout_ms > 0
-                        && last_ping > 0
-                        && last_pong < last_ping
-                        && now.saturating_sub(last_ping) > pong_timeout_ms
-                    {
-                        ctx.metrics.record_ws_error("futures", "pong_timeout");
-                        break;
-                    }
-                    if !connection_manager.monitor_health(&mut write).await {
+                    let payload = match heartbeat.poll(tokio::time::Instant::now()) {
+                        Ok(Some(payload)) => payload,
+                        Ok(None) => continue,
+                        Err(()) => {
+                            ctx.metrics.record_ws_error("futures", "pong_timeout");
+                            break;
+                        }
+                    };
+                    if !connection_manager.monitor_health(&mut write, payload).await {
                         ctx.metrics.record_ws_error("futures", "health_ping_failed");
                         break;
                     }
-                    ctx.session.last_futures_ping_ts
-                        .store(now, Ordering::Relaxed);
                     let state = connection_manager.get_state().await;
                     debug!(symbol = %ctx.binance.symbol, venue = "binance", market = "perpetual", uptime_secs = state.uptime_seconds(), trades_processed = state.trades_processed, "feed status");
                 }
             }
         }
 
+        if !crate::research::record(
+            &ctx,
+            crate::storage::journal::Event::Feed {
+                venue: Venue::Binance,
+                market: MarketKind::Perpetual,
+                status: "disconnected".into(),
+            },
+            current_unix_time(),
+        )
+        .await
+        {
+            break;
+        }
+        ctx.state.builder.lock().await.feeds.disconnected(
+            Venue::Binance,
+            MarketKind::Perpetual,
+            current_unix_time(),
+        );
         ctx.metrics.set_connection_count(1.0); // Only spot connected
 
         if is_shutdown(&shutdown_rx) {

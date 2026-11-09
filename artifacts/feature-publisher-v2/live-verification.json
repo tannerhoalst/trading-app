@@ -1,0 +1,165 @@
+{
+  "passed": true,
+  "eligibility_checked": true,
+  "default_api_status": 503,
+  "eligibility": {
+    "checked_at_ms": 1794160496218,
+    "eligible_for_decision": false,
+    "feeds": [
+      {
+        "age_ms": 2841,
+        "connected": true,
+        "fresh": true,
+        "key": "binance:spot"
+      },
+      {
+        "age_ms": 1112,
+        "connected": true,
+        "fresh": true,
+        "key": "binance:perpetual"
+      },
+      {
+        "age_ms": 1782,
+        "connected": true,
+        "fresh": true,
+        "key": "binance:open_interest"
+      },
+      {
+        "age_ms": 6735,
+        "connected": true,
+        "fresh": true,
+        "key": "binance:funding"
+      },
+      {
+        "age_ms": 9984,
+        "connected": true,
+        "fresh": true,
+        "key": "bybit:spot"
+      },
+      {
+        "age_ms": 2158,
+        "connected": true,
+        "fresh": true,
+        "key": "bybit:perpetual"
+      },
+      {
+        "age_ms": 8758,
+        "connected": true,
+        "fresh": true,
+        "key": "bybit:open_interest"
+      },
+      {
+        "age_ms": 6692,
+        "connected": true,
+        "fresh": true,
+        "key": "bybit:funding"
+      },
+      {
+        "age_ms": 7633,
+        "connected": true,
+        "fresh": true,
+        "key": "okx:spot"
+      },
+      {
+        "age_ms": 1063,
+        "connected": true,
+        "fresh": true,
+        "key": "okx:perpetual"
+      },
+      {
+        "age_ms": 3102,
+        "connected": true,
+        "fresh": true,
+        "key": "okx:open_interest"
+      },
+      {
+        "age_ms": 6766,
+        "connected": true,
+        "fresh": true,
+        "key": "okx:funding"
+      },
+      {
+        "age_ms": 4414,
+        "connected": true,
+        "fresh": true,
+        "key": "hyperliquid:spot"
+      },
+      {
+        "age_ms": 2208,
+        "connected": true,
+        "fresh": true,
+        "key": "hyperliquid:perpetual"
+      },
+      {
+        "age_ms": 1251,
+        "connected": true,
+        "fresh": true,
+        "key": "hyperliquid:open_interest"
+      },
+      {
+        "age_ms": 6630,
+        "connected": true,
+        "fresh": true,
+        "key": "hyperliquid:funding"
+      }
+    ],
+    "policy": "complete-inputs-v1",
+    "reasons": [
+      "incomplete_trade_coverage",
+      "incomplete_feature_warmup"
+    ],
+    "source_age_ms": 114732
+  },
+  "headless_before_browser": true,
+  "replay_matches_live_decision": true,
+  "feature_artifact_sha256": "7627ab211af74598dbe2c9e47e9d484ce7707bacc0f6c65263691428345bede1",
+  "source_sequence": 37054,
+  "source_journal_hash": "ff023036b2e3f347f9025fd493d2b3880d9115ce190c9ca09e27872df9c18302",
+  "input_from_ms": 1792518600000,
+  "node_version": "v22.23.2",
+  "publications": [
+    {
+      "type": "feature_snapshot",
+      "timeframe": "5m",
+      "subscription_id": 1,
+      "revision": 74,
+      "bars": 4032,
+      "bytes": 1544080
+    },
+    {
+      "type": "feature_snapshot",
+      "timeframe": "1m",
+      "subscription_id": 2,
+      "revision": 12,
+      "bars": 20160,
+      "bytes": 7619205
+    },
+    {
+      "type": "feature_snapshot",
+      "timeframe": "15m",
+      "subscription_id": 3,
+      "revision": 12,
+      "bars": 1345,
+      "bytes": 493312
+    },
+    {
+      "type": "feature_delta",
+      "timeframe": "15m",
+      "subscription_id": 3,
+      "revision": 13,
+      "base_revision": 12,
+      "bars": 0,
+      "bytes": 6493
+    },
+    {
+      "type": "feature_snapshot",
+      "timeframe": "5m",
+      "subscription_id": 4,
+      "revision": 75,
+      "bars": 4032,
+      "bytes": 1544086
+    }
+  ],
+  "statuses": [],
+  "javascript_errors": []
+}

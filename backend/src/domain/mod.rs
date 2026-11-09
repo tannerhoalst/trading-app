@@ -25,6 +25,8 @@ impl MetricSource {
 /// Provenance for the values consumed by the active terminal.
 #[derive(Debug, Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DataProvenance {
+    #[serde(default)]
+    pub funding: MetricSource,
     pub candle: MetricSource,
     pub open_interest: MetricSource,
     pub perp_cvd: MetricSource,
@@ -34,6 +36,7 @@ pub struct DataProvenance {
 impl DataProvenance {
     pub fn mark_persisted(&mut self) {
         for source in [
+            &mut self.funding,
             &mut self.candle,
             &mut self.open_interest,
             &mut self.perp_cvd,
@@ -104,6 +107,12 @@ impl OpenInterestOhlc {
 /// Aggressive buy minus sell quote notional (USD/USDT), aligned to one candle.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 pub struct TradeDelta {
+    /// Feeds continuously observed for this entire minute (venue * 2 + spot).
+    #[serde(default)]
+    pub coverage_mask: u8,
+    /// The bounded late-event window has closed. Completeness is independent of finality.
+    #[serde(default)]
+    pub finalized: bool,
     pub perp: f64,
     pub spot: f64,
     /// Total traded quote notional for the same venues/minute as each delta.
@@ -115,13 +124,24 @@ pub struct TradeDelta {
     /// Combined spot/perpetual trade count. None for legacy rows without counts.
     #[serde(default)]
     pub trade_count: Option<u64>,
-    /// False for the first observed minute after startup or a gap.
+    /// All eight feeds covered the minute, with no known gap when it was finalized.
     pub complete: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MinuteRevisions {
+    pub candle: u64,
+    pub trades: u64,
 }
 
 /// One-minute state consumed by the current chart and its indicator panes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TotalData {
+    /// Validation time of the exchange candle, used to reject an older cached correction.
+    #[serde(default)]
+    pub candle_checked_at_ms: u64,
+    #[serde(default)]
+    pub revisions: MinuteRevisions,
     #[serde(rename = "candle_open_time")]
     pub candle_open_time_secs: u64,
     #[serde(rename = "current_time")]
@@ -141,7 +161,9 @@ pub struct TotalData {
     pub provenance: DataProvenance,
 }
 
-#[derive(Debug, Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Venue {
     Binance,
@@ -169,14 +191,18 @@ impl Venue {
     }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum MarketKind {
     Spot,
     Perpetual,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NormalizedTrade {
+    /// Exchange identity, scoped by venue and market. Hyperliquid also includes block time.
+    pub id: Option<String>,
+    /// Number of executions represented by an exchange-aggregated print.
+    pub count: u64,
     pub venue: Venue,
     pub market: MarketKind,
     pub price: f64,
@@ -187,11 +213,12 @@ pub struct NormalizedTrade {
 
 impl NormalizedTrade {
     #[must_use]
-    pub fn is_valid(self) -> bool {
+    pub fn is_valid(&self) -> bool {
         self.price.is_finite()
             && self.quantity_base.is_finite()
             && self.price > 0.0
             && self.quantity_base > 0.0
+            && (self.price * self.quantity_base).is_finite()
             && self.timestamp_ms > 0
     }
 }

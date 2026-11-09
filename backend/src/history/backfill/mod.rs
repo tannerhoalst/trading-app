@@ -26,12 +26,15 @@ use std::{
 
 mod archive;
 mod cache;
+mod official;
 mod providers;
 mod publication;
+mod queue;
 mod reconstruct;
 use crate::exchanges::okx::contract_size;
 use archive::decode;
 use cache::{cache_path, cached_contract_size, save_cache};
+#[cfg(test)]
 use providers::download;
 use publication::Publication;
 #[cfg(test)]
@@ -48,7 +51,7 @@ const HOUR: u64 = 60 * MINUTE;
 const BACKFILL_WINDOW: u64 = 14 * 24 * HOUR;
 const TRADE_BACKFILL_WINDOW: u64 = PRICE_HISTORY_MINUTES as u64 * MINUTE;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-const CACHE_VERSION: u8 = 4;
+const CACHE_VERSION: u8 = 6;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +69,9 @@ struct Source {
     kind: Kind,
 }
 impl Source {
+    fn has_official_trades(self) -> bool {
+        self.kind == Kind::Trades && matches!(self.venue, 1 | 2)
+    }
     fn exchange(self) -> &'static str {
         match (self.venue, self.spot) {
             (0, true) => "binance_spot",
@@ -174,6 +180,22 @@ struct FileSummary {
     minutes: BTreeMap<u64, Minute>,
     /// Empty trade files do not certify that a feed was connected and observed zero trades.
     observations: usize,
+    /// Older caches remain usable, but their provider was not recorded.
+    #[serde(default)]
+    provider: Provider,
+    #[serde(default)]
+    validation: cache::Validation,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Provider {
+    #[default]
+    Legacy,
+    BinanceRest,
+    BybitArchive,
+    OkxArchive,
+    CryptoHftData,
 }
 
 pub(crate) async fn run(ctx: Arc<MarketContext>, scheduler: HistoryScheduler) {
@@ -209,6 +231,8 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
             MetricSource::LiveStream | MetricSource::PersistedLive
         ) && row.trade_delta.is_some_and(|d| {
             d.complete
+                && d.finalized
+                && d.coverage_mask == u8::MAX
                 && d.trade_count.is_some()
                 && d.perp_volume.is_some()
                 && d.spot_volume.is_some()
@@ -269,6 +293,9 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
     };
     let mut files = BTreeMap::new();
     let mut publication = Publication::new();
+    let mut queue = queue::WorkQueue::default();
+    let mut provider = providers::Downloader::default();
+    let mut unresolved = BTreeSet::new();
     loop {
         let slot = pass.acquire().await;
         let now = Utc::now().timestamp_millis() as u64;
@@ -294,7 +321,7 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
             }
         };
         let start = source_start(now, Kind::Trades);
-        let end = now.saturating_sub(15 * MINUTE) / HOUR * HOUR;
+        let end = queue::end(now);
         files.retain(|(hour, _), _| *hour >= start);
         let cache_directory = directory.clone();
         let existing = files.keys().copied().collect();
@@ -319,96 +346,157 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
         let mut failed_requests = 0;
         let mut missing_archives = 0;
         drop(slot);
-        for offset in (0..((end - start) / HOUR)).rev() {
-            let hour = start + offset * HOUR;
-            let mut changed = false;
-            for (index, spec) in sources.iter().enumerate() {
-                if spec.kind == Kind::Retired || hour < source_start(now, spec.kind) {
-                    continue;
+        for _ in 0..128 {
+            // Recompute eligibility after every request; a new recoverable hour
+            // preempts the older scan as soon as the in-flight request finishes.
+            let now = Utc::now().timestamp_millis() as u64;
+            let Some((hour, index)) = queue.next(now, &files, &local_hours) else {
+                break;
+            };
+            queue.attempted(hour, index, now);
+            let spec = sources[index];
+            unresolved.insert((hour, index));
+            let result = if spec.has_official_trades()
+                && files.get(&(hour, index)).is_some_and(FileSummary::official)
+            {
+                provider
+                    .preferred(
+                        &client,
+                        index,
+                        hour,
+                        spec.unit(unit),
+                        &ctx.binance,
+                        Some(&pass),
+                    )
+                    .await
+                    .map(Some)
+                    .ok_or_else(|| {
+                        "official refresh unavailable; retaining previous cache".to_string()
+                    })
+            } else if failures.can_attempt(index) {
+                provider
+                    .download(
+                        &client,
+                        index,
+                        hour,
+                        spec.unit(unit),
+                        &ctx.binance,
+                        Some(&pass),
+                    )
+                    .await
+            } else if spec.has_official_trades() {
+                // An unavailable fallback must not hide older days that the
+                // exchange itself can serve. Only the fallback stays paused.
+                match provider
+                    .preferred(
+                        &client,
+                        index,
+                        hour,
+                        spec.unit(unit),
+                        &ctx.binance,
+                        Some(&pass),
+                    )
+                    .await
+                {
+                    Some(file) => Ok(Some(file)),
+                    None => continue,
                 }
-                // The profile is not persisted at tick resolution, so even complete local
-                // minutes still need historical perp prices/OI for its sampled reconstruction.
-                if local_hours.get(&hour) == Some(&60) && spec.spot {
-                    continue;
-                }
-                if files.contains_key(&(hour, index)) || !failures.can_attempt(index) {
-                    continue;
-                }
-                let _slot = pass.acquire().await;
-                match download(&client, index, hour, spec.unit(unit), &ctx.binance).await {
-                    Ok(Some(summary)) => {
-                        failures.record(index, true);
-                        let path = cache_path(&directory, hour, index);
-                        let saved = tokio::task::spawn_blocking(move || {
-                            let result = save_cache(&path, &summary);
-                            (summary, result)
-                        })
-                        .await;
-                        let (summary, result) = match saved {
-                            Ok(saved) => saved,
-                            Err(error) => {
-                                tracing::warn!(%error, "archive cache writer failed");
-                                continue;
-                            }
-                        };
-                        match result {
-                            Ok(()) => ctx.health.update_component(
-                                "archive_cache",
-                                crate::health::HealthStatus::Healthy,
-                                None,
-                            ),
-                            Err(error) => {
-                                tracing::warn!(%error, "cannot persist archive summary");
-                                ctx.health.update_component(
-                                    "archive_cache",
-                                    crate::health::HealthStatus::Unhealthy,
-                                    Some(error),
-                                );
-                            }
+            } else {
+                continue;
+            };
+            match result {
+                Ok(Some(mut summary)) => {
+                    let changed = match summary.revalidate(files.get(&(hour, index)), now) {
+                        Ok(changed) => changed,
+                        Err(error) => {
+                            failed_requests += 1;
+                            tracing::warn!(%error, hour, index, "cache refresh rejected; retaining previous inputs");
+                            continue;
                         }
-                        files.insert((hour, index), summary);
-                        changed = true;
+                    };
+                    failures.record(index, true);
+                    let path = cache_path(&directory, hour, index);
+                    let saved = tokio::task::spawn_blocking(move || {
+                        let result = save_cache(&path, &summary);
+                        (summary, result)
+                    })
+                    .await;
+                    let (summary, result) = match saved {
+                        Ok(saved) => saved,
+                        Err(error) => {
+                            tracing::warn!(%error, "archive cache writer failed");
+                            continue;
+                        }
+                    };
+                    match result {
+                        Ok(()) => ctx.health.update_component(
+                            "archive_cache",
+                            crate::health::HealthStatus::Healthy,
+                            None,
+                        ),
+                        Err(error) => {
+                            tracing::warn!(%error, "cannot persist archive summary");
+                            ctx.health.update_component(
+                                "archive_cache",
+                                crate::health::HealthStatus::Unhealthy,
+                                Some(error),
+                            );
+                        }
+                    }
+                    unresolved.remove(&(hour, index));
+                    files.insert((hour, index), summary);
+                    if changed {
                         publication.changed(hour);
                     }
-                    Ok(None) => {
-                        failures.record(index, true);
-                        missing_archives += 1;
-                        metrics::counter!("indicator_backfill_missing_archives_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
-                        tracing::debug!(
-                            symbol = %ctx.binance.symbol,
-                            hour,
-                            source = spec.exchange(),
-                            kind = spec.name(),
-                            "archive not published; leaving a gap for a later pass"
-                        );
-                    }
-                    Err(error) => {
-                        failures.record(index, false);
-                        failed_requests += 1;
-                        metrics::counter!("indicator_backfill_failures_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
-                        tracing::warn!(symbol = %ctx.binance.symbol, %error, hour, source = spec.exchange(), kind = spec.name(), "archive download failed or data rejected; leaving a gap");
-                        if !failures.can_attempt(index) {
-                            tracing::warn!(source = spec.exchange(), kind = spec.name(), "pausing failed archive feed until next pass; other feeds will continue");
-                        }
+                }
+                Ok(None) => {
+                    failures.record(index, true);
+                    missing_archives += 1;
+                    metrics::counter!("indicator_backfill_missing_archives_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
+                    tracing::debug!(
+                        symbol = %ctx.binance.symbol,
+                        hour,
+                        source = spec.exchange(),
+                        kind = spec.name(),
+                        "archive not published; leaving a gap for a later pass"
+                    );
+                }
+                Err(error) => {
+                    failures.record(index, false);
+                    failed_requests += 1;
+                    metrics::counter!("indicator_backfill_failures_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
+                    tracing::warn!(symbol = %ctx.binance.symbol, %error, hour, source = spec.exchange(), kind = spec.name(), "archive download failed or data rejected; leaving a gap");
+                    if !failures.can_attempt(index) {
+                        tracing::warn!(source = spec.exchange(), kind = spec.name(), "pausing failed fallback until next pass; official trade days and other feeds will continue");
                     }
                 }
             }
-            if changed && publication.due() {
+            if publication.due() {
                 let _slot = pass.acquire().await;
-                publication.refresh(&ctx, &mut files, start..end).await;
+                publication
+                    .refresh(
+                        &ctx,
+                        &mut files,
+                        source_start(now, Kind::Trades)..queue::end(now),
+                    )
+                    .await;
             }
         }
+        let now = Utc::now().timestamp_millis() as u64;
+        let start = source_start(now, Kind::Trades);
+        let end = queue::end(now);
         if publication.pending() {
             let _slot = pass.acquire().await;
             publication.refresh(&ctx, &mut files, start..end).await;
         }
-        tracing::info!(event = "history.pass_completed", symbol = %ctx.binance.symbol, cached_files = files.len(), missing_archives, failed_requests, retry_secs = 900, "chart backfill pass completed");
-        let complete = failed_requests == 0 && missing_archives == 0;
+        tracing::info!(event = "history.pass_completed", symbol = %ctx.binance.symbol, cached_files = files.len(), missing_archives, failed_requests, retry_secs = 30, "chart backfill pass completed");
+        unresolved.retain(|(hour, index)| *hour >= source_start(now, sources[*index].kind));
+        let complete = unresolved.is_empty() && queue.next(now, &files, &local_hours).is_none();
         ctx.health.update_component_with_metrics("indicator_backfill",
             if complete { crate::health::HealthStatus::Healthy } else { crate::health::HealthStatus::Degraded },
             Some(if complete { "archive pass complete; available history published" } else { "some archives missing, failed or rejected; retry scheduled" }.into()),
             Some(serde_json::json!({"cached_files": files.len(), "missing_archives": missing_archives, "failed_requests": failed_requests, "range_start_ms": start, "range_end_ms": end})),
         );
-        tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }

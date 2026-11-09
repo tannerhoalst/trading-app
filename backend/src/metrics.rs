@@ -395,16 +395,6 @@ impl CpuUsageTracker {
 mod metrics_audit_tests {
     use super::*;
     use metrics_exporter_prometheus::PrometheusBuilder;
-    use std::sync::OnceLock;
-
-    fn install_test_recorder() -> &'static metrics_exporter_prometheus::PrometheusHandle {
-        static HANDLE: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
-        HANDLE.get_or_init(|| {
-            PrometheusBuilder::new()
-                .install_recorder()
-                .expect("failed to install Prometheus recorder")
-        })
-    }
 
     fn find_metric_value(rendered: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
         for line in rendered.lines() {
@@ -435,7 +425,11 @@ mod metrics_audit_tests {
 
     #[test]
     fn test_metrics_audit_smoke() {
-        let handle = install_test_recorder();
+        // Other tests publish the same unlabeled gauges from concurrent workers.
+        // This synchronous audit must observe only its own collector's writes.
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _guard = metrics::set_default_local_recorder(&recorder);
         let collector = MetricsCollector::new();
 
         let before = handle.render();

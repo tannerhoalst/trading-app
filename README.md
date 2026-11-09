@@ -9,7 +9,7 @@ The application is read-only. It does not place trades.
 ## Requirements
 
 - Network access to the configured public exchange endpoints
-- Rust 1.88 or newer
+- Rust 1.89 or newer
 - Node.js 22.13+ or 24+
 - Linux with Bash and `setsid`
 
@@ -45,15 +45,16 @@ also triggers cleanup. The launcher allows up to 10 seconds for graceful shutdow
 any remaining processes it launched so they cannot keep the ports occupied.
 
 Use the market selector in the header to switch between **Bitcoin — BTC/USDT Perp** and
-**Ethena — ENA/USDT Perp**. Only the selected chart collects live data
-and downloads historical data (including raw-trade recovery). Binance perpetual candles remain the price source for the selected coin.
+**Ethena — ENA/USDT Perp**. Service mode collects BTC continuously, including historical recovery,
+regardless of the selected chart. Add ENA to `collection.instruments` to collect it as well.
+Binance perpetual candles remain the price source for each coin.
 Bitcoin keeps its existing `trade_data/` files; Ethena saves its history, checkpoints and archive
 cache under `trade_data/markets/ENAUSDT/`. First-time ENA history fills progressively.
 
 The top-level `markets = ["BTCUSDT", "ENAUSDT"]` configuration enables both markets. Each WebSocket
 connection selects one market with `/ws?symbol=ENAUSDT`; `/ws` retains the configured default.
 Open interest is measured in the selected base asset (BTC or ENA). ENA prices retain five decimals.
-Historical downloads do not advance to another pair when the selected chart finishes. Missing
+Historical downloads are restricted to configured service subscriptions. Missing
 archives remain gaps; downloaded history is reused after restart.
 
 
@@ -81,7 +82,7 @@ The checked-in configuration and generated defaults target a desktop PC:
 `./scripts/dev.sh` already builds the optimized release backend. Runtime workers use the available
 CPU cores automatically; no Raspberry Pi CPU limit is imposed. Extra RAM provides room for both
 markets and their history caches, while the shared archive-provider throttle still controls download
-speed. Historical downloads are restricted to the selected chart. Restart the launcher to apply configuration
+speed. Collection follows `collection.instruments`, which defaults to BTC only. Restart the launcher to apply configuration
 changes. The optional Pi deployment uses its own compact configuration.
 
 The combined OI/CVD pane plots aggregate open interest as a thin white line over a perp-minus-spot
@@ -100,7 +101,7 @@ is green above zero and red below zero, with no shaded fill; each candle retains
 Tape Speed restores the original combined spot/perpetual trade count per displayed candle, with
 an orange one-physical-pixel line and no fill. Counts sum across the selected timeframe; missing
 counts break the line. Premium Index data remains calculated and retained but has no chart pane.
-For the selected chart, the backend backfills fourteen displayed days plus hidden price/trade-flow
+For each subscribed instrument, the backend backfills fourteen displayed days plus hidden price/trade-flow
 warmup in the background using
 Binance's public candle/OI endpoints and free CryptoHFTData archives for the other inputs.
 Validated hourly summaries are cached on disk and reused on restart. Historical OI and the OI
@@ -142,21 +143,20 @@ Binance has a directory because its connector includes trade pipelines, connecti
 REST history, and reconciliation. The other exchanges have their own modules alongside it.
 Common market state and frontend messages belong to `app/` and `api/`, respectively.
 
-Startup registers configured market names only. The first chart connection initializes that pair
-and restores its checkpoint and local minute files before sending the initial chart snapshot. Unseen
-pairs do not open storage, load saved state, or start persistence/monitoring workers. Returning to a
-previously opened pair reuses its initialized state. Remote price and indicator
-history downloads only for the chart selected in the frontend. No remote history starts before a
-chart connects. Switching charts pauses the previous market after its in-flight request finishes,
-including between Binance candle pages, and preserves its progress. Completing a backfill never
-starts another market; periodic refreshes also wait until that market is selected. Closing all chart
-connections pauses history downloads. With multiple clients, the latest connected chart wins;
-closing it returns to the most recently connected chart still open. Existing caches are preserved.
-Live collection follows that same selection: sockets, REST polling and ingest
-workers run only for the selected pair. Switching waits for the old collection session to stop before
-starting the new one. Closing all charts stops live collection too; a headless backend stays idle.
-Returning to a pair retains its chart/cache and starts fresh live observations. Periods spent away
-from a pair are not collected live; available historical data fills those gaps when that pair is selected.
+Service mode initializes `collection.instruments` at startup, restores their state, and starts live
+feeds and historical recovery without a browser. The default subscription is BTCUSDT. Chart
+connections cannot stop or redirect these feeds. Other configured display markets initialize their
+saved chart state on first view but collect nothing until explicitly subscribed. BTC keeps its
+existing root; ENA uses `markets/ENAUSDT/`.
+
+Use `backend --collect BTCUSDT,ENAUSDT` to override subscriptions, or explicitly choose
+`backend --collection-mode on_demand` for the previous chart-driven lifecycle. On-demand mode is
+intended for interactive viewing and must not supply an autonomous bot. Both modes retain shared
+provider throttles and bounded ingestion queues.
+
+The [research data contract](docs/research-data-contract.md) documents the durable event journal,
+point-in-time queries, immutable dataset exports, shared feature engine, and operational evidence.
+
 Exchange API outages cannot prevent local history from appearing. A shared supervisor owns the workers; an unexpected service exit or panic
 triggers shutdown and a nonzero process exit so the service manager can restart it. Shutdown joins
 workers before the final checkpoint, and periodic/final saves use the same writer and persistence
@@ -164,8 +164,8 @@ cursor. Minute rows are saved to the weekly partition for their own timestamp.
 
 The `/health/detailed` response includes per-venue market freshness, funding freshness, indicator persistence, and archive-backfill status. Archive gaps remain
 visible in health and provenance without changing the frontend's immediate-display behavior.
-Saved-file schemas and configuration remain compatible. Chart protocol schema 15 uses explicit
-millisecond timestamps, funding-specific messages, and changed-minute history updates; rebuild
+Chart caches and configuration remain compatible. Research journal schema 2 requires a stopped-writer backup before migration; see the research contract. Chart protocol schema 18 uses explicit
+millisecond timestamps and revisioned computed feature snapshots and patches; rebuild
 backend and frontend together. See [backend architecture](backend/README.md#state-ownership-history-updates-and-shutdown).
 
 ## CVD background

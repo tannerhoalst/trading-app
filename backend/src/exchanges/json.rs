@@ -9,6 +9,8 @@ pub(crate) fn normalized_trade(
     timestamp_ms: Option<u64>,
 ) -> Option<NormalizedTrade> {
     let trade = NormalizedTrade {
+        id: None,
+        count: 1,
         venue,
         market,
         price: price?,

@@ -89,7 +89,9 @@ impl Publication {
             for file in owned_files.values().filter(|file| file.source == 0) {
                 for (&time, minute) in file.minutes.range(seed..affected.end) {
                     if let Some(candle) = &minute.candle {
-                        rows.entry(time / 1_000).or_insert_with(|| TotalData {
+                        let row = rows.entry(time / 1_000).or_insert_with(|| TotalData {
+                            candle_checked_at_ms: 0,
+                            revisions: Default::default(),
                             candle_open_time_secs: time / 1_000,
                             current_time_ms: time + MINUTE - 1,
                             candle: candle.clone(),
@@ -104,6 +106,9 @@ impl Publication {
                                 ..Default::default()
                             },
                         });
+                        row.candle_checked_at_ms = file.validation.checked_at_ms;
+                        row.candle = candle.clone();
+                        row.provenance.candle = MetricSource::FuturesKline;
                     }
                 }
             }
@@ -139,6 +144,7 @@ impl Publication {
             .retain(|time, _| retained.contains(time) && !affected.contains(time));
         self.moments
             .extend(moments.into_iter().map(|moment| (moment.time, moment)));
+        let _publication = ctx.state.research.publication.lock().await;
         let changed = {
             let mut buffer = ctx.state.buffer.lock().await;
             // Merge against current live state, not the earlier reconstruction snapshot.
@@ -151,6 +157,12 @@ impl Publication {
                 })
                 .collect::<Vec<_>>()
         };
+        if crate::research::commit(ctx, &changed, "archive_reconciliation")
+            .await
+            .is_none()
+        {
+            return;
+        }
         let changed_rows = changed.len();
         let profile = {
             let mut profile = ctx.state.open_interest_profile.lock().await;

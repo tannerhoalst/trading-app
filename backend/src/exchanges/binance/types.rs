@@ -17,6 +17,8 @@ pub(super) struct SpotTrade {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct PerpTrade {
+    #[serde(rename = "t")]
+    pub(super) trade_id: u64,
     #[serde(rename = "p")]
     pub(super) price: String,
     #[serde(rename = "q")]
@@ -29,6 +31,8 @@ pub(super) struct PerpTrade {
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub(super) struct OpenInterestSample {
+    #[serde(default)]
+    pub(super) received_at_ms: u64,
     pub(super) value: f64,
     #[serde(default)]
     pub(super) price: Option<f64>,
@@ -56,6 +60,8 @@ pub(super) struct StreamMessage {
 
 #[derive(Debug)]
 pub(super) struct Trade {
+    pub(super) received_at_ms: u64,
+    pub(super) id: Option<u64>,
     pub(super) price: f64,
     pub(super) quantity: f64,
     pub(super) is_buyer_maker: bool,
@@ -103,7 +109,7 @@ impl TradeIngestPolicy {
 }
 
 pub(super) enum TradeInput {
-    Raw(Value),
+    Raw(Value, u64),
     Prepared(Trade, TradeIngestPolicy),
 }
 
@@ -122,8 +128,9 @@ impl TradePipeline {
     pub(super) async fn send_raw(
         &self,
         value: Value,
+        received_at_ms: u64,
     ) -> std::result::Result<(), mpsc::error::SendError<TradeInput>> {
-        self.tx.send(TradeInput::Raw(value)).await
+        self.tx.send(TradeInput::Raw(value, received_at_ms)).await
     }
 
     pub(super) async fn send_prepared(
@@ -154,8 +161,10 @@ impl TryFrom<SpotTrade> for Trade {
         }
 
         Ok(Self {
+            received_at_ms: current_unix_time(),
             price,
             quantity,
+            id: Some(st.trade_id),
             is_buyer_maker: st.is_buyer_maker,
             timestamp: st.trade_time,
         })
@@ -181,8 +190,10 @@ impl TryFrom<PerpTrade> for Trade {
         }
 
         Ok(Self {
+            received_at_ms: current_unix_time(),
             price,
             quantity,
+            id: Some(pt.trade_id),
             is_buyer_maker: pt.is_buyer_maker,
             timestamp: pt.trade_time,
         })

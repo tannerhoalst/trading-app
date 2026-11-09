@@ -1,0 +1,26 @@
+Trading Backend v0.2.0
+
+Usage: target/debug/backend [COMMAND]
+
+Commands:
+  config generate [path]     Generate default config file
+  config validate [path]     Validate config file
+  backfill [hours] [symbol]  Backfill historical data
+  check-health               Run comprehensive health check
+  show-metrics               Display system metrics
+  reset-limits               Reset all rate limits
+  dataset ROOT SYMBOL AS_OF_MS FROM_MS TO_MS OUTPUT  Export an offline immutable dataset
+  replay-bundle ROOT SYMBOL FROM_MS TO_MS OUTPUT  Export causal replay inputs from an offline root
+  --collect BTCUSDT,ENAUSDT  Service subscriptions (default: BTCUSDT)
+  --collection-mode service|on_demand  Collection lifecycle
+  --version, -v              Show version
+  --help, -h                 Show this help
+
+Environment variables:
+  TRADING_PORT            API server port (default: 3000)
+  TRADING_WS_PORT         WebSocket port (default: 3001)
+  TRADING_DATA_DIR        Data directory (default: trade_data)
+  TRADING_FRONTEND_DIR    Compiled dashboard directory (optional)
+  TRADING_LOG_LEVEL       Log level (default: info)
+  CONFIG_PATH            Configuration file path
+  BINANCE_SYMBOL          Binance market symbol (default: BTCUSDT)

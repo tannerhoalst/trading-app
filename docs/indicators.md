@@ -120,7 +120,7 @@ observations remain blank and are not blended across. This adds no EMA or score 
 The PDF describes a horizontal meter using Bybit perpetuals and Bitstamp spot; these feeds,
 z-score scaling, and background appearance are deliberate adaptations, not an exact replica.
 
-The implementation lives in [`rollingCvd.js`](../frontend/src/lib/indicators/rollingCvd.js);
+The implementation lives in [`rollingCvd.js`](../packages/market-features/rollingCvd.js);
 [`CvdBackground.js`](../frontend/src/lib/chart/renderers/CvdBackground.js) handles drawing.
 Calculation, missing-data, correction, opacity, and gradient-threshold checks are in
 [`rollingCvd.test.js`](../frontend/tests/rollingCvd.test.js),
@@ -185,7 +185,7 @@ refresh automatically; OI and funding caches remain reusable.
 
 ## Rolling Deviation Bands
 
-Chart settings offers **Rolling Deviation Bands**, calculated in the frontend over the latest
+Chart settings offers **Rolling Deviation Bands**, calculated by the server feature engine over the latest
 **1,440 candles on the selected timeframe**, including the forming candle.
 
 `typical_price = (high + low + close) / 3`
@@ -313,7 +313,7 @@ false open-interest activity. The point of control and value area use absolute O
 
 Opening a chart enables collection and historical downloads for that selected market only.
 About nineteen days of price candles are restored without delaying live collection. Five days plus one 5m alignment bucket are hidden warmup context for the displayed
-fourteen-day chart. The backend snapshot and frontend canonical minute store retain that whole
+fourteen-day chart. The server feature publisher retain that whole
 range. Spot/perpetual trade-flow backfill uses the same nineteen-day-plus-five-minute range,
 rounded outward to whole archive hours, so hidden CVD context is restored as well. Other
 indicator archives (OI, funding) remain limited to fourteen days. `data_management.enable_indicator_backfill` defaults to `true`, including when an old
@@ -327,11 +327,32 @@ configuration omits the setting. Set it to `false` to collect locally only.
 | Funding Rate | Archived funding estimates normalized to eight hours and weighted by historical base OI |
 | OI profile | Changes between consecutive valid closing-minute aggregate OI observations, placed at the contemporaneous OI-weighted price |
 
-The remaining inputs come from [CryptoHFTData's public hourly archives](https://www.cryptohftdata.com/docs).
-No API key or Python installation is required. Files publish approximately 15 minutes after an
-hour closes, so a fresh installation can initially have a gap between archived and live data.
-The worker retries missing and newly published hours every 15 minutes. It processes newer hours
-first and limits requests to at most 50/minute. Chart refreshes are batched at completed-hour
+Validated cached hours are reused first. For missing or revalidation-due trade-flow hours, Binance uses its official
+minute-klines API, and Bybit/OKX prefer their exchange-owned daily trade archives:
+
+- [Bybit perpetual archives](https://public.bybit.com/trading/) and
+  [spot archives](https://public.bybit.com/spot/) use UTC calendar days. Perpetual timestamps
+  are decimal seconds; spot timestamps are milliseconds. Both are normalized to event-time minutes.
+- [OKX historical market data](https://www.okx.com/docs-v5/en/#public-data-rest-api-get-historical-market-data)
+  supplies daily trade ZIP URLs. Its trade-file calendar is UTC+8, including discovery parameters;
+  output minutes remain UTC. Perpetual quantities use the verified OKX contract multiplier.
+- [CryptoHFTData's public hourly archives](https://www.cryptohftdata.com/docs) fill trade hours
+  when an official day is unpublished, missing, rejected, or fails to download. Hyperliquid trades,
+  non-Binance OI, and observed funding estimates continue to use these archives. Settled funding
+  rates and coarser OI are not substituted for the existing observations.
+
+No API key or Python installation is required. Official files cover completed days and may publish
+later; the hourly fallback usually publishes approximately 15 minutes after an hour closes.
+Decoded official days, including misses, have a one-hour memory TTL and a 128-day-entry cap.
+This avoids downloading a daily file separately for every hour while bounding memory and refresh age.
+Missing hours in an otherwise valid daily file use the fallback. The queue reevaluates the clock
+at every request boundary: the latest two eligible hours take priority, followed by missing older
+inputs and overdue cache checks. When no recent job is pending, every fifth dispatch prioritizes
+overdue cache validation so missing older files cannot starve corrections. Eligibility advances as new hours become available. Missing or
+failed jobs defer for at least 15 minutes; idle workers wake every 30 seconds. Work runs in batches
+of at most 128 jobs before refreshing metadata and health. CryptoHFTData and Binance have separate 50 requests/minute budgets; Bybit and OKX each
+have a separate conservative 2 requests/second budget, shared across symbols. Official discovery,
+file downloads, and retries each wait for chart selection. Chart refreshes are batched at completed-hour
 boundaries after at least 30 seconds, plus a final flush. Only changed minutes are transmitted.
 Reconstruction uses eleven minutes of preceding/following carry context; funding-interval changes
 trigger a full rebuild. Initial cache scans also use full reconstruction. Downloading a
@@ -340,6 +361,17 @@ speed and archive availability.
 Restarting reuses the summaries in `<data_dir>/indicator-backfill-v1`; raw archive trades are not
 retained. Old cache hours expire as the extended CVD retention window advances. Already cached trade-flow
 hours are reused; older OI and funding files are not required for CVD reconstruction.
+Cache schema 6 records `provider` (`binance_rest`, `bybit_archive`, `okx_archive`, or
+`crypto_hft_data`), the venue/feed ID, event hour, units, observations, and normalized minute inputs.
+Its validation metadata includes `checked_at_ms`, a SHA-256 content fingerprint, a monotonic
+revision, and `reconciled` (validated exchange-owned input versus provisional fallback).
+Fallback hours with an official provider become eligible for another check after one hour;
+other fallback inputs after six hours; official inputs after 24 hours. These are eligibility
+intervals, not delivery deadlines. Older compatible caches remain usable as `legacy` and enter
+the refresh queue. A failed refresh retains the previous valid data, and official cached data
+cannot downgrade to fallback. Identical content updates freshness without changing its revision;
+changed content replaces the hour atomically and triggers dependent reconstruction. Fingerprints
+are checked again on cache reload. Reconciliation does not certify exchange completeness.
 
 Validation checks instrument names, timestamp units and bounds, finite positive prices/sizes,
 aggressor sides, duplicate/conflicting trade IDs, OKX contract units against its instrument
@@ -348,18 +380,56 @@ Earlier-hour trade replays are excluded. Out-of-order OI is not moved to arrival
 indefinitely. Funding uses observation time (including the older OKX timestamp correction) and
 only normalizes a non-Hyperliquid rate when adjacent observed settlement transitions establish its
 period. Hyperliquid funding is hourly. Archive files and decoded row counts have size limits.
-Downloads time out, honor rate-limit backoff, and retry without stopping live collection.
+Downloads time out and retry without stopping live collection. CryptoHFTData 429/5xx responses
+return immediately to the queue, releasing shared capacity. Provider-wide cooldowns honor
+`Retry-After` (seconds or HTTP date), with a minimum 15-minute delay, across symbols and feeds.
+Every actual request reacquires capacity and rechecks chart selection. Official HTTP retry waits
+also release shared capacity before sleeping.
+Daily CSVs stream through bounded decompression on the blocking pool, with cancellation on shutdown.
+Limits are 128 MiB compressed, 1 GiB decoded, eight million rows/day, two million distinct IDs/hour,
+and 4 KiB per record. Gzip/ZIP integrity, required headers, instrument/day bounds, aggressor side,
+and duplicate consistency must pass before any hourly summary from a day is accepted. Files must
+advance by event hour; numeric IDs must advance for new trades. Conflicting duplicates, hour
+regressions, malformed records, and exceeded limits reject the day and use hourly fallback.
+Identical duplicates within an hour are counted once. Empty days/hours do not certify zero activity.
 After eight consecutive download or validation failures from one archive feed, that feed pauses
-until the next pass while other feeds continue. HTTP 404 means the provider has no file for that
+its fallback until the next pass while official Bybit/OKX days and other feeds continue. HTTP 404 means the provider has no file for that
 hour; it leaves a gap, does not count toward this cutoff, and is checked again on a later pass.
 This allows older archives to load even after consecutive missing hours. Local hours
 with CVD but no trade counts remain eligible for backfill; a recorded count of zero is valid data.
 
-Each metric is merged separately: recorded local CVD/OI take precedence, and archive
-funding observations never replace locally recorded minutes. Repeated imports replace their previous
-contribution rather than adding it again. Rolling bands and anchored VWAPs are recalculated from candle OHLCV in the frontend;
+Each metric is merged separately. Exchange candle corrections replace local closed candles;
+a candle's validation time prevents an older cache entry from undoing a newer exchange response.
+Archived trade flow replaces incomplete live values. Finalized live flow with all eight feeds
+observed and no known gaps remains authoritative; late live patches cannot undo an archive
+replacement. Live OI and funding observations retain their own provenance. A price-only bootstrap
+does not alter indicator inputs. Repeated imports replace previous contributions rather than add. Rolling bands and anchored VWAPs are recalculated from candle OHLCV in the server feature worker;
 legacy calendar-band moments are not active indicator inputs. Historical
 profile bins are separate from live bins and are replaced on refresh.
+
+Live trades retain exchange identities scoped by venue and market; Hyperliquid identities also
+include event/block time. Feed coverage begins with the first valid identified trade after
+connection, and received heartbeats maintain it; a socket handshake alone is insufficient. Exact repeated deliveries count once. Conflicting duplicates, missing
+IDs, malformed trades, Binance trade-ID holes, disconnects, and rejected late events invalidate
+coverage. OKX aggregated prints preserve their reported execution count. The identity cache is
+bounded to 500,000 entries and approximately four minutes; exhaustion fails closed and marks a gap.
+A bounded 120-second event-lateness allowance updates the correct minute, including event-time
+open/close ordering. Finalization waits until minute end plus 120 seconds and runs even in quiet
+markets. `coverage_mask` assigns two bits per venue (perpetual then spot), in Binance, Bybit, OKX,
+Hyperliquid order. `complete` requires all eight feeds to cover the entire minute without a known
+gap and `finalized=true`. Consecutive minute buckets alone never establish completeness. A later
+gap discovery revokes published live completeness and permits historical repair. Feeds without
+sequence guarantees still rely on observed socket continuity; this cannot prove every exchange
+execution was delivered. Restarted feeds begin with no coverage claim; legacy flags lacking the
+new evidence are downgraded when loaded.
+
+Canonical storage carries independent candle/trade revisions. The backend allocates revisions only
+when canonical values or authority change. Corrections behind the persistence cursor are saved again,
+and a disk acknowledgement clears a dirty row only if its revision still matches. Writes batch
+up to 256 rows per durable append. In on-demand mode, chart deselection drains pending updates after
+collectors stop; service subscriptions continue independently. Schema 17 charts consume computed
+publications with a separate publisher epoch and revision, including all dependent feature corrections.
+Each new connection receives a full feature snapshot before accepting patches.
 
 These checks detect common corruption and coverage problems; they cannot prove an archive has
 every trade. CVD requires all eight source files for a reconstructed minute and uses available paired history
@@ -376,6 +446,10 @@ and as a `missing_archives` count in the end-of-pass info log. `history.publishe
 changed-row count, reconstruction range, duration, and transmitted bytes; it does not certify
 that every source was present. `/health/detailed` also reports archive-pass
 status, cached file counts, missing archives, failed requests, and live per-venue feed freshness.
+`history.official_day` logs accepted daily files; `history.official_missing` (debug) and
+`history.official_rejected` (warning) explain fallback. `history_provider_hours_total{source,provider}`
+counts successfully fetched hours, and `history_official_failures_total{source}` counts rejected
+or failed official days. These request counters exclude cache hits and do not certify completeness.
 The backfill status remains degraded when a pass has missing archives. Prometheus exposes
 `history_reconstruction_ms`, `history_reconstructed_rows_total`,
 `history_published_rows_total`, `history_published_bytes_total`,
@@ -390,7 +464,7 @@ The earlier OI-weighting release introduced a new aggregate history: `indicator_
 `minute_metrics.v7.<session>.jsonl`. Older files remain on disk but are excluded because they
 contain different weighting methods or venue sets. Aggregate CVD state starts fresh at this
 upgrade; Binance price history remains available. Subsequent restarts restore the new state.
-WebSocket schema 15 uses bits 0–3 for Binance, Bybit, OKX, and Hyperliquid. Rebuild/deploy backend
+WebSocket schema 18 uses bits 0–3 for Binance, Bybit, OKX, and Hyperliquid. Rebuild/deploy backend
 and frontend together, then reload existing browser tabs.
 
 Retired `bands`, `band_moment`, and checkpoint band fields are ignored when reading existing
@@ -401,7 +475,7 @@ all shipped configurations have been updated. Rolling bands retain their 2.5 mul
 
 Liquidation and premium fields in existing files remain readable but are ignored. Their collection,
 calculations and chart payloads have been removed. Funding is stored under the legacy `derivatives`
-key for schema-7 compatibility and transmitted under `funding` in chart schema 15.
+key for schema-7 compatibility and normalized into computed bars in chart schema 18.
 
 ## Supported markets and units
 
@@ -440,3 +514,8 @@ Per-market status is available at `/api/markets/ENAUSDT/status` and detailed hea
 `/markets/ENAUSDT/health/detailed` (replace ENAUSDT with BTCUSDT for Bitcoin). Indicator metrics
 include a `symbol` label, and the OI metric is `aggregate_open_interest_base`. Backfill progress
 logs identify their symbol. `/api/status` and `/health/detailed` retain the configured default market.
+
+The chart now consumes WebSocket schema 18 computed publications. See the
+[server feature contract](research-data-contract.md#server-feature-publication); raw minute revisions
+are reconciled on the backend, and the browser orders complete feature revisions rather than
+independently merging or recalculating indicator inputs.

@@ -18,7 +18,6 @@ use tracing::{debug, info, warn};
 use crate::api::protocol::WebSocketMessage;
 use crate::app::market::MarketContext;
 use crate::domain::time::current_unix_time;
-use crate::indicators::candles::TradeType;
 use crate::ingestion::aggregation::{MarketKind, Venue};
 
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +43,51 @@ impl Adapter {
         Self::Okx,
         Self::Hyperliquid,
     ];
+
+    fn feeds(self) -> Vec<(Venue, MarketKind)> {
+        match self {
+            Self::BybitSpot => vec![(Venue::Bybit, MarketKind::Spot)],
+            Self::BybitPerpetual => vec![(Venue::Bybit, MarketKind::Perpetual)],
+            Self::Okx => vec![
+                (Venue::Okx, MarketKind::Spot),
+                (Venue::Okx, MarketKind::Perpetual),
+            ],
+            Self::Hyperliquid => vec![
+                (Venue::Hyperliquid, MarketKind::Spot),
+                (Venue::Hyperliquid, MarketKind::Perpetual),
+            ],
+        }
+    }
+    async fn disconnected(self, ctx: &MarketContext) {
+        let now = current_unix_time();
+        for (venue, market) in self.feeds() {
+            if !crate::research::record(
+                ctx,
+                crate::storage::journal::Event::Feed {
+                    venue,
+                    market,
+                    status: "disconnected".into(),
+                },
+                now,
+            )
+            .await
+            {
+                return;
+            }
+            ctx.state
+                .builder
+                .lock()
+                .await
+                .feeds
+                .disconnected(venue, market, now);
+        }
+    }
+    async fn heartbeat(self, ctx: &MarketContext) {
+        let mut builder = ctx.state.builder.lock().await;
+        for (venue, market) in self.feeds() {
+            builder.feeds.heartbeat(venue, market, current_unix_time());
+        }
+    }
 
     const fn name(self) -> &'static str {
         match self {
@@ -156,6 +200,7 @@ async fn run_adapter_forever(ctx: Arc<MarketContext>, adapter: Adapter) {
         let connected_at = Instant::now();
         let result =
             run_adapter_connection(&ctx, adapter, &hyperliquid_spot, &mut shutdown_rx).await;
+        adapter.disconnected(&ctx).await;
         if shutdown_requested(&shutdown_rx) {
             break;
         }
@@ -246,7 +291,9 @@ async fn run_adapter_connection(
             message = socket.next() => {
                 match message {
                     Some(Ok(Message::Text(text))) => {
+                        let received_at = current_unix_time();
                         last_received = Instant::now();
+                        adapter.heartbeat(ctx).await;
                         ctx.metrics.record_ws_message(adapter.name());
                         if text.as_str() == "pong" {
                             continue;
@@ -256,19 +303,20 @@ async fn run_adapter_connection(
                                 if let Some(error) = exchange_control_error(&value) {
                                     return Err(error);
                                 }
-                                apply_updates(ctx, parse_text(ctx.binance.instrument(), adapter, &value, hyperliquid_spot, contract_base)).await;
+                                apply_updates(ctx, parse_text(ctx.binance.instrument(), adapter, &value, hyperliquid_spot, contract_base), received_at).await;
                             }
                             Err(error) => {
                                 ctx.metrics.record_ws_error(adapter.name(), "invalid_json");
-                                debug!(venue = adapter.name(), %error, "ignored invalid aggregate JSON frame");
+                                return Err(format!("invalid aggregate JSON frame: {error}"));
                             }
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
                         last_received = Instant::now();
+                        adapter.heartbeat(ctx).await;
                         socket.send(Message::Pong(payload)).await.map_err(|error| error.to_string())?;
                     }
-                    Some(Ok(Message::Pong(_))) => last_received = Instant::now(),
+                    Some(Ok(Message::Pong(_))) => { last_received = Instant::now(); adapter.heartbeat(ctx).await; },
                     Some(Ok(Message::Close(frame))) => return Err(format!("closed: {frame:?}")),
                     Some(Ok(_)) => {}
                     Some(Err(error)) => return Err(error.to_string()),
@@ -335,30 +383,50 @@ fn exchange_control_error(value: &Value) -> Option<String> {
     Some(format!("exchange control error {code}: {message}"))
 }
 
-async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
-    for trade in updates.trades {
-        {
-            let mut aggregate = ctx.session.market_aggregator.lock().await;
-            if !aggregate.record_trade(trade) {
-                continue;
+async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates, received_at: u64) {
+    if !updates.gaps.is_empty() {
+        let now = current_unix_time();
+        for (venue, market) in &updates.gaps {
+            if !crate::research::record(
+                ctx,
+                crate::storage::journal::Event::Feed {
+                    venue: *venue,
+                    market: *market,
+                    status: "invalid_batch".into(),
+                },
+                received_at,
+            )
+            .await
+            {
+                return;
             }
+            ctx.state.builder.lock().await.feeds.gap(
+                *venue,
+                *market,
+                now.saturating_sub(crate::indicators::trade_state::LATENESS_MS),
+                now,
+            );
         }
-        let trade_type = match trade.market {
-            MarketKind::Spot => TradeType::Spot,
-            MarketKind::Perpetual => TradeType::Perp,
-        };
-        let mut builder = ctx.state.builder.lock().await;
-        let _ = builder.process_supplemental_trade(
-            trade.price,
-            trade.quantity_base,
-            trade.is_buy,
-            trade.timestamp_ms,
-            trade_type,
-        );
+    }
+    for trade in updates.trades {
+        ingest_trade(ctx, trade, received_at).await;
     }
     if !updates.open_interest.is_empty() || !updates.perpetual_prices.is_empty() {
         let mut aggregate = ctx.session.market_aggregator.lock().await;
         for (venue, value, timestamp_ms) in updates.open_interest {
+            if !crate::research::record(
+                ctx,
+                crate::storage::journal::Event::OpenInterest {
+                    venue,
+                    value_base: value,
+                    exchange_time_ms: timestamp_ms,
+                },
+                received_at,
+            )
+            .await
+            {
+                return;
+            }
             let accepted = aggregate.update_open_interest(venue, value, timestamp_ms);
             metrics::counter!(
                 "aggregate_open_interest_updates_total", "symbol" => ctx.binance.symbol.clone(),
@@ -368,6 +436,19 @@ async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates) {
             .increment(1);
         }
         for (venue, price, timestamp_ms) in updates.perpetual_prices {
+            if !crate::research::record(
+                ctx,
+                crate::storage::journal::Event::PerpetualPrice {
+                    venue,
+                    price,
+                    exchange_time_ms: timestamp_ms,
+                },
+                received_at,
+            )
+            .await
+            {
+                return;
+            }
             let _ = aggregate.update_perpetual_price(venue, price, timestamp_ms);
         }
     }
@@ -391,6 +472,7 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
             _ = interval.tick() => {}
         }
         let now = current_unix_time();
+        publish_trade_minutes(&ctx, now).await;
         let snapshot = {
             let mut aggregate = ctx.session.market_aggregator.lock().await;
             for feed in aggregate.venue_health(now) {
@@ -456,6 +538,7 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
                 || (previous - snapshot.open_interest_base).abs() > 0.000_001
         });
         if oi_changed {
+            let _publication = ctx.state.research.publication.lock().await;
             let ohlc = ctx.state.builder.lock().await.update_open_interest(
                 snapshot.open_interest_base,
                 now,
@@ -467,6 +550,18 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
                     .lock()
                     .await
                     .update_open_interest_for_candle(candle_open_time_secs, ohlc);
+                let rows = ctx
+                    .state
+                    .buffer
+                    .lock()
+                    .await
+                    .range(candle_open_time_secs..candle_open_time_secs + 1);
+                if crate::research::commit(&ctx, &rows, "live_open_interest")
+                    .await
+                    .is_none()
+                {
+                    return;
+                }
                 let message = WebSocketMessage::OpenInterestUpdate {
                     time: crate::domain::time::UnixSeconds(candle_open_time_secs).to_millis(),
                     value: snapshot.open_interest_base,
@@ -501,20 +596,6 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
                 let _ = ctx.publisher.live_tx.send(json);
             }
         }
-
-        let current = {
-            let builder = ctx.state.builder.lock().await;
-            builder.get_current_candle_data()
-        };
-        if let Some(current) = current {
-            let message = WebSocketMessage::CvdUpdate {
-                time: crate::domain::time::UnixSeconds(current.candle_open_time_secs).to_millis(),
-                trade_delta: current.trade_delta,
-            };
-            if let Ok(json) = message.to_json() {
-                let _ = ctx.publisher.live_tx.send(json);
-            }
-        }
     }
 }
 
@@ -535,6 +616,98 @@ fn parse_text(
 
 fn shutdown_requested(receiver: &watch::Receiver<bool>) -> bool {
     *receiver.borrow()
+}
+
+pub(crate) async fn mark_trade_gap(ctx: &MarketContext, venue: Venue, market: MarketKind) {
+    let now = current_unix_time();
+    if !crate::research::record(
+        ctx,
+        crate::storage::journal::Event::Feed {
+            venue,
+            market,
+            status: "gap".into(),
+        },
+        now,
+    )
+    .await
+    {
+        return;
+    }
+    ctx.state.builder.lock().await.feeds.gap(
+        venue,
+        market,
+        now.saturating_sub(crate::indicators::trade_state::LATENESS_MS),
+        now,
+    );
+}
+
+/// All live venues use one identity/coverage/event-time path.
+pub(crate) async fn ingest_trade(
+    ctx: &MarketContext,
+    trade: crate::domain::NormalizedTrade,
+    received_at: u64,
+) {
+    if !trade.is_valid() {
+        mark_trade_gap(ctx, trade.venue, trade.market).await;
+        return;
+    }
+    if !crate::research::record(
+        ctx,
+        crate::storage::journal::Event::Trade {
+            trade: trade.clone(),
+        },
+        received_at,
+    )
+    .await
+    {
+        return;
+    }
+    if ctx
+        .state
+        .builder
+        .lock()
+        .await
+        .ingest(&trade, current_unix_time())
+    {
+        ctx.session
+            .market_aggregator
+            .lock()
+            .await
+            .record_trade(&trade);
+    }
+}
+
+pub(crate) async fn publish_trade_minutes(ctx: &MarketContext, now: u64) {
+    let _publication = ctx.state.research.publication.lock().await;
+    let (rows, invalidated) = {
+        let mut builder = ctx.state.builder.lock().await;
+        let rows = builder.drain_updates(now);
+        (rows, builder.feeds.take_invalidated())
+    };
+    let canonical = {
+        let mut buffer = ctx.state.buffer.lock().await;
+        let mut canonical = Vec::new();
+        for time in invalidated {
+            if buffer.invalidate_trade_coverage(time) {
+                canonical.extend(buffer.range(time..time + 1));
+            }
+        }
+        for row in rows {
+            let time = row.candle_open_time_secs;
+            buffer.push(row);
+            canonical.extend(buffer.range(time..time + 1));
+        }
+        canonical
+    };
+    if crate::research::commit(ctx, &canonical, "live_trades")
+        .await
+        .is_none()
+    {
+        return;
+    }
+    for row in canonical {
+        crate::api::publish::broadcast_all_updates(&ctx.publisher, &row).await;
+    }
 }
 
 #[cfg(test)]

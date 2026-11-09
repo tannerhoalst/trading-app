@@ -279,6 +279,8 @@ pub(super) async fn process_historical_trades(
         let quantity = trade.quantity as f64 / 100000000.0; // 8 decimal places for quantity
 
         let trade_obj = Trade {
+            received_at_ms: 0,
+            id: None,
             price,
             quantity,
             is_buyer_maker: trade.is_buyer_maker,

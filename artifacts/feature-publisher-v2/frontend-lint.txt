@@ -1,0 +1,4 @@
+npm notice run bitcoin-market-observatory-ui@0.1.0 lint
+npm notice run prettier --check . && eslint .
+Checking formatting...
+All matched files use Prettier code style!

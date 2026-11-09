@@ -1,4 +1,4 @@
-//! Download history only for the most recently connected chart that is still open.
+//! Share history capacity among service subscriptions, or the selected chart in on-demand mode.
 use crate::domain::Instrument;
 use std::sync::Arc;
 use tokio::sync::{watch, Mutex, OwnedMutexGuard};
@@ -7,6 +7,7 @@ use tokio::sync::{watch, Mutex, OwnedMutexGuard};
 pub(crate) struct HistoryScheduler {
     charts: watch::Sender<Vec<(Arc<()>, Instrument)>>,
     slot: Arc<Mutex<()>>,
+    service: Arc<Vec<Instrument>>,
 }
 
 impl HistoryScheduler {
@@ -15,10 +16,21 @@ impl HistoryScheduler {
         Self {
             charts,
             slot: Arc::new(Mutex::new(())),
+            service: Arc::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn service(instruments: Vec<Instrument>) -> Self {
+        Self {
+            service: Arc::new(instruments),
+            ..Self::new()
         }
     }
 
     pub(crate) fn is_selected(&self, instrument: Instrument) -> bool {
+        if !self.service.is_empty() {
+            return self.service.contains(&instrument);
+        }
         self.charts
             .borrow()
             .last()
@@ -97,11 +109,18 @@ pub(crate) struct HistoryPass {
 }
 
 impl HistoryPass {
+    pub(crate) fn is_selected(&self) -> bool {
+        self.scheduler.is_selected(self.instrument)
+    }
+
     pub(crate) async fn acquire(&self) -> OwnedMutexGuard<()> {
+        if !self.scheduler.service.is_empty() && self.is_selected() {
+            return self.scheduler.slot.clone().lock_owned().await;
+        }
         let mut charts = self.scheduler.charts.subscribe();
         loop {
             let selected = charts.borrow_and_update().last().map(|(_, market)| *market);
-            if selected == Some(self.instrument) {
+            if self.scheduler.service.is_empty() && selected == Some(self.instrument) {
                 let slot = self.scheduler.slot.clone().lock_owned().await;
                 // Selection may change while the previous request is completing.
                 if charts.borrow_and_update().last().map(|(_, market)| *market)
@@ -121,6 +140,21 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use Instrument::{Bitcoin, Ethena};
+
+    #[tokio::test]
+    async fn service_subscriptions_ignore_chart_selection_and_disconnects() {
+        let scheduler = HistoryScheduler::service(vec![Bitcoin]);
+        let btc = scheduler.begin(Bitcoin);
+        let ena = scheduler.begin(Ethena);
+        assert!(btc.is_selected());
+        let chart = scheduler.select(Ethena);
+        drop(btc.acquire().await);
+        assert!(!ena.is_selected());
+        blocked(&ena).await;
+        drop(chart);
+        drop(btc.acquire().await);
+        assert!(btc.is_selected());
+    }
 
     async fn blocked(pass: &HistoryPass) {
         assert!(

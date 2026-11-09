@@ -26,6 +26,19 @@ connections use 20-second heartbeats and exponential reconnect delays from 1 to 
 OI weights come from the existing live OI collectors, without additional funding-weight REST calls.
 OKX contract metadata is loaded before liquidation subscription to normalize contract sizes.
 
+Indicator backfill has separate shared budgets for Binance REST and CryptoHFTData (one request
+every 1.2 seconds each). Official Bybit and OKX daily trade downloads each use one request every
+500 ms, including OKX file discovery and retries. OKX documents 5 discovery requests per 2 seconds;
+the backend deliberately stays below that. These archive routes were checked on 2026-11-08.
+Official HTTP 429/5xx responses allow one immediate retry with bounded `Retry-After` delay; other errors,
+invalid files, or missing days move to hourly fallback and are reconsidered after the daily-cache TTL.
+Official backoff releases the selected-chart slot. CryptoHFTData 429/5xx responses instead defer
+the job to the queue without an inline retry. A shared provider cooldown honors `Retry-After`
+(seconds or HTTP date), with a 15-minute minimum; other feeds and charts can use released capacity.
+Every request checks chart selection again after throttling. Recent eligible hours preempt older
+jobs at request boundaries. Official hourly caches revalidate after 24 hours, provisional Bybit/OKX
+hours after one hour, and other fallback inputs after six hours.
+
 Official references:
 
 - [Binance WebSocket stream limits](https://developers.binance.com/docs/binance-spot-api-docs/web-socket-streams)

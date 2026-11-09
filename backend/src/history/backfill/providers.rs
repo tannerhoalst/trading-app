@@ -1,17 +1,161 @@
 use super::*;
 
-// Shared by all market workers, including official Binance backfill requests. New
-// coins must not multiply the anonymous archive provider's 60 requests/minute limit.
-async fn wait_for_request_slot() {
-    static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+// Retry-After applies to the provider, across feeds and selected markets. Keep it
+// outside the selection mutex; queued jobs may defer without reserving capacity.
+fn backoffs() -> &'static std::sync::Mutex<HashMap<String, u64>> {
+    static BACKOFFS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u64>>> =
+        std::sync::OnceLock::new();
+    BACKOFFS.get_or_init(Default::default)
+}
+fn in_backoff(endpoint: &str) -> bool {
+    backoffs()
+        .lock()
+        .unwrap()
+        .get(endpoint)
+        .is_some_and(|&until| until > crate::domain::time::current_unix_time())
+}
+fn defer(endpoint: &str, response: &reqwest::Response) {
+    let now = crate::domain::time::current_unix_time();
+    let until = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value
+                .parse::<u64>()
+                .ok()
+                .map(|seconds| now.saturating_add(seconds.saturating_mul(1_000)))
+                .or_else(|| {
+                    DateTime::parse_from_rfc2822(value)
+                        .ok()
+                        .and_then(|date| u64::try_from(date.timestamp_millis()).ok())
+                })
+        })
+        .unwrap_or(now + 15 * MINUTE)
+        .max(now + 15 * MINUTE);
+    let mut pending = backoffs().lock().unwrap();
+    pending.retain(|_, deadline| *deadline > now);
+    pending
+        .entry(endpoint.to_owned())
+        .and_modify(|deadline| *deadline = (*deadline).max(until))
+        .or_insert(until);
+}
+
+// Separate budgets: official requests must not consume the third party's quota.
+// Each budget is shared across markets.
+async fn wait_for_request_slot(official: bool) {
+    static BINANCE: tokio::sync::Mutex<Option<tokio::time::Instant>> =
         tokio::sync::Mutex::const_new(None);
-    let mut last = LAST.lock().await;
+    static ARCHIVE: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+        tokio::sync::Mutex::const_new(None);
+    let mut last = if official {
+        BINANCE.lock().await
+    } else {
+        ARCHIVE.lock().await
+    };
     if let Some(previous) = *last {
         tokio::time::sleep_until(previous + Duration::from_millis(1_200)).await;
     }
     *last = Some(tokio::time::Instant::now());
 }
 
+async fn admit(
+    pass: Option<&HistoryPass>,
+    official: bool,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    loop {
+        let slot = match pass {
+            Some(pass) => Some(pass.acquire().await),
+            None => None,
+        };
+        wait_for_request_slot(official).await;
+        if pass.is_none_or(HistoryPass::is_selected) {
+            return slot;
+        }
+        drop(slot);
+    }
+}
+
+pub(super) struct Downloader {
+    official: official::DailyArchives,
+    fallback_endpoint: String,
+}
+
+impl Default for Downloader {
+    fn default() -> Self {
+        Self {
+            official: Default::default(),
+            fallback_endpoint: "https://api.cryptohftdata.com/v1/download".into(),
+        }
+    }
+}
+
+impl Downloader {
+    #[cfg(test)]
+    pub(super) fn with_endpoint(
+        official: official::DailyArchives,
+        fallback_endpoint: String,
+    ) -> Self {
+        Self {
+            official,
+            fallback_endpoint,
+        }
+    }
+    pub(super) async fn preferred(
+        &mut self,
+        client: &reqwest::Client,
+        source: usize,
+        hour: u64,
+        unit: f64,
+        config: &crate::config::BinanceConfig,
+        pass: Option<&HistoryPass>,
+    ) -> Option<FileSummary> {
+        let spec = sources()[source];
+        if !spec.has_official_trades() {
+            return None;
+        }
+        let file = self
+            .official
+            .load(client, source, hour, unit, config.instrument(), pass)
+            .await?;
+        metrics::counter!("history_provider_hours_total", "source" => spec.exchange(), "provider" => "official").increment(1);
+        Some(file)
+    }
+
+    pub(super) async fn download(
+        &mut self,
+        client: &reqwest::Client,
+        source: usize,
+        hour: u64,
+        unit: f64,
+        config: &crate::config::BinanceConfig,
+        pass: Option<&HistoryPass>,
+    ) -> Result<Option<FileSummary>> {
+        let spec = sources()[source];
+        if let Some(file) = self
+            .preferred(client, source, hour, unit, config, pass)
+            .await
+        {
+            return Ok(Some(file));
+        }
+        let result = download_from(
+            client,
+            source,
+            hour,
+            unit,
+            config,
+            &self.fallback_endpoint,
+            pass,
+        )
+        .await;
+        if matches!(result, Ok(Some(_))) {
+            metrics::counter!("history_provider_hours_total", "source" => spec.exchange(), "provider" => if spec.venue == 0 && spec.kind != Kind::Funding { "binance_rest" } else { "cryptohftdata" }).increment(1);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
 pub(super) async fn download(
     client: &reqwest::Client,
     source: usize,
@@ -19,17 +163,38 @@ pub(super) async fn download(
     unit: f64,
     binance: &crate::config::BinanceConfig,
 ) -> Result<Option<FileSummary>> {
+    download_from(
+        client,
+        source,
+        hour,
+        unit,
+        binance,
+        "https://api.cryptohftdata.com/v1/download",
+        None,
+    )
+    .await
+}
+
+async fn download_from(
+    client: &reqwest::Client,
+    source: usize,
+    hour: u64,
+    unit: f64,
+    binance: &crate::config::BinanceConfig,
+    endpoint: &str,
+    pass: Option<&HistoryPass>,
+) -> Result<Option<FileSummary>> {
     let spec = sources()[source];
     if spec.kind == Kind::Retired {
         return Err("retired archive source".into());
     }
     if spec.venue == 0 && spec.kind == Kind::Trades {
-        return binance_klines(client, source, hour, binance)
+        return binance_klines(client, source, hour, binance, pass)
             .await
             .map(Some);
     }
     if spec.venue == 0 && spec.kind == Kind::Oi {
-        return binance_open_interest(client, source, hour, binance)
+        return binance_open_interest(client, source, hour, binance, pass)
             .await
             .map(Some);
     }
@@ -44,17 +209,19 @@ pub(super) async fn download(
     );
     download_archive(
         client,
-        "https://api.cryptohftdata.com/v1/download",
+        endpoint,
         &file,
         binance.instrument(),
         source,
         hour,
         unit,
+        pass,
     )
     .await
 }
 
 // None means the provider has no file for this hour, not a validated empty archive.
+#[allow(clippy::too_many_arguments)]
 async fn download_archive(
     client: &reqwest::Client,
     endpoint: &str,
@@ -63,10 +230,18 @@ async fn download_archive(
     source: usize,
     hour: u64,
     unit: f64,
+    pass: Option<&HistoryPass>,
 ) -> Result<Option<FileSummary>> {
-    // One worker, including retries, stays below the anonymous 60 requests/minute limit.
-    for attempt in 0..3 {
-        wait_for_request_slot().await;
+    // Retry in the work queue after its 15-minute negative-cache interval. Never
+    // sleep inside an hourly job or hold the selected-chart slot through backoff.
+    {
+        if in_backoff(endpoint) {
+            return Err("archive provider retry deferred".into());
+        }
+        let _slot = admit(pass, false).await;
+        if in_backoff(endpoint) {
+            return Err("archive provider retry deferred".into());
+        }
         let mut response = client
             .get(endpoint)
             .query(&[("file", file)])
@@ -74,15 +249,11 @@ async fn download_archive(
             .await
             .map_err(|e| e.to_string())?;
         if response.status().as_u16() == 429 || response.status().is_server_error() {
-            let wait = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(10 << attempt)
-                .clamp(1, 120);
-            tokio::time::sleep(Duration::from_secs(wait)).await;
-            continue;
+            defer(endpoint, &response);
+            return Err(format!(
+                "archive HTTP {}; retry deferred to the work queue",
+                response.status()
+            ));
         }
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -101,14 +272,13 @@ async fn download_archive(
             }
             bytes.extend_from_slice(&chunk);
         }
-        return tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             decode(instrument, Bytes::from(bytes), source, hour, unit)
         })
         .await
         .map_err(|e| e.to_string())?
-        .map(Some);
+        .map(Some)
     }
-    Err("archive provider unavailable after retries".into())
 }
 
 async fn binance_klines(
@@ -116,6 +286,7 @@ async fn binance_klines(
     source: usize,
     hour: u64,
     config: &crate::config::BinanceConfig,
+    pass: Option<&HistoryPass>,
 ) -> Result<FileSummary> {
     let spec = sources()[source];
     let endpoint = if spec.spot {
@@ -129,7 +300,7 @@ async fn binance_klines(
             config.api_base_url.trim_end_matches('/')
         )
     };
-    wait_for_request_slot().await;
+    let _slot = admit(pass, true).await;
     let rows: Vec<Vec<serde_json::Value>> = client
         .get(endpoint)
         .query(&[
@@ -154,6 +325,8 @@ async fn binance_klines(
         unit: 1.0,
         minutes: BTreeMap::new(),
         observations: 0,
+        provider: Provider::BinanceRest,
+        validation: Default::default(),
     };
     for row in rows {
         let time = row
@@ -219,8 +392,9 @@ async fn binance_open_interest(
     source: usize,
     hour: u64,
     config: &crate::config::BinanceConfig,
+    pass: Option<&HistoryPass>,
 ) -> Result<FileSummary> {
-    wait_for_request_slot().await;
+    let _slot = admit(pass, true).await;
     let rows: Vec<serde_json::Value> = client
         .get(format!(
             "{}/futures/data/openInterestHist",
@@ -248,6 +422,8 @@ async fn binance_open_interest(
         unit: 1.0,
         minutes: BTreeMap::new(),
         observations: 0,
+        provider: Provider::BinanceRest,
+        validation: Default::default(),
     };
     for row in rows {
         if row["symbol"] != config.symbol {
@@ -311,6 +487,7 @@ mod tests {
             source,
             hour,
             0.01,
+            None,
         )
         .await;
         assert!(
@@ -331,6 +508,7 @@ mod tests {
                 source,
                 hour,
                 0.01,
+                None,
             )
             .await;
             assert!(result.is_err(), "{path} must remain an error");
@@ -369,9 +547,55 @@ mod tests {
         let mut config = crate::config::Config::default().binance;
         config.api_base_url = format!("http://{address}");
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let summary = binance_klines(&client, 0, hour, &config).await.unwrap();
+        let summary = binance_klines(&client, 0, hour, &config, None)
+            .await
+            .unwrap();
         server.abort();
         assert_eq!(summary.minutes[&hour].trade_count, Some(0));
         assert_eq!(summary.minutes[&(hour + 59 * MINUTE)].trade_count, Some(59));
+    }
+    #[tokio::test]
+    async fn rate_limited_fallback_defers_retry_and_releases_selected_chart_capacity() {
+        let app = axum::Router::new().route(
+            "/limited",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "120")],
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/limited", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let scheduler = HistoryScheduler::new();
+        let _btc = scheduler.select(Instrument::Bitcoin);
+        let btc = scheduler.begin(Instrument::Bitcoin);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            download_archive(
+                &client,
+                &endpoint,
+                "x.parquet",
+                Instrument::Bitcoin,
+                5,
+                1_790_812_800_000,
+                1.0,
+                Some(&btc),
+            ),
+        )
+        .await;
+        assert!(
+            result.unwrap().is_err(),
+            "429 must return to the work queue without sleeping for retry-after"
+        );
+        let _ena = scheduler.select(Instrument::Ethena);
+        let ena = scheduler.begin(Instrument::Ethena);
+        let slot = tokio::time::timeout(Duration::from_millis(100), ena.acquire())
+            .await
+            .unwrap();
+        drop(slot);
+        server.abort();
     }
 }

@@ -23,3 +23,6 @@ pub(crate) fn test_market(directory: &std::path::Path) -> std::sync::Arc<market:
     .unwrap();
     app.market_context(&lifecycle::TaskSupervisor::new())
 }
+
+#[cfg(test)]
+mod service_acceptance;

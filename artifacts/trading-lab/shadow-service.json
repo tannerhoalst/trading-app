@@ -1,0 +1,18 @@
+{
+  "pid": 1165711,
+  "seconds": 86400,
+  "started_at_ms": 1794220765185,
+  "command": [
+    "node",
+    "/mnt/vrdata/trading-app/packages/trading-lab/cli.mjs",
+    "shadow",
+    "--seconds",
+    "86400",
+    "--output",
+    "/mnt/vrdata/trading-app/logs/shadow/research-v1",
+    "--control",
+    "/mnt/vrdata/trading-app/logs/trading-shadow-control.json"
+  ],
+  "output": "/mnt/vrdata/trading-app/logs/shadow/research-v1",
+  "control_file": "/mnt/vrdata/trading-app/logs/trading-shadow-control.json"
+}

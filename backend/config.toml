@@ -1,5 +1,9 @@
-# Desktop profile. Collect both markets continuously; binance.symbol selects the default connection.
+# Service subscriptions are independent of the displayed market.
 markets = ["BTCUSDT", "ENAUSDT"]
+
+[collection]
+mode = "service"
+instruments = ["BTCUSDT"]
 
 [server]
 host = "127.0.0.1"

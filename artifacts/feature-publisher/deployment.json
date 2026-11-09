@@ -1,0 +1,18 @@
+{
+  "pid": 955559,
+  "previous_pid": 888577,
+  "release": "/mnt/vrdata/trading-app/logs/releases/server-features-v1",
+  "backend_sha256": "d2ec01fe40105ba9f159fb4921d31b8c0e19c2dcb08738e078f5197e567610c0",
+  "collection": {
+    "events_committed": 278585,
+    "feature_artifact_sha256": "a78b01ebd5b139c80bc12f09bd74f0d8e3ee8a8549613226ebecd16104f5912d",
+    "feature_schema_version": 1,
+    "mode": "service",
+    "revisions_committed": 17506,
+    "subscriptions": [
+      "BTCUSDT"
+    ],
+    "symbol": "BTCUSDT"
+  },
+  "dashboard": "http://127.0.0.1:3000/"
+}

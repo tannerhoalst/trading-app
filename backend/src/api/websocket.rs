@@ -1,7 +1,6 @@
 use super::protocol::*;
 use crate::config::TlsPaths;
 use crate::indicators::open_interest_profile::OpenInterestProfile;
-use crate::storage::minute_buffer::MinuteHistory;
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     extract::{Query, State},
@@ -19,13 +18,15 @@ use tracing::{error, info, warn};
 #[derive(Clone)]
 pub struct AppState {
     pub symbol: String,
-    pub buffer: Arc<Mutex<MinuteHistory>>,
+    pub features: crate::features::FeatureHub,
     pub tx: broadcast::Sender<String>,
     pub open_interest_profile: Arc<Mutex<OpenInterestProfile>>,
     pub shutdown_rx: watch::Receiver<bool>,
 }
 
-const CLIENT_SEND_TIMEOUT_MS: u64 = 500;
+const CLIENT_SEND_TIMEOUT_MS: u64 = 5_000;
+// Bound memory retained by independent slow sends, across all markets.
+static CLIENT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
 
 #[derive(Clone)]
 pub struct MarketStates {
@@ -91,9 +92,17 @@ async fn handle_ws(
     if !states.markets.contains(symbol) {
         return (StatusCode::BAD_REQUEST, "unsupported market symbol").into_response();
     }
+    let Ok(slot) = CLIENT_SLOTS.try_acquire() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "chart connection capacity reached",
+        )
+            .into_response();
+    };
     let symbol = symbol.to_owned();
     let available_symbols = states.markets.symbols();
-    ws.on_upgrade(move |mut socket| async move {
+    ws.max_message_size(4096).on_upgrade(move |mut socket| async move {
+        let _slot = slot;
         // Selection belongs to connection order, even if local restoration is slow.
         let _selection = crate::domain::Instrument::from_symbol(&symbol)
             .map(|instrument| states.history_scheduler.select(instrument));
@@ -131,64 +140,100 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
         "symbol": state.symbol,
         "available_symbols": available_symbols,
         "timestamp_unit": "milliseconds",
+        "feature_schema_version": crate::research::FEATURE_SCHEMA,
+        "feature_stream_schema": 2,
+        "feature_artifact_sha256": crate::research::feature_hash(),
         "base_asset": crate::domain::Instrument::from_symbol(&state.symbol).map(|market| market.base()),
         "price_decimals": crate::domain::Instrument::from_symbol(&state.symbol).map(|market| market.price_decimals())
     });
-    if socket
-        .send(Message::Text(protocol.to_string().into()))
+    if send_with_timeout(&mut socket, protocol.to_string())
         .await
         .is_err()
     {
         return;
     }
 
-    // Release the live buffer before serialization or a potentially slow client send.
-    let data = state.buffer.lock().await.get_all_data();
-    if let Some(payload) = historical_payload(data) {
-        info!(count = payload.count, "sending initial chart history");
-        let Ok(json) = serde_json::to_string(&payload) else {
-            return;
-        };
-        if send_with_timeout(&mut socket, json).await.is_err() {
-            return;
-        }
-    }
-
     let profile = state.open_interest_profile.lock().await.snapshot();
     if !profile.bins.is_empty() {
         let message = WebSocketMessage::OpenInterestProfileUpdate { profile };
         if let Ok(json) = message.to_json() {
-            if socket.send(Message::Text(json.into())).await.is_err() {
+            if send_with_timeout(&mut socket, json).await.is_err() {
                 return;
             }
         }
     }
 
+    let mut features = state
+        .features
+        .subscribe("5m")
+        .expect("default feature timeframe");
+    let mut subscription_id = None;
+    let mut delivered = None;
     loop {
         tokio::select! {
             incoming = socket.recv() => {
-                if matches!(incoming, None | Some(Err(_)) | Some(Ok(Message::Close(_)))) {
-                    break;
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let Ok(command) = serde_json::from_str::<FeatureSubscription>(&text) else { break; };
+                        if command.kind != "subscribe_features" || command.subscription_id > 9_007_199_254_740_991 { break; }
+                        let Some(receiver) = state.features.subscribe(&command.timeframe) else { break; };
+                        features = receiver;
+                        features.mark_changed();
+                        subscription_id = Some(command.subscription_id);
+                        delivered = None;
+                    }
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                    _ => {}
                 }
             }
             result = shutdown_rx.changed() => {
                 if result.is_err() || *shutdown_rx.borrow() { break; }
             }
+            result = features.changed(), if subscription_id.is_some() => {
+                if result.is_err() { break; }
+                let publication = features.borrow_and_update().clone();
+                let id = subscription_id.unwrap();
+                let message = match publication.filter(|p| p.is_fresh()) {
+                    Some(publication) => {
+                        let text = publication.message_since(delivered);
+                        delivered = Some(publication.revision);
+                        format!("{{\"subscription_id\":{id},{}", &text[1..])
+                    }
+                    None => {
+                        delivered = None;
+                        serde_json::json!({"type":"feature_status", "schema_version":WS_SCHEMA_VERSION,
+                            "subscription_id":id, "status":"waiting"}).to_string()
+                    }
+                };
+                if send_with_timeout(&mut socket, message).await.is_err() { break; }
+            }
             received = rx.recv() => match received {
                 Ok(message) => {
-                    if send_with_timeout(&mut socket, message).await.is_err() { break; }
+                    // Charts consume computed features. Profiles and service status are already
+                    // server-owned and keep their independent publication channel.
+                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) {
+                        if matches!(value["type"].as_str(), Some("open_interest_profile" | "system"))
+                            && send_with_timeout(&mut socket, message).await.is_err() { break; }
+                    }
                 }
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    warn!(skipped, "client lagged on live channel");
+                    warn!(skipped, "client lagged on profile channel");
                     counter!("websocket_messages_dropped_total", "channel" => "live", "reason" => "lagged").increment(skipped);
-                    // Any dropped event may be a historical upsert. Reconnect for a complete
-                    // snapshot instead of silently retaining a chart with missing corrections.
                     break;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeatureSubscription {
+    #[serde(rename = "type")]
+    kind: String,
+    timeframe: String,
+    subscription_id: u64,
 }
 
 async fn send_with_timeout(socket: &mut WebSocket, message: String) -> Result<(), ()> {
@@ -257,22 +302,22 @@ mod tests {
             .unwrap()
             .publisher
             .live_tx
-            .send("bitcoin-only".into())
+            .send(r#"{"type":"system","message":"bitcoin-only"}"#.into())
             .unwrap();
         markets
             .market("ENAUSDT")
             .unwrap()
             .publisher
             .live_tx
-            .send("ethena-only".into())
+            .send(r#"{"type":"system","message":"ethena-only"}"#.into())
             .unwrap();
         assert_eq!(
             btc.next().await.unwrap().unwrap().into_text().unwrap(),
-            "bitcoin-only"
+            r#"{"type":"system","message":"bitcoin-only"}"#
         );
         assert_eq!(
             ena.next().await.unwrap().unwrap().into_text().unwrap(),
-            "ethena-only"
+            r#"{"type":"system","message":"ethena-only"}"#
         );
         assert!(tokio::time::timeout(Duration::from_millis(30), ena.next())
             .await
@@ -319,7 +364,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lagged_client_reconnects_to_a_complete_snapshot() {
+    async fn a_lagged_profile_channel_closes_the_socket_for_resubscription() {
         use futures_util::StreamExt;
         let directory = tempfile::tempdir().unwrap();
         let ctx = crate::app::test_market(directory.path());
@@ -333,7 +378,7 @@ mod tests {
         let (tx, _) = broadcast::channel(2);
         let state = AppState {
             symbol: "BTCUSDT".into(),
-            buffer: ctx.state.buffer.clone(),
+            features: ctx.state.research.features.clone(),
             tx: tx.clone(),
             open_interest_profile: ctx.state.open_interest_profile.clone(),
             shutdown_rx: ctx.session.shutdown_rx.clone(),
@@ -355,7 +400,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let url = format!("ws://{address}/ws");
         let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
-        for expected in ["protocol", "historical"] {
+        for expected in ["protocol"] {
             let message: serde_json::Value =
                 serde_json::from_str(&socket.next().await.unwrap().unwrap().into_text().unwrap())
                     .unwrap();
@@ -374,12 +419,6 @@ mod tests {
         ));
         let (mut restored, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
         restored.next().await.unwrap().unwrap();
-        let snapshot: serde_json::Value =
-            serde_json::from_str(&restored.next().await.unwrap().unwrap().into_text().unwrap())
-                .unwrap();
-        assert_eq!(snapshot["type"], "historical");
-        assert_eq!(snapshot["count"], 1);
-        assert_eq!(snapshot["data"][0]["candle"]["close"], 100.0);
         restored.close(None).await.unwrap();
         server.abort();
     }
@@ -387,13 +426,14 @@ mod tests {
     #[test]
     fn cvd_message_uses_the_clean_schema() {
         let json = WebSocketMessage::CvdUpdate {
+            revision: 1,
             time: crate::domain::time::UnixMillis(1),
             trade_delta: None,
         }
         .to_json()
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["schema_version"], 15);
+        assert_eq!(value["schema_version"], 18);
         assert_eq!(value["type"], "cvd");
     }
 }

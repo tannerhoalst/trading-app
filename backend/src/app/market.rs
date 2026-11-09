@@ -18,6 +18,7 @@ use tokio::sync::{broadcast, watch, Mutex};
 /// Resources retained when the selected chart changes.
 #[derive(Clone)]
 pub struct MarketState {
+    pub research: crate::research::Research,
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     pub buffer: Arc<Mutex<MinuteHistory>>,
     pub storage: Arc<Mutex<DataStorage>>,
@@ -32,10 +33,6 @@ pub struct CollectionSession {
     pub tasks: super::lifecycle::TaskSupervisor,
     pub shutdown_rx: watch::Receiver<bool>,
     pub last_open_interest_ts: AtomicU64,
-    pub last_spot_ping_ts: AtomicU64,
-    pub last_spot_pong_ts: AtomicU64,
-    pub last_futures_ping_ts: AtomicU64,
-    pub last_futures_pong_ts: AtomicU64,
     pub last_open_interest_backfill_ts: AtomicU64,
 }
 /// Publishing needs a channel, not access to exchange connections or mutable indicators.
@@ -73,6 +70,7 @@ pub struct MarketContext {
 /// Dependencies and settings required to construct the shared market context.
 /// Keeping these named makes wiring changes explicit and avoids positional-argument mistakes.
 pub struct MarketContextArgs {
+    pub research: crate::research::Research,
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     pub buffer: Arc<Mutex<MinuteHistory>>,
     pub storage: Arc<Mutex<DataStorage>>,
@@ -124,6 +122,7 @@ impl MarketContext {
     /// Start a fresh live session while retaining the market's saved chart and storage state.
     pub(crate) fn collection_session(&self, tasks: &super::lifecycle::TaskSupervisor) -> Self {
         let mut session = Self::new(MarketContextArgs {
+            research: self.state.research.clone(),
             builder: self.state.builder.clone(),
             buffer: self.state.buffer.clone(),
             storage: self.state.storage.clone(),
@@ -155,6 +154,7 @@ impl MarketContext {
 
     pub fn new(args: MarketContextArgs) -> Self {
         let MarketContextArgs {
+            research,
             builder,
             buffer,
             storage,
@@ -178,6 +178,7 @@ impl MarketContext {
         } = args;
         Self {
             state: MarketState {
+                research,
                 builder,
                 buffer,
                 storage,
@@ -191,10 +192,6 @@ impl MarketContext {
                 tasks,
                 shutdown_rx,
                 last_open_interest_ts: AtomicU64::new(0),
-                last_spot_ping_ts: AtomicU64::new(0),
-                last_spot_pong_ts: AtomicU64::new(0),
-                last_futures_ping_ts: AtomicU64::new(0),
-                last_futures_pong_ts: AtomicU64::new(0),
                 last_open_interest_backfill_ts: AtomicU64::new(0),
             },
             publisher: MarketPublisher { live_tx },

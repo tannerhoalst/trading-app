@@ -1,0 +1,146 @@
+{
+  "release": "binance-recovery-v3",
+  "recorded_at": "2026-11-09T09:33:36.710389+00:00",
+  "deployment": {
+    "pid": 1109101,
+    "previous_pid": 1053896,
+    "release": "/mnt/vrdata/trading-app/logs/releases/binance-recovery-v3",
+    "backend_sha256": "b6dad4af28978f4c19511e88574036881d97c0bf1b00d54f22ba6cde1866057e",
+    "collection": {
+      "events_committed": 972310,
+      "feature_artifact_sha256": "7627ab211af74598dbe2c9e47e9d484ce7707bacc0f6c65263691428345bede1",
+      "feature_schema_version": 2,
+      "mode": "service",
+      "revisions_committed": 53394,
+      "subscriptions": [
+        "BTCUSDT"
+      ],
+      "symbol": "BTCUSDT"
+    },
+    "dashboard": "http://127.0.0.1:3000/"
+  },
+  "validation": {
+    "backend_tests_passed": 204,
+    "backend_ignored_helpers": 4,
+    "monitor_tests_passed": 14,
+    "cargo_fmt": "passed",
+    "cargo_clippy": "passed",
+    "dashboard": "passed",
+    "heartbeat_mutation_rejected": true,
+    "real_monitor_pause_rejected": true
+  },
+  "smoke": {
+    "report": "/mnt/vrdata/trading-app/logs/acceptance/binance-recovery-v3-smoke/report.json",
+    "passed": true,
+    "elapsed_seconds": 600.0335832870041,
+    "samples": 121,
+    "failures": [],
+    "max_sampling_gap_seconds": 5.034638488999917,
+    "max_publication_age_ms": 1003.02734375,
+    "max_source_age_ms": 117137.79663085938,
+    "max_receipt_to_commit_p99_seconds": 0.0319974196147227,
+    "per_feed": {
+      "binance:spot": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 5208.20849609375
+      },
+      "binance:perpetual": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 2780.282958984375
+      },
+      "binance:open_interest": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 3550.7314453125
+      },
+      "binance:funding": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 58433.683837890625
+      },
+      "bybit:spot": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 3700.107421875
+      },
+      "bybit:perpetual": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 3104.115478515625
+      },
+      "bybit:open_interest": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 13067.56689453125
+      },
+      "bybit:funding": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 58382.683837890625
+      },
+      "okx:spot": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 7317.552978515625
+      },
+      "okx:perpetual": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 2535.115478515625
+      },
+      "okx:open_interest": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 14647.0615234375
+      },
+      "okx:funding": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 58454.683837890625
+      },
+      "hyperliquid:spot": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 13229.048828125
+      },
+      "hyperliquid:perpetual": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 4277.1220703125
+      },
+      "hyperliquid:open_interest": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 2919.80029296875
+      },
+      "hyperliquid:funding": {
+        "accepted": 121,
+        "rejected": 0,
+        "max_age_ms": 58254.683837890625
+      }
+    },
+    "decision_eligible_samples": 0,
+    "decision_ready": false
+  },
+  "extended": {
+    "report": "/mnt/vrdata/trading-app/logs/acceptance/binance-recovery-v3-extended/report.json",
+    "status": "running",
+    "valid_so_far": true,
+    "passed": false,
+    "elapsed_seconds_at_summary": 595.8985605909838,
+    "failures_at_summary": []
+  },
+  "binance_heartbeat": {
+    "spot": {
+      "pongs_received": 11.0,
+      "pong_timeouts": 0
+    },
+    "futures": {
+      "pongs_received": 11.0,
+      "pong_timeouts": 0
+    }
+  },
+  "previous_extended_observation": "invalidated; 50579-second wall gap with 6.135-second monotonic advance"
+}

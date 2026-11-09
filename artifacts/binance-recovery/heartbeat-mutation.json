@@ -1,0 +1,6 @@
+{
+  "passed": true,
+  "mutation": "retain heartbeat across replacement sockets",
+  "regression_rejected_mutation": true,
+  "live_release_untouched": true
+}

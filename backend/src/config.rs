@@ -23,6 +23,8 @@ pub struct Config {
     /// Markets collected concurrently; Bitcoin keeps its existing storage directory.
     #[serde(default = "default_markets")]
     pub markets: Vec<crate::domain::Instrument>,
+    #[serde(default)]
+    pub collection: CollectionConfig,
     pub server: ServerConfig,
     pub binance: BinanceConfig,
     #[serde(default)]
@@ -33,6 +35,43 @@ pub struct Config {
     pub security: SecurityConfig,
     pub trading: TradingConfig,
     pub data_management: DataManagementConfig,
+}
+
+/// Live subscriptions are independent of chart connections in service mode.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CollectionConfig {
+    pub mode: CollectionMode,
+    pub instruments: Vec<crate::domain::Instrument>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionMode {
+    Service,
+    OnDemand,
+}
+impl Default for CollectionConfig {
+    fn default() -> Self {
+        Self {
+            mode: CollectionMode::Service,
+            instruments: vec![crate::domain::Instrument::Bitcoin],
+        }
+    }
+}
+impl CollectionConfig {
+    pub fn set_instruments(&mut self, value: &str) -> Result<()> {
+        self.instruments = value
+            .split(',')
+            .map(|symbol| {
+                crate::domain::Instrument::from_symbol(symbol.trim()).ok_or_else(|| {
+                    TradingError::ConfigError(format!(
+                        "unsupported collection instrument: {symbol}"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(())
+    }
 }
 
 /// Public multi-exchange market-data aggregation settings.
@@ -219,6 +258,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             markets: default_markets(),
+            collection: CollectionConfig::default(),
             server: ServerConfig {
                 host: "127.0.0.1".to_string(),
                 port: 3000,
@@ -411,6 +451,21 @@ impl Config {
             ));
         }
 
+        if self.collection.mode == CollectionMode::Service && self.collection.instruments.is_empty()
+        {
+            return Err(TradingError::ConfigError(
+                "collection.instruments must not be empty in service mode".into(),
+            ));
+        }
+        for (i, instrument) in self.collection.instruments.iter().enumerate() {
+            if !self.markets.contains(instrument)
+                || self.collection.instruments[..i].contains(instrument)
+            {
+                return Err(TradingError::ConfigError(
+                    "collection.instruments must be unique configured markets".into(),
+                ));
+            }
+        }
         // Validate ports
         if self.server.port == self.server.ws_port {
             return Err(TradingError::ConfigError(
@@ -652,7 +707,9 @@ pub fn generate_default_config(path: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::CollectionMode;
     use super::Config;
+    use crate::domain::Instrument;
 
     #[test]
     fn symbol_is_rendered_into_both_stream_templates() {
@@ -663,6 +720,23 @@ mod tests {
             .binance
             .futures_stream_url()
             .contains("ethusdt@trade"));
+    }
+
+    #[test]
+    fn service_defaults_to_btc_and_subscriptions_are_explicit_and_validated() {
+        let mut config = Config::default();
+        assert_eq!(config.collection.mode, CollectionMode::Service);
+        assert_eq!(config.collection.instruments, vec![Instrument::Bitcoin]);
+        config
+            .collection
+            .set_instruments("BTCUSDT,ENAUSDT")
+            .unwrap();
+        config.validate().unwrap();
+        assert!(config.collection.set_instruments("ETHUSDT").is_err());
+        config.collection.instruments = vec![Instrument::Bitcoin, Instrument::Bitcoin];
+        assert!(config.validate().is_err());
+        config.collection.instruments.clear();
+        assert!(config.validate().is_err());
     }
 
     #[test]

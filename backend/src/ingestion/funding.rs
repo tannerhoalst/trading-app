@@ -129,11 +129,24 @@ async fn publish(ctx: Arc<MarketContext>, state: Arc<Mutex<DerivativesState>>) {
             if published.get(&time) == Some(&metrics) {
                 continue;
             }
+            let _publication = ctx.state.research.publication.lock().await;
             ctx.state
                 .buffer
                 .lock()
                 .await
                 .update_funding(time / 1_000, metrics);
+            let rows = ctx
+                .state
+                .buffer
+                .lock()
+                .await
+                .range(time / 1_000..time / 1_000 + 1);
+            if crate::research::commit(&ctx, &rows, "live_funding")
+                .await
+                .is_none()
+            {
+                return;
+            }
             let message = WebSocketMessage::FundingUpdate {
                 time: crate::domain::time::UnixMillis(time),
                 metrics,
@@ -196,6 +209,19 @@ async fn poll_funding(
         };
         match result {
             Ok(observation) => {
+                if !crate::research::record(
+                    &ctx,
+                    crate::storage::journal::Event::Funding {
+                        venue,
+                        rate_8h: observation.rate_8h,
+                        exchange_time_ms: observation.time,
+                    },
+                    current_unix_time(),
+                )
+                .await
+                {
+                    return;
+                }
                 state.lock().await.funding.insert(venue, observation);
             }
             Err(error) => {

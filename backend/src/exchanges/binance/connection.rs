@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_handle_reconnection_after_disconnect() {
+    async fn reconnect_returns_live_socket_despite_unrecoverable_fourteen_hour_gap() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
@@ -289,11 +289,20 @@ mod tests {
         );
 
         let stream = manager.connect().await.unwrap();
-        manager.update_last_trade(current_unix_time()).await;
+        let before_outage = current_unix_time() - 14 * 3600 * 1000;
+        manager.update_last_trade(before_outage).await;
         drop(stream);
 
         let outcome = manager.handle_reconnection().await.unwrap();
         assert!(outcome.gap_trades.is_empty());
+        assert!(
+            manager.recovery.lock().await.is_none(),
+            "unfetched gap claimed as recovered"
+        );
+        assert_eq!(
+            manager.get_state().await.last_trade_timestamp,
+            before_outage
+        );
 
         let _ = server.await;
     }
@@ -590,10 +599,15 @@ impl ConnectionManager {
     pub async fn monitor_health(
         &self,
         write: &mut SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>,
+        payload: [u8; 8],
     ) -> bool {
-        let ping_data = vec![0u8; 8]; // Simple ping payload
-        if let Err(e) = write.send(Message::Ping(ping_data.into())).await {
-            warn!(event = "feed.heartbeat_failed", symbol = %self.symbol, venue = "binance", market = self.market(), feed = "trades", error = %e, "market-data heartbeat failed");
+        let result = timeout(
+            Duration::from_secs(self.config.connection_timeout_seconds.max(1)),
+            write.send(Message::Ping(payload.to_vec().into())),
+        )
+        .await;
+        if !matches!(result, Ok(Ok(()))) {
+            warn!(event = "feed.heartbeat_failed", symbol = %self.symbol, venue = "binance", market = self.market(), feed = "trades", error = ?result, "market-data heartbeat failed");
             return false;
         }
         debug!(symbol = %self.symbol, venue = "binance", market = self.market(), "market-data heartbeat sent");

@@ -1,0 +1,19 @@
+{
+  "passed": true,
+  "url": "http://127.0.0.1:3000/",
+  "javascript_errors": [],
+  "canvases": [
+    {
+      "width": 977,
+      "height": 13
+    },
+    {
+      "width": 1280,
+      "height": 770
+    },
+    {
+      "width": 1280,
+      "height": 770
+    }
+  ]
+}

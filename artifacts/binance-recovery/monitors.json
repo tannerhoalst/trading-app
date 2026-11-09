@@ -1,0 +1,36 @@
+{
+  "started_at_ms": 1794216216251,
+  "backend_pid": 1109101,
+  "runs": [
+    {
+      "pid": 1109882,
+      "seconds": 600,
+      "output": "/mnt/vrdata/trading-app/logs/acceptance/binance-recovery-v3-smoke",
+      "command": [
+        "/usr/bin/python3",
+        "/mnt/vrdata/trading-app/scripts/collection_soak.py",
+        "--seconds",
+        "600",
+        "--backend-pid",
+        "1109101",
+        "--output",
+        "/mnt/vrdata/trading-app/logs/acceptance/binance-recovery-v3-smoke"
+      ]
+    },
+    {
+      "pid": 1109883,
+      "seconds": 86400,
+      "output": "/mnt/vrdata/trading-app/logs/acceptance/binance-recovery-v3-extended",
+      "command": [
+        "/usr/bin/python3",
+        "/mnt/vrdata/trading-app/scripts/collection_soak.py",
+        "--seconds",
+        "86400",
+        "--backend-pid",
+        "1109101",
+        "--output",
+        "/mnt/vrdata/trading-app/logs/acceptance/binance-recovery-v3-extended"
+      ]
+    }
+  ]
+}

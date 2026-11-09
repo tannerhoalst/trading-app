@@ -1,5 +1,5 @@
 import { CHART_HISTORY_MINUTES } from '../../market/retention.js';
-import { TRADE_DELTA_FIELDS } from '../../indicators/rollingCvd.js';
+import { TRADE_DELTA_FIELDS } from '../../../../../packages/market-features/contract.js';
 import { FUNDING_FIELDS } from '../../market/barFields.js';
 
 const INDICATOR_FIELDS = [
@@ -8,7 +8,8 @@ const INDICATOR_FIELDS = [
 	'openInterest',
 	'openInterestOhlc',
 	'rollingBands',
-	'rollingCvd'
+	'rollingCvd',
+	'sequentialVwap'
 ];
 
 function timeOf(bar) {
@@ -59,6 +60,37 @@ export class DataSeries {
 		for (const bar of this.data) this.trackFields(bar);
 		if (autoFillGaps) this.fillGaps();
 		this.notifyUpdate('loadBars', -1);
+	}
+
+	applyPatch(bars, removed = []) {
+		const deleted = new Set(removed);
+		const structural =
+			removed.some((time) => this.timeIndex.has(time)) ||
+			bars.some((bar) => !this.timeIndex.has(bar.time));
+		const indices = [];
+		if (structural) {
+			const updates = new Map(bars.map((bar) => [bar.time, bar]));
+			this.data = this.data
+				.filter((bar) => !deleted.has(bar.time))
+				.map((bar) => {
+					const next = updates.get(bar.time);
+					updates.delete(bar.time);
+					return next ?? bar;
+				});
+			this.data.push(...updates.values());
+			this.data.sort((a, b) => a.time - b.time);
+			this.data = this.data.slice(-this.maxLength);
+			this.rebuildTimeIndex();
+		} else {
+			for (const bar of bars) {
+				const index = this.timeIndex.get(bar.time);
+				this.data[index] = bar;
+				indices.push(index);
+			}
+		}
+		this.lastPatch = { structural, indices };
+		this.notifyUpdate('patch', -1);
+		return structural;
 	}
 
 	updateLastBar(bar) {
@@ -202,6 +234,7 @@ export class DataSeries {
 	}
 
 	notifyUpdate(type, index) {
+		if (type !== 'patch') this.lastPatch = null;
 		this.revision++;
 		for (const callback of this.updateCallbacks) callback(type, index, this);
 	}

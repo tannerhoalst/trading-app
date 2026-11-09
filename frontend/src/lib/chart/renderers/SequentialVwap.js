@@ -1,24 +1,15 @@
-import { calculateSequentialVwaps } from '../../indicators/sequentialVwap.js';
 import { SIGNAL_PALETTE, indicatorColorWithOpacity } from '../../shared/indicatorPalette.js';
 
 export class SequentialVwapRenderer {
 	constructor() {
-		this.cacheKey = null;
 		this.result = null;
 	}
-	calculate(bars, { revision } = {}) {
-		const key = revision === undefined ? null : `${revision}:${bars.length}:${bars[0]?.time}`;
-		if (key === null || key !== this.cacheKey || !this.result) {
-			this.result = calculateSequentialVwaps(bars, {
-				closedBarCount: Math.max(0, bars.length - 1)
-			});
-			this.cacheKey = key;
-		}
-		return this.result;
+	setSnapshot(result) {
+		this.result = result;
 	}
-	render(ctx, bars, timeScale, priceScale, panel, plotWidth, options = {}) {
-		if (!bars.length) return;
-		const result = this.calculate(bars, options);
+	render(ctx, bars, timeScale, priceScale, panel, plotWidth) {
+		if (!bars.length || !this.result) return;
+		const result = this.result;
 		const visible = timeScale.getVisibleData();
 		const from = Math.max(0, (visible?.fromIndex ?? 0) - 1),
 			to = Math.min(bars.length - 1, (visible?.toIndex ?? bars.length - 1) + 1);
@@ -35,13 +26,12 @@ export class SequentialVwapRenderer {
 			const start = Math.max(from, segment.anchorIndex),
 				end = Math.min(to, segment.endIndex);
 			if (start > end) continue;
-			const values = segment.side === 'red' ? result.redVwap : result.tealVwap;
 			const color = segment.side === 'red' ? SIGNAL_PALETTE.red : SIGNAL_PALETTE.cyan;
 			ctx.strokeStyle = indicatorColorWithOpacity(color, SIGNAL_PALETTE.opacity);
 			ctx.beginPath();
 			let open = false;
 			for (let i = start; i <= end; i++) {
-				const value = values[i],
+				const value = bars[i].sequentialVwap?.[segment.side],
 					x = timeScale.indexToX(i),
 					y = panel.y + priceScale.priceToY(value);
 				if (!Number.isFinite(value) || !Number.isFinite(x) || !Number.isFinite(y)) {

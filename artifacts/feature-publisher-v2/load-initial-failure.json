@@ -1,0 +1,9 @@
+{
+  "passed": false,
+  "release": "server-features-v2",
+  "failure": "Backend RSS growth exceeded the predefined 384 MiB limit during concurrent load and as-of replay validation.",
+  "diagnosis": "The initial load overlapped startup/backfill activity and replay of the migration prefix. Replay unnecessarily retained intermediate minute revisions until the commit marker. Isolated measurement later confirmed this was only part of the memory growth; the original total was not captured.",
+  "fix": "Coalesce pending revisions before the commit boundary; preserve atomic visibility. Streaming FeatureEngine uses the same bounded pending state.",
+  "note": "Initial script aborted before writing numeric RSS samples; no retrospective values are claimed.",
+  "scope": "Final steady-service and isolated cold chart-cache tests are separate, documented workloads. They do not establish a bound on concurrent full startup/backfill activity."
+}

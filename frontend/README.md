@@ -24,30 +24,29 @@ page. Override that behavior with `VITE_WS_URL`; see `.env.example`.
 
 ## Structure and ownership
 
-| Directory                    | Responsibility                                                                                                             |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `src/lib/market/`            | Transport, wire validation and normalization, canonical minute store, history merging, timeframe aggregation and retention |
-| `src/lib/indicators/`        | Pure indicator calculations, independent of canvas and Svelte                                                              |
-| `src/lib/chart/core/`        | Chart controller, derived display series, viewport, scales, panel layout and render scheduling                             |
-| `src/lib/chart/renderers/`   | Canvas drawing for candles, axes, overlays and indicator panels                                                            |
-| `src/lib/chart/interaction/` | Pan, zoom, crosshair and pointer handling                                                                                  |
-| `src/lib/components/chart/`  | Svelte container, toolbar, connection status and lifecycle                                                                 |
-| `src/lib/shared/`            | General number formatting, timestamp normalization and trading-session utilities                                           |
+| Directory                    | Responsibility                                                                                 |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- |
+| `src/lib/market/`            | Transport, feature publication validation, revision ordering and display state                 |
+| `src/lib/indicators/`        | Display color mappings and validation helpers                                                  |
+| `src/lib/chart/core/`        | Chart controller, derived display series, viewport, scales, panel layout and render scheduling |
+| `src/lib/chart/renderers/`   | Canvas drawing for candles, axes, overlays and indicator panels                                |
+| `src/lib/chart/interaction/` | Pan, zoom, crosshair and pointer handling                                                      |
+| `src/lib/components/chart/`  | Svelte container, toolbar, connection status and lifecycle                                     |
+| `src/lib/shared/`            | General number formatting, timestamp normalization and trading-session utilities               |
 
 `MarketDataClient` owns the socket and reconnect timer through idle, connecting, connected,
 retry-wait, and stopped states. Only the current state's callbacks may report status, deliver data,
 or schedule another connection. Stopping invalidates queued socket events and timer callbacks;
 an explicit `connect()` starts a new connection. Consumer callbacks may stop or replace a connection
-without allowing the old transition to continue. `protocol.js` converts wire payloads into
-normalized bars. `MarketDataStore` owns canonical one-minute data and publishes replacements or
-updates for the selected timeframe. `ChartController` applies these to the renderer. `DataSeries`
+without allowing the old transition to continue. `protocol.js` validates the wire envelope.
+`MarketDataStore` accepts complete computed feature bars and revisioned patches for the selected timeframe. `ChartController` applies these to the renderer. `DataSeries`
 is a derived display buffer: it must not independently merge server snapshots or interpret wire data.
 
-Historical snapshots replace earlier historical values. Only fields actually received live on the
-current connection take precedence; a reconnect releases the old live overrides while keeping the
-chart visible until the new snapshot arrives. Missing price candles can temporarily buffer indicator
-updates, with a five-minute expiry and a 2,048-entry limit. Display history is bounded to fourteen
-days; the canonical store retains nineteen days plus five minutes for hidden price/trade-flow warmup.
+Feature snapshots replace display values atomically. Patches require the exact preceding revision,
+publisher epoch and feature artifact; missed revisions cause reconnection for a new snapshot.
+Subscription IDs reject old timeframe outputs. Display history is bounded to fourteen days. The
+server retains nineteen days plus five minutes for hidden price/trade-flow warmup and performs all
+feature execution before clipping. The browser has no live-precedence merge or calculation fallback.
 The CVD background uses the population z-score of cumulative perp-minus-spot quote delta over
 1,440 candles of the selected timeframe, including the forming candle. It uses available paired
 deltas immediately; missing pairs stay unavailable and flat windows score zero. Higher timeframes
@@ -56,15 +55,15 @@ may have fewer than 1,440 observations in retained history.
 The background is transparent for `abs(z) <= 1`. Beyond that, red indicates above-mean imbalance
 and cyan below-mean imbalance. With `s = max(0, abs(z) - 1)`, opacity is `0.5 * s / (1 + s)`:
 25% at |z|=2, about 33% at |z|=3, approaching 50% without a hard cap. It is not divided by the
-largest z-score or rescaled to the visible viewport. `MarketDataStore` computes snapshots before
+largest z-score or rescaled to the visible viewport. The server computes snapshots before
 clipping hidden history; `OpenInterestCvdRenderer` consumes them. `CvdBackground` blends mapped
 colors between centers and adds black stops at the +/-1 thresholds. Future candles do not recolor
 past snapshots, but historical input corrections can. See the
 [complete CVD definition](../docs/indicators.md#aggregate-cvd) for formulas and edge cases.
 
-Live updates replace their previous contribution and recalculate the affected timeframe bucket,
-including late corrections and corrections that reduce a high or raise a low. Full snapshots and
-retention changes rebuild the selected timeframe. The combined Open Interest/CVD, Tape Speed, and Funding Rate
+Server corrections replace complete computed bars, including dependent rolling values and overlays.
+The browser replaces these values and preserves viewport anchors.
+The combined Open Interest/CVD, Tape Speed, and Funding Rate
 panels (top to bottom) have separate renderer modules, with shared axis drawing. Open Interest
 uses a one-physical-pixel white line over the CVD background. It plots verified interval closes,
 breaks at unavailable samples, and scales to visible closes; OHLC remains in the data model.
@@ -90,8 +89,15 @@ orange (`#ff9900`). It plots combined trade counts per candle with a zero-based 
 integer labels, missing-data gaps, and a one-physical-pixel trace. Premium data remains available
 in the store but is not displayed as a pane.
 
-The current backend contract is WebSocket schema 15: `funding` events and historical `funding`
-objects replace `derivatives`. Weekly CVD counters are omitted; the background consumes minute
-trade deltas. Historical messages merge by minute, so incremental backfill patches preserve the
-other minutes and current live overrides. Reconnects still receive a full snapshot. Deploy the
-frontend and backend together when upgrading from schema 14.
+The backend contract is WebSocket schema 18. After the protocol handshake the controller subscribes
+to a timeframe; the server publishes revisioned feature snapshots and patches. The store validates
+subscription IDs, epochs, revisions, bounds, and overlay indices, then replaces display values
+atomically. It performs no aggregation or indicator execution. The server owns rolling bands, CVD,
+sequential VWAP, session ranges, and historical corrections. Profiles are already server-produced.
+Rendering, colors, zoom, axes, cursor calculations and viewport anchoring remain local.
+
+Numerical execution lives in `packages/market-features` and runs in the backend-supervised Node
+worker and training/replay consumers. Tests import this engine directly; browser fixtures calculate
+server outputs in the Node test process. The production UI has an ownership regression test that
+rejects feature-engine imports and calculation fallbacks. See the
+[publication contract](../docs/research-data-contract.md#server-feature-publication).

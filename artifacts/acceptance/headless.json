@@ -1,0 +1,10 @@
+{
+  "elapsed_seconds": 30.065610072997515,
+  "passed": true,
+  "decisions": 65,
+  "first_sequence": 6057,
+  "last_sequence": 6121,
+  "total_bytes": 106937,
+  "feature_artifact_sha256": "1b20dd6bb312df9ebb9f36a3e198a67cadbd31a157071b7d1a482dcb35966f66",
+  "node_version": "v22.23.2"
+}

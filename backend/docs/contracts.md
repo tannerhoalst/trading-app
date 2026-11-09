@@ -2,31 +2,20 @@
 
 ## WebSocket
 
-The endpoint is `/ws`. Every message contains `schema_version: 15`, a `type` discriminator, and
-millisecond timestamps.
+The endpoint is `/ws?symbol=BTCUSDT`. Schema **17** uses millisecond timestamps and requires a
+coordinated backend/frontend deployment. The `protocol` handshake identifies the symbol and feature
+artifact. Clients then send `subscribe_features` with a supported timeframe and increasing
+`subscription_id`. The server returns `feature_snapshot`, `feature_delta`, or `feature_status`.
+Profiles (`open_interest_profile`) and maintenance events (`system`) retain their own channel.
 
-Messages:
+Computed bars include OHLCV, OI/funding/trade observations, rolling bands, rolling CVD, and sequential
+VWAP values. Overlay geometry uses indices into exactly that publication's ordered bars. Full
+snapshots replace all display state; patches require a matching publisher epoch, artifact and base
+revision. Subscription IDs isolate rapid timeframe changes. A missed watch revision causes the server
+to send a new full snapshot. There is no raw-minute execution or live-precedence merge in the UI.
 
-- `protocol`: `{ schema_version, type, symbol, base_asset, price_decimals, available_symbols, timestamp_unit }`
-- `historical`: `{ schema_version, type, count, data }`; omitted when no rows exist
-- `candle`: `{ time, open, high, low, close, volume }`
-- `oi`: `{ time, value, ohlc: { open, high, low, close, coverage_complete } }`
-- `cvd`: `{ time, trade_delta }`
-- `funding`: `{ time, funding_rate, funding_venues }`
-- `open_interest_profile`: aggregate profile metadata and bins
-- `system`: maintenance lifecycle events
-
-Historical minute rows contain `candle_open_time`, `current_time`, `candle`, `open_interest`,
-optional `open_interest_ohlc` and `trade_delta`, `funding`, and `provenance`.
-Provenance is tracked independently for `candle`, `open_interest`, `perp_cvd`, and `spot_cvd`;
-`unavailable` values must remain blank in clients. There is no active `bands` message; rolling
-bands and anchored VWAPs are calculated from candle OHLCV in the frontend.
-
-The historical `funding` object has the same metric fields as the live message, without
-`time`, `type`, or `schema_version`.
-`funding_rate` is nullable: null is unavailable and zero is an observed zero.
-Venue masks use bits 0–3 for Binance, Bybit, OKX, and Hyperliquid respectively.
-Premium and liquidation fields in older saved rows are ignored and are no longer transmitted.
+See the [feature publication contract](../../docs/research-data-contract.md#server-feature-publication)
+for fields, resource limits, freshness, the headless decision endpoint, and replay instructions.
 
 ### CVD inputs and frontend background
 
@@ -39,12 +28,12 @@ Premium and liquidation fields in older saved rows are ignored and are no longer
 | `trade_count` | Optional combined spot/perpetual trade count |
 | `complete` | Collection-continuity marker; false for startup/gaps and conservatively false for reconstructed archive deltas |
 
-Live updates replace the minute's previous totals; they must not be added repeatedly. The frontend
+Live updates replace the minute's previous totals; they must not be added repeatedly. The server feature engine
 requires finite paired `perp` and `spot` values. Missing pairs produce unavailable background samples;
 finite pairs marked incomplete remain usable and retain partial metadata. This is not a new per-venue
 coverage gate. Volume denominators and trade counts are not used by the CVD background.
 
-The frontend sums minute deltas into the selected timeframe, accumulates each leg, and computes
+The server feature engine sums minute deltas into the selected timeframe, accumulates each leg, and computes
 `D = cumulativePerpDelta - cumulativeSpotDelta`. Each candle uses the mean and population standard
 deviation of finite D observations in its trailing 1,440 candle slots, including itself:
 `z = (D - meanD) / stdD`. A flat window gives zero. The score is not range-normalized or clipped
@@ -52,8 +41,8 @@ at two standard deviations. With `s = max(0, abs(z) - 1)`, opacity is `0.5 * s /
 positive deviations beyond +1 are red and negative deviations below -1 are cyan. The +/-1 region
 is transparent. See [Aggregate CVD](../../docs/indicators.md#aggregate-cvd) for the full display contract.
 
-Weekly CVD counters remain only in schema-7 storage and schema-4 checkpoints; schema 15
-never transmits them. Minute deltas are the sole CVD chart input. Missing deltas stay unavailable.
+Weekly CVD counters remain only in schema-7 storage and schema-4 checkpoints; schema 18
+never transmits them. Minute deltas are the CVD feature inputs. Missing deltas stay unavailable.
 The dedicated `ChartMinute` DTO separates the wire contract from `TotalData` persistence.
 Stored candle keys are explicitly seconds (`candle_open_time_secs` internally); observation times
 are milliseconds (`current_time_ms`). `UnixSeconds` and `UnixMillis` conversions are explicit,
@@ -61,16 +50,11 @@ and chart messages require millisecond values. Numeric magnitude is not used to 
 
 ### Progressive history
 
-The initial connection receives a full retained snapshot. Subsequent `historical` messages are
-minute-keyed upserts containing only changed rows; `count` is the number of rows in that message,
-not the total retained size. Clients merge them and preserve current-connection live overrides.
-Backfill batches at completed-hour boundaries after at least 30 seconds and flushes the final batch.
-It seeds reconstruction with eleven minutes of preceding context and revisits eleven minutes after
-the changed hours. Changes to inferred funding intervals trigger a full reconstruction. Initial
-cache scans also reconstruct the full range. The historical OI profile retains unaffected moments.
-A client that loses even one broadcast reconnects to obtain a fresh full snapshot; deltas are not a
-durable event log. The former `server.ws_lag_disconnect_threshold` setting is retired and ignored
-in old configuration files.
+Backfill commits canonical minute corrections to the durable journal. The publisher then recomputes
+all dependent features in the retained window and compares complete output bars. Each changed bar
+is replaced, never added to the preceding value. The watch channel coalesces publications without
+queuing an unbounded history per client. Decision replay uses the durable revision cursor and
+availability timestamp, not retrospective chart state.
 
 ## Units
 
@@ -79,7 +63,7 @@ in old configuration files.
 - candle volume and CVD: quote notional, treating USD, USDC, and USDT at parity
 - open interest: selected base asset
 - implied funding: decimal rate per eight hours (`0.0001 = 0.01%`), weighted by fresh base-asset open interest at that minute
-- CVD z-score: dimensionless, calculated only in the frontend
+- CVD z-score: dimensionless, calculated by the server feature engine
 
 ## Persistence
 

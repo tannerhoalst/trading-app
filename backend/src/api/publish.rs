@@ -47,6 +47,7 @@ pub(crate) async fn broadcast_all_updates(publisher: &MarketPublisher, total_dat
     let time = UnixSeconds(total_data.candle_open_time_secs).to_millis();
     // Send candle update
     let candle_msg = WebSocketMessage::CandleUpdate {
+        revision: total_data.revisions.candle,
         time,
         open: total_data.candle.open,
         high: total_data.candle.high,
@@ -60,6 +61,7 @@ pub(crate) async fn broadcast_all_updates(publisher: &MarketPublisher, total_dat
     }
 
     let cvd_msg = WebSocketMessage::CvdUpdate {
+        revision: total_data.revisions.trades,
         time,
         trade_delta: total_data.trade_delta,
     };

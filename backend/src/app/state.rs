@@ -91,6 +91,7 @@ fn create_indicator_builder(config: &Config) -> Result<EnhancedCandlestickBuilde
 #[derive(Clone)]
 pub(super) struct AppContext {
     pub(super) config: Config,
+    pub(super) research: crate::research::Research,
     pub(super) metrics: Arc<MetricsCollector>,
     pub(super) storage: Arc<Mutex<DataStorage>>,
     pub(super) futures_storage: Arc<Mutex<DataStorage>>,
@@ -119,6 +120,7 @@ impl AppContext {
         )));
 
         Arc::new(MarketContext::new(MarketContextArgs {
+            research: self.research.clone(),
             builder: self.builder.clone(),
             buffer: self.buffer.clone(),
             storage: self.storage.clone(),
@@ -224,8 +226,12 @@ impl AppContext {
         let buffer = Arc::new(Mutex::new(MinuteHistory::new()));
         let (live_tx, _) = broadcast::channel(config.performance.channel_buffer_size);
 
+        let research =
+            crate::research::Research::open(&config.storage.data_dir, &config.binance.symbol)
+                .map_err(error::TradingError::SystemError)?;
         Ok(Self {
             config,
+            research,
             metrics,
             storage,
             futures_storage,

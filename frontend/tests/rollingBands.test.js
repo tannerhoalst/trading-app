@@ -4,8 +4,8 @@ import {
 	RollingBands,
 	ROLLING_BAND_WINDOW,
 	isRollingBandReady
-} from '../src/lib/indicators/rollingBands.js';
-import { MarketDataStore } from '../src/lib/market/MarketDataStore.js';
+} from '../../packages/market-features/rollingBands.js';
+import { buildFeatureBars } from '../../packages/market-features/index.js';
 import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
 
 const minute = 60000;
@@ -19,7 +19,6 @@ const bar = (index, price, volume = 1, extra = {}) => ({
 	volume,
 	...extra
 });
-const row = (bar) => ({ candle_open_time: bar.time, candle: bar });
 const near = (actual, expected, epsilon = 1e-8) =>
 	assert.ok(Math.abs(actual - expected) < epsilon, `${actual} != ${expected}`);
 
@@ -97,41 +96,31 @@ test('tiny dispersion at a large price stays numerically stable', () => {
 	near(result.vwap, 1e8, 1e-6);
 	near(result.bandStd, 0.01, 1e-6);
 });
-test('timeframe aggregation precedes rolling calculations and toggling timeframe rebuilds the rolling window', () => {
-	const store = new MarketDataStore();
+test('server aggregates before rolling calculations on each timeframe', () => {
 	const inputs = Array.from({ length: 30 }, (_, i) => bar(i, i < 15 ? 100 : 200, i < 15 ? 1 : 3));
-	store.applyHistory(inputs.map(row));
 	for (const [timeframe, count] of [
 		['1m', 30],
 		['5m', 6],
 		['15m', 2]
 	]) {
-		store.setTimeframe(timeframe);
-		assert.equal(store.bars.at(-1).rollingBands.windowCount, count);
-		assert.equal(store.bars.at(-1).rollingBands.vwap, 175);
-		near(store.bars.at(-1).rollingBands.bandStd, Math.sqrt(1875));
+		const last = buildFeatureBars(inputs, timeframe).bars.at(-1).rollingBands;
+		assert.equal(last.windowCount, count);
+		assert.equal(last.vwap, 175);
+		near(last.bandStd, Math.sqrt(1875));
 	}
-	store.setTimeframe('5m');
-	assert.equal(store.bars.at(-1).rollingBands.windowCount, 6);
 });
-test('late corrections, live volume changes and chart storage preserve independent rolling values', () => {
-	const store = new MarketDataStore();
-	store.setTimeframe('1m');
-	store.applyHistory([bar(0, 100), bar(1, 200)].map(row));
-	assert.equal(store.bars[1].rollingBands.vwap, 150);
-	store.applyMessage({ type: 'candle', ...bar(0, 300) });
-	assert.equal(store.bars[1].rollingBands.vwap, 250);
-	store.applyMessage({ type: 'candle', ...bar(1, 200, 3) });
-	assert.equal(store.bars[1].rollingBands.vwap, 225);
-	const before = store.bars;
-	store.rebuild();
-	assert.deepEqual(store.bars, before);
+test('server corrections replace dependent features and chart storage preserves them', () => {
+	const inputs = [bar(0, 100), bar(1, 200)];
+	assert.equal(buildFeatureBars(inputs, '1m').bars[1].rollingBands.vwap, 150);
+	inputs[0] = bar(0, 300);
+	assert.equal(buildFeatureBars(inputs, '1m').bars[1].rollingBands.vwap, 250);
+	inputs[1] = bar(1, 200, 3);
+	const bars = buildFeatureBars(inputs, '1m').bars;
+	assert.equal(bars[1].rollingBands.vwap, 225);
 	const series = new DataSeries();
-	series.loadBars(store.bars);
-	store.applyMessage({ type: 'candle', ...bar(1, 200) });
-	series.addBar(store.bars[1]);
-	assert.equal(series.bars[1].rollingBands.vwap, 250);
-	series.addBar({ ...bar(3, 200), rollingBands: store.bars[1].rollingBands });
+	series.loadBars(bars);
+	assert.deepEqual(series.bars[1].rollingBands, bars[1].rollingBands);
+	series.addBar({ ...bar(3, 200), rollingBands: bars[1].rollingBands });
 	series.fillGaps();
 	assert.equal(series.bars[2].rollingBands, null);
 });

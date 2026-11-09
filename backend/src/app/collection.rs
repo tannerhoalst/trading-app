@@ -1,4 +1,4 @@
-//! Exchange sockets and polling belong to one selected-chart session at a time.
+//! Explicit service subscriptions or opt-in chart-driven collection.
 use super::{
     lifecycle::{wait_for_shutdown, TaskSupervisor},
     market::MarketContext,
@@ -10,7 +10,12 @@ pub(super) async fn run(
     markets: super::registry::MarketRegistry,
     selection: HistoryScheduler,
     owner: TaskSupervisor,
+    config: crate::config::CollectionConfig,
 ) {
+    if config.mode == crate::config::CollectionMode::Service {
+        run_service(markets, owner, config.instruments).await;
+        return;
+    }
     run_selected(
         selection,
         owner,
@@ -37,12 +42,81 @@ pub(super) async fn run(
             });
         },
         |instrument| {
-            if let Some(market) = markets.market(instrument.symbol()) {
-                mark_idle(&market);
+            let market = markets.market(instrument.symbol());
+            async move {
+                if let Some(market) = market {
+                    let now = crate::domain::time::current_unix_time();
+                    {
+                        let mut builder = market.state.builder.lock().await;
+                        for venue in crate::domain::Venue::ALL {
+                            for kind in [
+                                crate::domain::MarketKind::Spot,
+                                crate::domain::MarketKind::Perpetual,
+                            ] {
+                                builder.feeds.disconnected(venue, kind, now);
+                            }
+                        }
+                    }
+                    crate::ingestion::live::publish_trade_minutes(&market, now).await;
+                    mark_idle(&market);
+                }
             }
         },
     )
     .await;
+}
+
+async fn run_service(
+    markets: super::registry::MarketRegistry,
+    owner: TaskSupervisor,
+    instruments: Vec<Instrument>,
+) {
+    let mut sessions = Vec::new();
+    for instrument in instruments {
+        if let Err(error) = markets.open_chart(instrument.symbol()).await {
+            tracing::error!(%error, "cannot initialize service subscription");
+            owner.fail();
+            break;
+        }
+        let market = markets
+            .market(instrument.symbol())
+            .expect("initialized market");
+        let tasks = TaskSupervisor::new();
+        let session = Arc::new(market.collection_session(&tasks));
+        tasks.service(
+            "Binance streams",
+            crate::exchanges::binance::start_binance_stream(session.clone()),
+        );
+        tasks.service(
+            "aggregate streams",
+            crate::ingestion::live::start_aggregate_streams(session),
+        );
+        market.health.update_component(
+            "collection",
+            crate::health::HealthStatus::Healthy,
+            Some("service subscription active".into()),
+        );
+        let failure = tasks.clone();
+        let application = owner.clone();
+        owner.spawn("service subscription supervision", async move {
+            wait_for_shutdown(&mut failure.subscribe()).await;
+            if failure.failed() {
+                application.fail();
+            }
+        });
+        sessions.push((instrument, tasks, market));
+    }
+    wait_for_shutdown(&mut owner.subscribe()).await;
+    for (instrument, tasks, market) in sessions {
+        if !stop_session(instrument, &tasks).await {
+            owner.incomplete_shutdown();
+        }
+        crate::ingestion::live::publish_trade_minutes(
+            &market,
+            crate::domain::time::current_unix_time(),
+        )
+        .await;
+    }
 }
 
 fn mark_idle(market: &MarketContext) {
@@ -68,11 +142,11 @@ fn mark_idle(market: &MarketContext) {
     }
 }
 
-async fn run_selected(
+async fn run_selected<F: std::future::Future<Output = ()>>(
     selection: HistoryScheduler,
     owner: TaskSupervisor,
     mut start: impl FnMut(Instrument, &TaskSupervisor),
-    mut stopped: impl FnMut(Instrument),
+    mut stopped: impl FnMut(Instrument) -> F,
 ) {
     let mut charts = selection.observe_selection();
     let mut shutdown = owner.subscribe();
@@ -87,7 +161,7 @@ async fn run_selected(
                 if !stop_session(instrument, &tasks).await {
                     owner.incomplete_shutdown();
                 }
-                stopped(instrument);
+                stopped(instrument).await;
                 if tasks.failed() {
                     owner.fail();
                 }
@@ -128,7 +202,7 @@ async fn run_selected(
         if !stop_session(instrument, &tasks).await {
             owner.incomplete_shutdown();
         }
-        stopped(instrument);
+        stopped(instrument).await;
         if tasks.failed() {
             owner.fail();
         }
@@ -233,6 +307,7 @@ mod tests {
             move |instrument| {
                 assert_eq!(finished_workers.load(Ordering::SeqCst), 0);
                 stopped.send(Event::Stopped(instrument)).unwrap();
+                async {}
             },
         ));
         quiet(&mut events).await; // No sockets/pollers before a chart opens.
@@ -283,6 +358,7 @@ mod tests {
             },
             move |instrument| {
                 tx.send(Event::Stopped(instrument)).unwrap();
+                async {}
             },
         ));
         let btc = selection.select(Bitcoin);
@@ -314,7 +390,7 @@ mod tests {
                 |_, tasks| {
                     tasks.service("failed exchange worker", async { panic!("test failure") });
                 },
-                |_| {},
+                |_| async {},
             ),
         )
         .await
@@ -338,6 +414,7 @@ mod tests {
             },
             move |instrument| {
                 tx.send(Event::Stopped(instrument)).unwrap();
+                async {}
             },
         ));
         next(&mut events, Event::Started(Ethena)).await;

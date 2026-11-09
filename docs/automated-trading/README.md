@@ -4,6 +4,12 @@ This section describes how to extend the Bitcoin Market Observatory from a read-
 dashboard into a research platform and, only after explicit validation gates are passed, a guarded
 automated trading system.
 
+The first executable research/shadow increment is implemented in
+[`packages/trading-lab`](../../packages/trading-lab/README.md): deterministic journal replay,
+taker simulation, fixed-point accounting, benchmark comparisons, chronological ridge evaluation,
+independent risk checks, reconciliation, kill controls, and durable shadow logs. Its documented
+data/model limits and acceptance artifacts remain separate from the promotion gates below.
+
 The objective is not to make the indicators issue unconditional buy and sell commands. The system
 should estimate a conditional return distribution, compare the estimated opportunity with all
 expected trading costs, and let an independent risk layer decide whether a position is permissible.

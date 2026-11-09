@@ -1,0 +1,48 @@
+export const TIMEFRAMES = {
+	"1m": 60,
+	"5m": 300,
+	"15m": 900,
+	"30m": 1800,
+	"1h": 3600,
+	"4h": 14400,
+	"1d": 86400,
+};
+
+export const DEFAULT_TIMEFRAME = "5m";
+
+export const TRADE_DELTA_FIELDS = [
+	"perpDelta",
+	"spotDelta",
+	"perpVolume",
+	"spotVolume",
+	"deltaComplete",
+	"deltaEndTime",
+	"tradeCount",
+	"tradeCoverageMask",
+	"deltaFinalized",
+];
+
+export const FEATURE_STREAM_SCHEMA = 2;
+export const CHART_HISTORY_MINUTES = 14 * 24 * 60;
+export const PRICE_HISTORY_MINUTES = CHART_HISTORY_MINUTES + 1440 * 5 + 5;
+
+export const WINDOW_POLICY = Object.freeze({
+	id: "minute-window-v1",
+	minutes: PRICE_HISTORY_MINUTES,
+	anchor: "input-cutoff-minute",
+});
+export const ELIGIBILITY_POLICY = Object.freeze({
+	id: "complete-inputs-v1",
+	max_source_age_ms: 120000,
+	max_feed_age_ms: 120000,
+	max_publication_age_ms: 10000,
+	warmup_bars: 1440,
+	required_trade_mask: 255,
+});
+export const REQUIRED_FEEDS = Object.freeze(
+	["binance", "bybit", "okx", "hyperliquid"].flatMap((venue) =>
+		["spot", "perpetual", "open_interest", "funding"].map(
+			(leg) => `${venue}:${leg}`,
+		),
+	),
+);

@@ -16,6 +16,8 @@ pub(crate) async fn restore_local(ctx: &MarketContext) -> Result<usize> {
     let start = price_history_start(now);
     let first_session = ctx.state.builder.lock().await.session_start_for(start);
     let data_dir = ctx.state.storage.lock().await.data_dir();
+    let research = ctx.state.research.clone();
+    let symbol = ctx.binance.symbol.clone();
     let rows = tokio::task::spawn_blocking(move || {
         let mut rows = Vec::new();
         let mut session = first_session;
@@ -31,13 +33,84 @@ pub(crate) async fn restore_local(ctx: &MarketContext) -> Result<usize> {
             }
             session = session.saturating_add(WEEK);
         }
-        rows.sort_by_key(|row| row.candle_open_time_secs);
-        rows
+        // Journal revisions are authoritative over the periodically persisted display cache.
+        let snapshot = crate::research::as_of_range(
+            research.minutes.directory(),
+            &symbol,
+            u64::MAX,
+            research.minutes.committed_sequence(),
+            start / 1000,
+            now / 1000 + 1,
+        )?;
+        let mut canonical: std::collections::BTreeMap<_, _> = rows
+            .into_iter()
+            .map(|r| (r.candle_open_time_secs, r))
+            .collect();
+        for row in snapshot.rows {
+            canonical.insert(row.candle_open_time_secs, row);
+        }
+        Ok::<_, String>(canonical.into_values().collect::<Vec<_>>())
     })
     .await
-    .map_err(|e| crate::error::TradingError::SystemError(e.to_string()))?;
+    .map_err(|e| crate::error::TradingError::SystemError(e.to_string()))?
+    .map_err(crate::error::TradingError::SystemError)?;
     let count = rows.len();
-    ctx.state.builder.lock().await.seed_enriched_history(&rows);
+    // Rebuild the bounded active window, including identities, from persisted inputs.
+    // Receipt times retain original lateness decisions; a restart always invalidates coverage.
+    if ctx.state.research.events.committed_sequence() > 0 {
+        let cutoff = now.saturating_sub(300_000) / 60_000 * 60_000;
+        let research = ctx.state.research.clone();
+        let symbol = ctx.binance.symbol.clone();
+        let mut builder = ctx.state.builder.lock().await.replay_builder();
+        builder.seed_enriched_history(
+            &rows
+                .iter()
+                .filter(|r| r.candle_open_time_secs * 1000 < cutoff)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        let mut builder = tokio::task::spawn_blocking(move || {
+            crate::storage::journal::visit_range(
+                research.events.directory(),
+                &symbol,
+                u64::MAX,
+                0,
+                research.events.committed_sequence(),
+                |record| {
+                    if let crate::storage::journal::Event::Trade { trade } = record.event {
+                        if record.received_at_ms >= cutoff {
+                            builder.ingest(&trade, record.received_at_ms);
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            Ok::<_, String>(builder)
+        })
+        .await
+        .map_err(|e| crate::error::TradingError::SystemError(e.to_string()))?
+        .map_err(crate::error::TradingError::SystemError)?;
+        for venue in crate::domain::Venue::ALL {
+            for market in [
+                crate::domain::MarketKind::Spot,
+                crate::domain::MarketKind::Perpetual,
+            ] {
+                builder.feeds.disconnected(venue, market, now);
+            }
+        }
+        builder.restore_recent_open_interest(&rows);
+        *ctx.state.builder.lock().await = builder;
+    } else {
+        ctx.state.builder.lock().await.seed_enriched_history(&rows);
+    }
+    // Imported legacy rows become known now, never at their old exchange timestamps.
+    if !rows.is_empty() {
+        ctx.state
+            .research
+            .commit(rows.clone(), "startup_baseline")
+            .await
+            .map_err(crate::error::TradingError::SystemError)?;
+    }
     ctx.state.buffer.lock().await.replace_all(rows);
     Ok(count)
 }
@@ -58,11 +131,18 @@ pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>, pass: &super::schedule
     {
         Ok(candles) => {
             let remote = price_rows(&candles, start);
+            let _publication = ctx.state.research.publication.lock().await;
             let mut buffer = ctx.state.buffer.lock().await;
             // Preserve every existing enriched row, including archives and late corrections.
-            let merged = minutes::merge(remote, buffer.get_all_data());
-            buffer.replace_all(merged);
+            buffer.merge_prices(remote);
+            let snapshot = buffer.get_all_data();
             drop(buffer);
+            if crate::research::commit(&ctx, &snapshot, "price_bootstrap")
+                .await
+                .is_none()
+            {
+                return;
+            }
             if let Err(error) = broadcast_historical_snapshot(&ctx).await {
                 tracing::warn!(%error, "could not publish remote price history");
             }
@@ -82,6 +162,8 @@ fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalDa
         .iter()
         .filter(|minute| minute.open_time_ms >= output_start_ms)
         .map(|minute| TotalData {
+            candle_checked_at_ms: current_unix_time(),
+            revisions: Default::default(),
             candle_open_time_secs: minute.open_time_ms / 1_000,
             current_time_ms: minute.open_time_ms.saturating_add(59_999),
             candle: minute.candle.clone(),
@@ -92,6 +174,7 @@ fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalDa
             cumulative_spot_volume_delta: 0.0,
             funding: Default::default(),
             provenance: DataProvenance {
+                funding: MetricSource::Unavailable,
                 candle: MetricSource::FuturesKline,
                 ..DataProvenance::default()
             },
