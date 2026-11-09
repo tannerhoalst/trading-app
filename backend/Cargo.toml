@@ -41,7 +41,7 @@ tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 metrics = "0.23"  # Metrics collection
-metrics-exporter-prometheus = "0.15"  # Prometheus exporter
+metrics-exporter-prometheus = "0.18"  # Prometheus exporter
 
 # Error handling
 thiserror = "2.0.21"
