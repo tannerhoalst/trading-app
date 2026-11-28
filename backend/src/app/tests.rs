@@ -17,6 +17,7 @@ fn app(directory: &std::path::Path) -> AppContext {
 }
 fn row(time_ms: u64) -> TotalData {
     TotalData {
+        perp_bands: None,
         candle_checked_at_ms: 0,
         revisions: Default::default(),
         candle_open_time_secs: time_ms / 1_000,

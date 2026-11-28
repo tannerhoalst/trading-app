@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 4;
+pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 5;
 
 #[derive(Debug, Clone)]
 pub struct IndicatorConfig {
@@ -58,6 +58,13 @@ pub enum TradeType {
 }
 
 #[derive(Debug)]
+struct VenueBucket {
+    bar: crate::domain::PerpBandBar,
+    last_time: u64,
+    last_id: String,
+}
+
+#[derive(Debug)]
 struct PriceBucket {
     candle: Candle,
     first: (u64, u64),
@@ -68,6 +75,7 @@ struct PriceBucket {
 #[derive(Debug)]
 pub struct EnhancedCandlestickBuilder {
     prices: BTreeMap<u64, PriceBucket>,
+    perp_prices: BTreeMap<u64, [Option<VenueBucket>; crate::domain::Venue::ALL.len()]>,
     pending: BTreeSet<u64>,
     pub feeds: super::trade_state::TradeState,
     clock_ms: u64,
@@ -95,6 +103,7 @@ impl EnhancedCandlestickBuilder {
     pub fn with_config(interval_secs: u64, config: &IndicatorConfig) -> Self {
         Self {
             prices: BTreeMap::new(),
+            perp_prices: BTreeMap::new(),
             pending: BTreeSet::new(),
             feeds: Default::default(),
             clock_ms: 0,
@@ -294,15 +303,14 @@ impl EnhancedCandlestickBuilder {
         } else {
             TradeType::Perp
         };
-        let primary =
-            trade.venue == crate::domain::Venue::Binance && matches!(kind, TradeType::Perp);
+        let venue = matches!(kind, TradeType::Perp).then_some(trade.venue);
         self.apply_trade(
             trade.price,
             trade.quantity_base,
             trade.is_buy,
             trade.timestamp_ms,
             kind,
-            primary,
+            venue,
             trade.id.as_deref().unwrap_or(""),
             trade.count,
         );
@@ -320,7 +328,7 @@ impl EnhancedCandlestickBuilder {
                 if delta.coverage_mask != mask || delta.finalized != finalized {
                     delta.coverage_mask = mask;
                     delta.finalized = finalized;
-                    delta.complete = finalized && mask == u8::MAX;
+                    delta.complete = finalized && mask == crate::domain::Venue::TRADE_MASK;
                     self.pending.insert(time);
                 }
             }
@@ -337,6 +345,7 @@ impl EnhancedCandlestickBuilder {
         let cutoff = now
             .saturating_sub(super::trade_state::LATENESS_MS + self.interval.as_millis() as u64)
             / 1_000;
+        self.perp_prices.retain(|&t, _| t >= cutoff);
         self.prices.retain(|&t, _| t >= cutoff);
         self.trade_deltas.retain(|&t, _| t >= cutoff);
         self.feeds.prune(now);
@@ -365,7 +374,7 @@ impl EnhancedCandlestickBuilder {
         if !valid_trade(price, quantity, time) || !self.advance_cvd_interval(time) {
             return false;
         }
-        self.apply_trade(price, quantity, buy, time, kind, false, "", 1);
+        self.apply_trade(price, quantity, buy, time, kind, None, "", 1);
         true
     }
 
@@ -384,7 +393,7 @@ impl EnhancedCandlestickBuilder {
             buy,
             time,
             kind,
-            matches!(kind, TradeType::Perp),
+            matches!(kind, TradeType::Perp).then_some(crate::domain::Venue::Binance),
             "",
             1,
         );
@@ -401,7 +410,7 @@ impl EnhancedCandlestickBuilder {
         buy: bool,
         time: u64,
         kind: TradeType,
-        primary: bool,
+        perp_venue: Option<crate::domain::Venue>,
         id: &str,
         count: u64,
     ) {
@@ -413,10 +422,40 @@ impl EnhancedCandlestickBuilder {
             self.ensure_session(time);
         }
         self.record_cvd(price, quantity, buy, kind, time, count);
-        if !primary {
+        let Some(venue) = perp_venue else {
+            return;
+        };
+        let minute = time / 1_000 / self.interval.as_secs() * self.interval.as_secs();
+        let venue_slot = &mut self.perp_prices.entry(minute).or_default()[venue as usize];
+        let bucket = venue_slot.get_or_insert_with(|| VenueBucket {
+            bar: crate::domain::PerpBandBar {
+                high: price,
+                low: price,
+                close: price,
+                volume: 0.0,
+            },
+            last_time: time,
+            last_id: id.to_owned(),
+        });
+        bucket.bar.high = bucket.bar.high.max(price);
+        bucket.bar.low = bucket.bar.low.min(price);
+        bucket.bar.volume += price * quantity;
+        // Numeric trade identifiers compare by magnitude; UUIDs have fixed width.
+        if (time, id.len(), id)
+            >= (
+                bucket.last_time,
+                bucket.last_id.len(),
+                bucket.last_id.as_str(),
+            )
+        {
+            bucket.last_time = time;
+            bucket.last_id.clear();
+            bucket.last_id.push_str(id);
+            bucket.bar.close = price;
+        }
+        if venue != crate::domain::Venue::Binance {
             return;
         }
-        let minute = time / 1_000 / self.interval.as_secs() * self.interval.as_secs();
         let key = (time, id.parse::<u64>().unwrap_or(0));
         self.prices
             .entry(minute)
@@ -458,6 +497,17 @@ impl EnhancedCandlestickBuilder {
     fn row(&self, candle_open_time_secs: u64, candle: Candle) -> TotalData {
         let (perp_cvd, spot_cvd) = self.cvd_at_close(candle_open_time_secs);
         TotalData {
+            perp_bands: self.perp_prices.get(&candle_open_time_secs).map(|slots| {
+                let delta = self.trade_deltas.get(&candle_open_time_secs);
+                let mut minute = crate::domain::PerpBandMinute::default();
+                for (i, slot) in slots.iter().enumerate() {
+                    minute.venues[i] = slot.as_ref().map(|s| s.bar);
+                    if delta.is_some_and(|d| d.finalized && d.coverage_mask & (1 << (i * 2)) != 0) {
+                        minute.certified |= 1 << i;
+                    }
+                }
+                Box::new(minute)
+            }),
             candle_checked_at_ms: 0,
             revisions: Default::default(),
             candle_open_time_secs,

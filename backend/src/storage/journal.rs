@@ -80,6 +80,12 @@ impl Event {
                     r.cumulative_perp_volume_delta,
                     r.cumulative_spot_volume_delta,
                 ]) && r.funding.funding_rate.is_none_or(f64::is_finite)
+                    && r.perp_bands.as_ref().is_none_or(|m| {
+                        m.venues
+                            .iter()
+                            .flatten()
+                            .all(|b| all(&[b.high, b.low, b.close, b.volume]))
+                    })
                     && r.open_interest_ohlc
                         .is_none_or(|c| all(&[c.open, c.high, c.low, c.close]))
                     && r.trade_delta.is_none_or(|d| {
@@ -444,14 +450,18 @@ impl Writer {
                 },
                 true,
             ),
-            Event::Feed { venue, market, .. } => (
+            Event::Feed {
+                venue,
+                market,
+                status,
+            } => (
                 *venue,
                 if *market == MarketKind::Spot {
                     "spot"
                 } else {
                     "perpetual"
                 },
-                false,
+                status == "subscribed",
             ),
             Event::OpenInterest { venue, .. } => (*venue, "open_interest", true),
             Event::Funding { venue, .. } => (*venue, "funding", true),

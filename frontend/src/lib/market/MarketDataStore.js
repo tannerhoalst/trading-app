@@ -32,7 +32,9 @@ export class MarketDataStore {
 		return {
 			type: 'subscribe_features',
 			timeframe: this.timeframe,
-			subscription_id: this.subscriptionId
+			subscription_id: this.subscriptionId,
+			...(this.compactOverlays ? { compact_overlays: true } : {}),
+			...(this.orderBookEnabled && this.orderBookSupported ? { orderbook: true } : {})
 		};
 	}
 
@@ -51,7 +53,12 @@ export class MarketDataStore {
 		if (
 			message.feature_stream_schema !== FEATURE_STREAM_SCHEMA ||
 			message.feature_schema_version !== 2 ||
-			message.bar_encoding !== CHART_BAR_ENCODING ||
+			![
+				CHART_BAR_ENCODING,
+				'display-columns-v3',
+				'display-columns-v2',
+				'display-columns-v1'
+			].includes(message.bar_encoding) ||
 			!Number.isSafeInteger(message.revision) ||
 			message.revision < 1 ||
 			typeof message.publisher_epoch !== 'string' ||
@@ -73,19 +80,23 @@ export class MarketDataStore {
 				message.feature_artifact_sha256 !== this.artifact)
 		)
 			throw new Error('Feature revision gap; a new snapshot is required');
+		const replacing = message.type === 'feature_snapshot';
+		const reuseOverlays = message.overlays_unchanged === true;
+		if (
+			reuseOverlays &&
+			(replacing || !this.compactOverlays || message.us_session_ranges !== undefined)
+		)
+			throw new Error('Invalid compact feature overlays');
+		const usSessionRanges = reuseOverlays ? this.usSessionRanges : message.us_session_ranges;
 		if (
 			!Array.isArray(message.bars) ||
 			message.bars.length > CHART_HISTORY_MINUTES ||
-			!message.sequential_vwap ||
-			!Array.isArray(message.sequential_vwap.segments) ||
-			!Array.isArray(message.sequential_vwap.markers) ||
-			!Array.isArray(message.us_session_ranges)
+			!Array.isArray(usSessionRanges)
 		)
 			throw new Error('Invalid feature snapshot');
-		const replacing = message.type === 'feature_snapshot';
 		const rows = replacing ? new Map() : this.rows;
 		const removed = new Set(message.removed ?? []);
-		const changes = message.bars.map(decodeChartBar);
+		const changes = message.bars.map((row) => decodeChartBar(row, message.bar_encoding));
 		let size = rows.size;
 		if (message.type === 'feature_delta') {
 			if (
@@ -107,8 +118,7 @@ export class MarketDataStore {
 				bar.low > Math.min(bar.open, bar.close) ||
 				bar.high < Math.max(bar.open, bar.close, bar.low) ||
 				!Object.hasOwn(bar, 'rollingBands') ||
-				!Object.hasOwn(bar, 'rollingCvd') ||
-				!Object.hasOwn(bar, 'sequentialVwap')
+				!Object.hasOwn(bar, 'rollingCvd')
 			)
 				throw new Error('Invalid computed feature bar');
 			previous = bar.time;
@@ -119,9 +129,8 @@ export class MarketDataStore {
 		// Validate atomically before replacing anything the renderer can see.
 		const index = (i) => Number.isInteger(i) && i >= 0 && i < size;
 		if (
-			message.sequential_vwap.segments.some((s) => !index(s.anchorIndex) || !index(s.endIndex)) ||
-			message.sequential_vwap.markers.some((m) => !index(m.index)) ||
-			message.us_session_ranges.some((r) => !index(r.firstIndex) || !index(r.lastIndex))
+			(!reuseOverlays || size !== rows.size) &&
+			usSessionRanges.some((r) => !index(r.firstIndex) || !index(r.lastIndex))
 		)
 			throw new Error('Feature overlay index is outside its snapshot');
 		for (const time of removed) rows.delete(time);
@@ -137,12 +146,16 @@ export class MarketDataStore {
 			publishedAt: message.published_at_ms,
 			availableAt: message.durable_available_at_ms
 		};
+		const overlayKey = reuseOverlays ? this.overlayKey : JSON.stringify(usSessionRanges);
+		this.usSessionRanges = usSessionRanges;
+		const overlaysChanged = replacing || overlayKey !== this.overlayKey;
+		this.overlayKey = overlayKey;
 		return {
+			overlaysChanged,
 			kind: replacing ? 'replace' : 'patch',
 			bars: replacing ? this.bars : changes,
 			removed: [...removed],
-			sequentialVwap: message.sequential_vwap,
-			usSessionRanges: message.us_session_ranges
+			usSessionRanges
 		};
 	}
 }

@@ -65,6 +65,59 @@ pub struct Candle {
     pub volume: f64,
 }
 
+/// Perpetual executions in common quote-notional units. Each venue is rolled up
+/// independently to the requested timeframe before cross-venue weighting.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PerpBandBar {
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PerpBandMinute {
+    pub venues: [Option<PerpBandBar>; Venue::ALL.len()],
+    /// Certified coverage with no executions is a known zero-volume slot.
+    pub certified: u8,
+    pub archived: u8,
+}
+
+impl PerpBandMinute {
+    /// Finalized live observations take precedence over archive replacements.
+    /// A fresh archive reconstruction can withdraw an invalidated archive observation.
+    pub fn merge(
+        previous: Option<&Self>,
+        incoming: Option<&Self>,
+        archive_refresh: bool,
+    ) -> Option<Box<Self>> {
+        if !archive_refresh && incoming.is_none() {
+            return previous.cloned().map(Box::new);
+        }
+        let mut result = previous.cloned().unwrap_or_default();
+        for i in 0..Venue::ALL.len() {
+            let bit = 1 << i;
+            let archive = result.archived & bit != 0;
+            let complete_live = !archive && result.certified & bit != 0;
+            let fresh = incoming.and_then(|m| m.venues[i]);
+            let certified = incoming.is_some_and(|m| m.certified & bit != 0);
+            let fresh_archive = incoming.is_some_and(|m| m.archived & bit != 0);
+            if archive_refresh {
+                if complete_live || (!archive && !certified && fresh.is_none()) {
+                    continue;
+                }
+            } else if (archive || complete_live) && !certified {
+                continue;
+            }
+            result.venues[i] = fresh;
+            result.certified = (result.certified & !bit) | if certified { bit } else { 0 };
+            result.archived = (result.archived & !bit) | if fresh_archive { bit } else { 0 };
+        }
+        (result.certified != 0 || result.venues.iter().any(Option::is_some))
+            .then(|| Box::new(result))
+    }
+}
+
 /// Derivative observations. Missing history remains unavailable, never fabricated as zero.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -109,7 +162,7 @@ impl OpenInterestOhlc {
 pub struct TradeDelta {
     /// Feeds continuously observed for this entire minute (venue * 2 + spot).
     #[serde(default)]
-    pub coverage_mask: u8,
+    pub coverage_mask: u16,
     /// The bounded late-event window has closed. Completeness is independent of finality.
     #[serde(default)]
     pub finalized: bool,
@@ -124,7 +177,7 @@ pub struct TradeDelta {
     /// Combined spot/perpetual trade count. None for legacy rows without counts.
     #[serde(default)]
     pub trade_count: Option<u64>,
-    /// All eight feeds covered the minute, with no known gap when it was finalized.
+    /// All twelve feeds covered the minute, with no known gap when it was finalized.
     pub complete: bool,
 }
 
@@ -140,6 +193,8 @@ pub struct TotalData {
     /// Validation time of the exchange candle, used to reject an older cached correction.
     #[serde(default)]
     pub candle_checked_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perp_bands: Option<Box<PerpBandMinute>>,
     #[serde(default)]
     pub revisions: MinuteRevisions,
     #[serde(rename = "candle_open_time")]
@@ -164,16 +219,29 @@ pub struct TotalData {
 #[derive(
     Debug, Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
 )]
+// These discriminants are the durable venue and trade-coverage bit positions.
+#[repr(u8)]
 #[serde(rename_all = "lowercase")]
 pub enum Venue {
     Binance,
     Bybit,
     Okx,
     Hyperliquid,
+    Coinbase,
+    Kraken,
 }
 
 impl Venue {
-    pub const ALL: [Self; 4] = [Self::Binance, Self::Bybit, Self::Okx, Self::Hyperliquid];
+    pub const ALL: [Self; 6] = [
+        Self::Binance,
+        Self::Bybit,
+        Self::Okx,
+        Self::Hyperliquid,
+        Self::Coinbase,
+        Self::Kraken,
+    ];
+    pub const MASK: u8 = (1 << Self::ALL.len()) - 1;
+    pub const TRADE_MASK: u16 = (1 << (Self::ALL.len() * 2)) - 1;
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -182,6 +250,8 @@ impl Venue {
             Self::Bybit => "bybit",
             Self::Okx => "okx",
             Self::Hyperliquid => "hyperliquid",
+            Self::Coinbase => "coinbase",
+            Self::Kraken => "kraken",
         }
     }
 
@@ -245,7 +315,7 @@ pub struct VenueOpenInterestSnapshot {
 }
 
 /// A closing-minute observation. Historical OI is sampled, not reconstructed tick OHLC.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HistoricalMoment {
     pub time: u64,
     pub weight: f64,

@@ -62,7 +62,7 @@
 					<span class="text-sm text-gray-200">{symbol}</span>
 					<span class="text-sm font-medium text-gray-200">Aggregate market data</span>
 				</div>
-				<p class="mb-2 text-xs text-gray-400">Binance · Bybit · OKX · Hyperliquid</p>
+				<p class="mb-2 text-xs text-gray-400">Binance · Bybit · OKX · Hyperliquid · Coinbase (Deribit perps) · Kraken</p>
 				<p class="mb-1 text-xs text-gray-400">Current Source:</p>
 				<p class="truncate font-mono text-sm text-gray-200">{currentSource}</p>
 			</div>

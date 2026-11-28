@@ -25,6 +25,8 @@ pub struct Config {
     pub markets: Vec<crate::domain::Instrument>,
     #[serde(default)]
     pub collection: CollectionConfig,
+    #[serde(default)]
+    pub orderbook: crate::orderbook::Config,
     pub server: ServerConfig,
     pub binance: BinanceConfig,
     #[serde(default)]
@@ -87,6 +89,12 @@ pub struct AggregationConfig {
     pub reconnect_reset_after_secs: u64,
     pub bybit_spot_ws_url: String,
     pub bybit_perp_ws_url: String,
+    pub coinbase_spot_ws_url: String,
+    pub deribit_ws_url: String,
+    pub kraken_spot_ws_url: String,
+    pub kraken_perp_ws_url: String,
+    pub deribit_ticker_url: String,
+    pub kraken_ticker_url: String,
     pub okx_ws_url: String,
     pub hyperliquid_ws_url: String,
     pub hyperliquid_api_url: String,
@@ -106,6 +114,12 @@ impl Default for AggregationConfig {
             reconnect_reset_after_secs: 300,
             bybit_spot_ws_url: "wss://stream.bybit.com/v5/public/spot".to_string(),
             bybit_perp_ws_url: "wss://stream.bybit.com/v5/public/linear".to_string(),
+            coinbase_spot_ws_url: "wss://ws-feed.exchange.coinbase.com".into(),
+            deribit_ws_url: "wss://www.deribit.com/ws/api/v2".into(),
+            kraken_spot_ws_url: "wss://ws.kraken.com/v2".into(),
+            kraken_perp_ws_url: "wss://uws.kraken.com/v2/public".into(),
+            deribit_ticker_url: "https://www.deribit.com/api/v2/public/ticker".into(),
+            kraken_ticker_url: "https://futures.kraken.com/derivatives/api/v3/tickers".into(),
             okx_ws_url: "wss://ws.okx.com/ws/v5/public".to_string(),
             hyperliquid_ws_url: "wss://api.hyperliquid.xyz/ws".to_string(),
             hyperliquid_api_url: "https://api.hyperliquid.xyz/info".to_string(),
@@ -176,6 +190,19 @@ pub struct StorageConfig {
     /// Retain every Binance spot and futures trade in addition to minute analytics.
     #[serde(default = "default_true")]
     pub persist_raw_trades: bool,
+}
+
+impl StorageConfig {
+    pub(crate) fn market_directory(
+        &self,
+        instrument: crate::domain::Instrument,
+    ) -> std::path::PathBuf {
+        if instrument == crate::domain::Instrument::Bitcoin {
+            self.data_dir.clone()
+        } else {
+            self.data_dir.join("markets").join(instrument.symbol())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,6 +286,7 @@ impl Default for Config {
         Self {
             markets: default_markets(),
             collection: CollectionConfig::default(),
+            orderbook: crate::orderbook::Config::default(),
             server: ServerConfig {
                 host: "127.0.0.1".to_string(),
                 port: 3000,
@@ -603,6 +631,22 @@ impl Config {
                 "aggregation.bybit_perp_ws_url",
                 &self.aggregation.bybit_perp_ws_url,
             ),
+            (
+                "aggregation.coinbase_spot_ws_url",
+                &self.aggregation.coinbase_spot_ws_url,
+            ),
+            (
+                "aggregation.deribit_ws_url",
+                &self.aggregation.deribit_ws_url,
+            ),
+            (
+                "aggregation.kraken_spot_ws_url",
+                &self.aggregation.kraken_spot_ws_url,
+            ),
+            (
+                "aggregation.kraken_perp_ws_url",
+                &self.aggregation.kraken_perp_ws_url,
+            ),
             ("aggregation.okx_ws_url", &self.aggregation.okx_ws_url),
             (
                 "aggregation.hyperliquid_ws_url",
@@ -615,12 +659,16 @@ impl Config {
                 )));
             }
         }
-        if !self.aggregation.hyperliquid_api_url.starts_with("https://")
-            && !self.aggregation.hyperliquid_api_url.starts_with("http://")
-        {
-            return Err(TradingError::ConfigError(
-                "aggregation.hyperliquid_api_url must use http:// or https://".to_string(),
-            ));
+        for (name, url) in [
+            ("hyperliquid_api_url", &self.aggregation.hyperliquid_api_url),
+            ("kraken_ticker_url", &self.aggregation.kraken_ticker_url),
+            ("deribit_ticker_url", &self.aggregation.deribit_ticker_url),
+        ] {
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return Err(TradingError::ConfigError(format!(
+                    "aggregation.{name} must use http:// or https://"
+                )));
+            }
         }
         if self.aggregation.hyperliquid_btc_spot_coin.trim().is_empty() {
             return Err(TradingError::ConfigError(

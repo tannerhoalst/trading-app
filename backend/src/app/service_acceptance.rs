@@ -100,6 +100,12 @@ async fn exercise_recovery(blackout_first: bool) {
     config.aggregation.bybit_spot_ws_url = "ws://127.0.0.1:1".into();
     config.aggregation.bybit_perp_ws_url = "ws://127.0.0.1:1".into();
     config.aggregation.okx_ws_url = "ws://127.0.0.1:1".into();
+    config.aggregation.coinbase_spot_ws_url = "ws://127.0.0.1:1".into();
+    config.aggregation.deribit_ws_url = "ws://127.0.0.1:1".into();
+    config.aggregation.kraken_spot_ws_url = "ws://127.0.0.1:1".into();
+    config.aggregation.kraken_perp_ws_url = "ws://127.0.0.1:1".into();
+    config.aggregation.deribit_ticker_url = "http://127.0.0.1:1".into();
+    config.aggregation.kraken_ticker_url = "http://127.0.0.1:1".into();
     config.aggregation.hyperliquid_ws_url = "ws://127.0.0.1:1".into();
     config.aggregation.hyperliquid_api_url = format!("http://{address}");
     config.data_management.enable_indicator_backfill = false;

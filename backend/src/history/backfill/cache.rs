@@ -9,10 +9,58 @@ pub(super) struct Validation {
 }
 
 impl FileSummary {
+    pub(super) fn revision(&self) -> (u64, String) {
+        (
+            self.validation.revision,
+            self.validation.fingerprint.clone(),
+        )
+    }
+
+    pub(super) fn fill_empty_trade_minutes(&mut self) {
+        for minute in (self.hour..self.hour + HOUR).step_by(MINUTE as usize) {
+            self.minutes
+                .entry(minute)
+                .or_default()
+                .trade_count
+                .get_or_insert(0);
+        }
+    }
+
+    pub(super) fn confirmed_empty(&self) -> bool {
+        self.observations == 0
+            && self.minutes.len() == 60
+            && self
+                .minutes
+                .values()
+                .all(|m| !m.incomplete_trades && m.volume == 0.0 && m.trade_count == Some(0))
+    }
+
+    pub(super) fn band_gaps(&self) -> usize {
+        if self.observations == 0 && !self.confirmed_empty() {
+            return 60;
+        }
+        (self.hour..self.hour + HOUR)
+            .step_by(MINUTE as usize)
+            .filter(|t| {
+                self.minutes.get(t).map_or(!self.official(), |m| {
+                    m.incomplete_trades
+                        || (m.volume > 0.0
+                            && m.candle.is_none()
+                            && (m.price_range.is_none() || m.price.is_none()))
+                })
+            })
+            .count()
+    }
+
     pub(super) fn official(&self) -> bool {
         matches!(
             self.provider,
-            Provider::BinanceRest | Provider::BybitArchive | Provider::OkxArchive
+            Provider::BinanceRest
+                | Provider::BybitArchive
+                | Provider::OkxArchive
+                | Provider::CoinbaseRest
+                | Provider::DeribitRest
+                | Provider::KrakenRest
         )
     }
 
@@ -34,9 +82,13 @@ impl FileSummary {
     }
 
     pub(super) fn due(&self, now: u64) -> bool {
+        let spec = sources()[self.source];
+        if spec.hyperliquid_perp() && self.provider != Provider::HyperliquidCheckedArchive {
+            return true;
+        }
         let interval = if self.official() {
             24 * HOUR
-        } else if sources()[self.source].has_official_trades() {
+        } else if spec.has_official_trades() {
             HOUR
         } else {
             6 * HOUR
@@ -99,6 +151,36 @@ pub(super) fn read_cache(path: &Path, hour: u64, source: usize, unit: f64) -> Op
         && fingerprint_valid)
         .then_some(summary)
 }
+/// Commit against the revision observed before the download. A collector and a finite
+/// repair can discover the same hour concurrently; the loser adopts the durable winner.
+pub(super) fn commit(
+    path: &Path,
+    mut file: FileSummary,
+    expected: Option<(u64, String)>,
+    refresh: bool,
+) -> Result<(FileSummary, bool)> {
+    let directory = path.parent().ok_or("missing archive directory")?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("writer.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    let old = read_cache(path, file.hour, file.source, file.unit);
+    if let Some(current) = &old {
+        if Some(current.revision()) != expected {
+            return Ok((old.unwrap(), true));
+        }
+    }
+    let changed = file.revalidate(old.as_ref(), Utc::now().timestamp_millis() as u64)?;
+    if changed || refresh {
+        save_cache(path, &file)?;
+    }
+    Ok((file, changed))
+}
+
 pub(super) fn save_cache(path: &Path, summary: &FileSummary) -> Result<()> {
     use std::io::Write;
     let bytes = serde_json::to_vec(summary).map_err(|e| e.to_string())?;
@@ -155,6 +237,39 @@ pub(super) fn cached_contract_size(directory: &Path, now: u64) -> Option<f64> {
     None
 }
 
+/// Remove only recognized hourly summaries that the chart can no longer load.
+pub(super) fn prune(directory: &Path, now: u64) -> std::io::Result<usize> {
+    let specs = sources();
+    let mut removed = 0;
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((hour, source)) = name
+            .to_str()
+            .and_then(|s| s.strip_suffix(".json"))
+            .and_then(|s| s.split_once('-'))
+            .and_then(|(h, s)| Some((h.parse::<u64>().ok()?, s.parse::<usize>().ok()?)))
+        else {
+            continue;
+        };
+        let Some(spec) = specs.get(source) else {
+            continue;
+        };
+        if hour % HOUR == 0
+            && name == format!("{hour}-{source}.json").as_str()
+            && (spec.kind == Kind::Retired || hour < source_start(now, spec.kind))
+            && entry.file_type()?.is_file()
+        {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// Disk scanning and deserialization run on the blocking pool, away from live collectors.
 pub(super) fn read_available(
     directory: &Path,
@@ -163,19 +278,6 @@ pub(super) fn read_available(
     unit: f64,
     existing: &BTreeSet<(u64, usize)>,
 ) -> BTreeMap<(u64, usize), FileSummary> {
-    if let Ok(entries) = std::fs::read_dir(directory) {
-        for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.split('-').next())
-                .and_then(|s| s.parse::<u64>().ok())
-                .is_some_and(|hour| hour < start)
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
     let mut loaded = BTreeMap::new();
     for hour in (start..end).step_by(HOUR as usize) {
         for (index, spec) in sources().iter().enumerate() {
@@ -216,6 +318,25 @@ mod lifecycle_tests {
             provider,
             validation: Default::default(),
         }
+    }
+    #[test]
+    fn competing_repair_adopts_the_committed_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = file(Provider::CryptoHftData);
+        let path = cache_path(dir.path(), initial.hour, initial.source);
+        let (first, _) = commit(&path, initial, None, false).unwrap();
+        let (winner, _) = commit(
+            &path,
+            file(Provider::BybitArchive),
+            Some(first.revision()),
+            true,
+        )
+        .unwrap();
+        let (adopted, changed) =
+            commit(&path, first.clone(), Some(first.revision()), false).unwrap();
+        assert!(changed);
+        assert_eq!(adopted.revision(), winner.revision());
+        assert!(adopted.official());
     }
     #[test]
     fn fallback_upgrades_corrections_are_idempotent_and_official_data_cannot_downgrade() {

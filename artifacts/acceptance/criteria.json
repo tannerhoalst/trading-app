@@ -41,7 +41,15 @@
     "hyperliquid:spot",
     "hyperliquid:perpetual",
     "hyperliquid:open_interest",
-    "hyperliquid:funding"
+    "hyperliquid:funding",
+    "coinbase:spot",
+    "coinbase:perpetual",
+    "coinbase:open_interest",
+    "coinbase:funding",
+    "kraken:spot",
+    "kraken:perpetual",
+    "kraken:open_interest",
+    "kraken:funding"
   ],
   "collection_health": "Every sample must have fresh underlying minutes and all required feeds connected with fresh durable observations. Decision eligibility, including complete coverage and warmup, is reported separately; --require-eligible makes it an acceptance gate."
 }

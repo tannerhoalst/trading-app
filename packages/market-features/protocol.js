@@ -1,3 +1,4 @@
+import { FULL_VENUE_MASK } from "./contract.js";
 import { toEpochMilliseconds } from "./timestamp.js";
 import { tradeDeltaToBar } from "./rollingCvd.js";
 import { openInterestCandle } from "./openInterest.js";
@@ -17,7 +18,7 @@ export function fundingMetricsToBar(metrics) {
 			: null;
 	const mask = (value, maximum) =>
 		Number.isInteger(value) && value >= 0 && value <= maximum ? value : 0;
-	const fundingVenues = mask(metrics?.funding_venues, 15);
+	const fundingVenues = mask(metrics?.funding_venues, FULL_VENUE_MASK);
 	return {
 		fundingRate: fundingVenues ? finite(metrics?.funding_rate) : null,
 		fundingVenues,
@@ -42,6 +43,7 @@ export function historicalRowToBar(row) {
 			})
 		: null;
 	return {
+		perpBandMinute: row.perp_bands ?? null,
 		...fundingMetricsToBar(row.funding),
 		candleRevision: revision(row.revisions?.candle),
 		tradeRevision: revision(row.revisions?.trades),

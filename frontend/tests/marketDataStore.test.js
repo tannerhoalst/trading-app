@@ -5,8 +5,8 @@ import {
 } from '../../packages/market-features/wire.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ChartController } from '../src/lib/chart/core/ChartController.js';
 import { MarketDataStore } from '../src/lib/market/MarketDataStore.js';
-import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
 
 const time = Date.UTC(2026, 9, 1);
 const bar = (price = 100, minute = 0) => ({
@@ -16,9 +16,9 @@ const bar = (price = 100, minute = 0) => ({
 	low: price,
 	close: price,
 	volume: 1,
+	hurstExponent: 0.6123,
 	rollingBands: { vwap: 712 },
-	rollingCvd: { score: -27 },
-	sequentialVwap: { red: 190, teal: null }
+	rollingCvd: { score: -27 }
 });
 const snapshot = (store, patch = {}) => {
 	const message = {
@@ -32,7 +32,6 @@ const snapshot = (store, patch = {}) => {
 		feature_artifact_sha256: 'artifact',
 		revision: 1,
 		bars: [bar()],
-		sequential_vwap: { segments: [], markers: [] },
 		us_session_ranges: [],
 		...patch
 	};
@@ -48,18 +47,20 @@ test('display preserves supplied features without deriving them from prices or v
 	assert.equal(store.applyMessage({ type: 'candle', time, close: 999 }), null);
 	assert.equal(store.applyMessage({ type: 'historical', data: [] }), null);
 	assert.equal(store.bars[0].rollingBands.vwap, 712);
+	assert.equal(store.bars[0].hurstExponent, 0.6123);
 });
 test('corrections replace entire computed rows and overlays atomically, even shrinking values', () => {
 	const store = new MarketDataStore();
 	store.applyMessage(snapshot(store));
 	const change = store.applyMessage(
 		delta(store, {
-			bars: [bar(90)],
-			sequential_vwap: { segments: [], markers: [{ index: 0, side: 'red' }] }
+			bars: [{ ...bar(90), hurstExponent: null }],
+			us_session_ranges: [{ firstIndex: 0, lastIndex: 0 }]
 		})
 	);
 	assert.equal(change.bars[0].high, 90);
-	assert.equal(change.sequentialVwap.markers.length, 1);
+	assert.equal(change.bars[0].hurstExponent, null);
+	assert.equal(change.usSessionRanges.length, 1);
 	assert.equal(store.applyMessage(delta(store, { bars: [bar(200)] })), null);
 	assert.equal(store.bars[0].close, 90);
 });
@@ -100,9 +101,9 @@ test('malformed bars, schema changes, and invalid overlay indices cannot partial
 	for (const patch of [
 		{ bars: [bar(200), { ...bar(300, 5), high: 0 }] },
 		{ bars: [bar(), bar()] },
-		{ sequential_vwap: { segments: [], markers: [{ index: 99 }] } },
+		{ us_session_ranges: [{ firstIndex: 0, lastIndex: 99 }] },
 		{ feature_stream_schema: 99 },
-		{ bars: [{ ...bar(), rollingCvd: undefined, sequentialVwap: undefined, time: time + 1 }] }
+		{ bars: [{ ...bar(), rollingCvd: undefined, time: time + 1 }] }
 	]) {
 		assert.throws(() => store.applyMessage(delta(store, patch)));
 		assert.equal(store.bars[0].close, 100);
@@ -122,17 +123,21 @@ test('retention removals and upserts preserve sorted bars and explicit missing f
 	);
 	assert.equal(store.bars[1].rollingCvd, null);
 });
-test('renderer never computes a missing CVD value as a fallback', () => {
-	const renderer = new OpenInterestCvdRenderer();
-	renderer.setDataSeries({
-		bars: [
-			{ ...bar(), rollingCvd: null },
-			{ ...bar(101, 1), rollingCvd: { score: 7 } }
-		],
-		revision: 1
-	});
-	renderer.updateScores();
-	assert.deepEqual(renderer.results, [null, { score: 7 }]);
+test('legacy display rows preserve CVD and explicitly lack an OI score', () => {
+	for (const [version, columns] of [
+		['display-columns-v1', 15],
+		['display-columns-v2', 17]
+	]) {
+		const store = new MarketDataStore();
+		const message = snapshot(store);
+		message.bar_encoding = version;
+		message.bars = message.bars.map((row) =>
+			[...row.slice(0, 13), null, null, ...row.slice(13)].slice(0, columns)
+		);
+		store.applyMessage(message);
+		assert.equal(store.bars[0].rollingCvd.score, -27);
+		assert.equal(store.bars[0].openInterestZScore, null);
+	}
 });
 
 test('ordinary patches preserve untouched row identity and return only changed bars', () => {
@@ -146,4 +151,47 @@ test('ordinary patches preserve untouched row identity and return only changed b
 	assert.equal(change.bars.length, 1);
 	assert.equal(store.rows, map);
 	assert.equal(store.rows.get(time), untouched);
+});
+
+test('empty deltas advance revisions without touching the chart; overlay-only changes repaint once', () => {
+	const store = new MarketDataStore();
+	const calls = [];
+	const renderer = {
+		setFeatureOverlays: () => calls.push('overlays'),
+		addData: () => calls.push('replace'),
+		patchData: () => calls.push('patch'),
+		render: () => calls.push('render')
+	};
+	const deliver = (message) =>
+		ChartController.prototype.apply.call({ renderer }, store.applyMessage(message));
+	deliver(snapshot(store));
+	assert.deepEqual(calls.splice(0), ['overlays', 'replace']);
+	deliver(delta(store, { bars: [], input_cutoff_ms: time }));
+	assert.equal(store.revision, 2);
+	assert.equal(store.identity.inputCutoff, time);
+	assert.deepEqual(calls, []);
+	const overlay = [{ firstIndex: 0, lastIndex: 0 }];
+	deliver(delta(store, { bars: [], base_revision: 2, revision: 3, us_session_ranges: overlay }));
+	assert.deepEqual(calls.splice(0), ['overlays', 'render']);
+	deliver(
+		delta(store, { bars: [bar(105)], base_revision: 3, revision: 4, us_session_ranges: overlay })
+	);
+	assert.deepEqual(calls, ['patch']);
+});
+
+test('negotiated overlay reuse requires the same revision chain and valid retained indices', () => {
+	const store = new MarketDataStore();
+	store.compactOverlays = true;
+	assert.equal(store.subscription.compact_overlays, true);
+	const first = store.applyMessage(
+		snapshot(store, { us_session_ranges: [{ firstIndex: 0, lastIndex: 0 }] })
+	);
+	const compact = delta(store, { bars: [], overlays_unchanged: true });
+	delete compact.us_session_ranges;
+	assert.throws(() => store.applyMessage({ ...compact, removed: [time] }), /overlay index/);
+	assert.equal(store.revision, 1);
+	const change = store.applyMessage(compact);
+	assert.equal(change.overlaysChanged, false);
+	assert.equal(change.usSessionRanges, first.usSessionRanges);
+	assert.equal(store.revision, 2);
 });

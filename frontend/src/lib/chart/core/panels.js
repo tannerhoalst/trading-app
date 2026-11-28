@@ -9,5 +9,6 @@ export const PANEL_CONFIG = {
 export const INDICATOR_LABELS = {
 	cvd: 'Open Interest',
 	tapeSpeed: 'Tape Speed',
-	funding: 'Funding Rate'
+	funding: 'Funding Rate',
+	hurst: 'Hurst Exponent'
 };

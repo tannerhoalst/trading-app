@@ -30,6 +30,12 @@ pub(super) async fn run(
                     crate::health::HealthStatus::Healthy,
                     Some("selected chart; live feeds starting".into()),
                 );
+                if session.state.orderbook.config.enabled && session.binance.symbol == "BTCUSDT" {
+                    children.graceful_service(
+                        "order book",
+                        session.state.orderbook.clone().run(children.subscribe()),
+                    );
+                }
                 children.service(
                     "Binance streams",
                     crate::exchanges::binance::start_binance_stream(session.clone()),
@@ -83,6 +89,12 @@ async fn run_service(
             .expect("initialized market");
         let tasks = TaskSupervisor::new();
         let session = Arc::new(market.collection_session(&tasks));
+        if session.state.orderbook.config.enabled && session.binance.symbol == "BTCUSDT" {
+            tasks.graceful_service(
+                "order book",
+                session.state.orderbook.clone().run(tasks.subscribe()),
+            );
+        }
         tasks.service(
             "Binance streams",
             crate::exchanges::binance::start_binance_stream(session.clone()),

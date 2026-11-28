@@ -35,6 +35,12 @@ reconnect_delay_ms = 1000
 max_reconnect_delay_ms = 60000
 reconnect_backoff_factor = 2.0
 reconnect_reset_after_secs = 300
+coinbase_spot_ws_url = "wss://ws-feed.exchange.coinbase.com"
+deribit_ws_url = "wss://www.deribit.com/ws/api/v2"
+deribit_ticker_url = "https://www.deribit.com/api/v2/public/ticker"
+kraken_spot_ws_url = "wss://ws.kraken.com/v2"
+kraken_perp_ws_url = "wss://uws.kraken.com/v2/public"
+kraken_ticker_url = "https://futures.kraken.com/derivatives/api/v3/tickers"
 bybit_spot_ws_url = "wss://stream.bybit.com/v5/public/spot"
 bybit_perp_ws_url = "wss://stream.bybit.com/v5/public/linear"
 okx_ws_url = "wss://ws.okx.com/ws/v5/public"
@@ -74,3 +80,10 @@ enable_indicator_backfill = true
 enable_daily_reconciliation = true
 daily_publish_time_utc = "10:00"
 publish_grace_minutes = 5
+
+# Binance BTC perpetual L2 collection follows the configured service subscription,
+# independently of browser connections. Native stream cadence is exchange controlled.
+[orderbook]
+enabled = true
+websocket_url = "wss://fstream.binance.com/public/stream?streams=btcusdt@depth@0ms"
+snapshot_url = "https://fapi.binance.com/fapi/v1/depth?symbol=BTCUSDT&limit=1000"

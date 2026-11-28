@@ -262,6 +262,17 @@ impl OpenInterestProfile {
         self.historical_backfill_complete = false;
     }
 
+    /// Half-open range of completed archive minute starts before the live baseline.
+    pub(crate) fn historical_bounds(&self, now: u64) -> (u64, u64) {
+        let session = self.session_start_for(now);
+        let cutoff = if self.session_start_ms < session {
+            now
+        } else {
+            self.observed_from_ms.unwrap_or(now)
+        };
+        (session, cutoff.saturating_sub(59_999))
+    }
+
     /// Minute-sampled history is kept separately from the higher-frequency live profile.
     /// Replacing it cannot add the same OI changes twice or reset the live comparison baseline.
     pub(crate) fn replace_historical_minutes(

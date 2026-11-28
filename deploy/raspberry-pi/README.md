@@ -72,8 +72,7 @@ tools separately when required.
 
 The Pi profile sets `persist_raw_trades = false`. Live trades from all configured exchanges still
 feed aggregate spot CVD, perpetual CVD, and open interest for the selected chart in memory.
-Rolling bands, anchored VWAPs, and the CVD z-score background are calculated in the frontend
-from minute inputs; see the [indicator definitions](../../docs/indicators.md). The
+The server feature worker calculates the cross-venue rolling bands and CVD z-scores from stored minute inputs; see the [indicator definitions](../../docs/indicators.md). The
 completed aggregate minute rows and current cumulative checkpoint remain durable across restarts.
 
 This compact mode avoids the large write rate and storage growth caused by retaining every Binance

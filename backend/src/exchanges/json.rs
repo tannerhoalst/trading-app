@@ -21,6 +21,11 @@ pub(crate) fn normalized_trade(
     trade.is_valid().then_some(trade)
 }
 
+pub(crate) fn iso_ms(value: &Value) -> Option<u64> {
+    let time = chrono::DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+    time.timestamp_millis().try_into().ok()
+}
+
 pub(crate) fn field_f64(value: &Value, field: &str) -> Option<f64> {
     value.get(field).and_then(value_f64)
 }

@@ -1,6 +1,7 @@
 import { bindDecision } from "../market-features/index.js";
 import {
 	REQUIRED_FEEDS,
+	FULL_TRADE_MASK,
 	WINDOW_POLICY,
 	TIMEFRAMES,
 } from "../market-features/contract.js";
@@ -76,12 +77,12 @@ export function publicationEligibility(publication, now, maxAge = 3000) {
 	if (
 		canonical(publication.window_policy ?? null) !== canonical(WINDOW_POLICY) ||
 		!REQUIRED_FEEDS.every((key) => keys.has(key)) ||
-		keys.size !== 16 ||
-		feeds?.length !== 16 ||
+		keys.size !== REQUIRED_FEEDS.length ||
+		feeds?.length !== REQUIRED_FEEDS.length ||
 		!f?.closed ||
 		!f.deltaComplete ||
 		!f.deltaFinalized ||
-		f.tradeCoverageMask !== 255 ||
+		f.tradeCoverageMask !== FULL_TRADE_MASK ||
 		f.coverage?.priceComplete !== true ||
 		f.coverage?.openInterestComplete !== true ||
 		f.coverage?.fundingComplete !== true ||

@@ -80,6 +80,11 @@ pub(super) async fn handle() -> Result<bool> {
                 eprintln!("Usage: {} config <generate|validate> [path]", args[0]);
                 std::process::exit(1);
             }
+            "orderbook" => {
+                crate::orderbook::archive::cli(&args[2..])
+                    .map_err(crate::error::TradingError::SystemError)?;
+                return Ok(true);
+            }
             "dataset" => {
                 crate::research::cli(&args[2..])
                     .map_err(crate::error::TradingError::SystemError)?;
@@ -87,6 +92,21 @@ pub(super) async fn handle() -> Result<bool> {
             }
             "replay-bundle" => {
                 crate::research::replay::cli(&args[2..])
+                    .map_err(crate::error::TradingError::SystemError)?;
+                return Ok(true);
+            }
+            "repair-perp-history" => {
+                let params = &args[2..];
+                let local = params.last().is_some_and(|s| s == "--local-journal");
+                let positional = &params[..params.len() - usize::from(local)];
+                let hours = positional.first().and_then(|s| s.parse::<u64>().ok());
+                if positional.len() > 1 || (!positional.is_empty() && hours.unwrap_or(0) == 0) {
+                    return Err(crate::error::TradingError::SystemError(
+                        "usage: repair-perp-history [hours] [--local-journal]".into(),
+                    ));
+                }
+                crate::history::backfill::repair::run(&Config::load(&config_path())?, hours, local)
+                    .await
                     .map_err(crate::error::TradingError::SystemError)?;
                 return Ok(true);
             }
@@ -239,6 +259,7 @@ pub(super) async fn handle() -> Result<bool> {
                 println!("\nCommands:");
                 println!("  config generate [path]     Generate default config file");
                 println!("  config validate [path]     Validate config file");
+                println!("  repair-perp-history [hours] [--local-journal] Recover retained perpetual history for configured markets");
                 println!("  backfill [hours] [symbol]  Backfill historical data");
                 println!("  check-health               Run comprehensive health check");
                 println!("  show-metrics               Display system metrics");

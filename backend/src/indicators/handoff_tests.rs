@@ -15,7 +15,7 @@ fn trade(venue: Venue, time: u64, id: &str, price: f64) -> NormalizedTrade {
     }
 }
 fn feeds(builder: &mut EnhancedCandlestickBuilder, start: u64, end: u64) {
-    for venue in [Venue::Binance, Venue::Bybit, Venue::Okx, Venue::Hyperliquid] {
+    for venue in Venue::ALL {
         for market in [MarketKind::Perpetual, MarketKind::Spot] {
             builder.feeds.connected(venue, market, start);
             builder.feeds.heartbeat(venue, market, end);
@@ -76,7 +76,7 @@ fn completeness_requires_all_feeds_the_entire_minute_and_finalization_delay() {
         .remove(0)
         .trade_delta
         .unwrap();
-    assert_eq!(forming.coverage_mask, 255);
+    assert_eq!(forming.coverage_mask, Venue::TRADE_MASK);
     assert!(!forming.complete);
     assert!(!forming.finalized);
     let final_delta = builder
@@ -149,13 +149,43 @@ fn reconnects_sequence_holes_conflicts_and_excess_lateness_invalidate_coverage()
 #[test]
 fn identities_are_scoped_by_feed_and_missing_ids_are_never_counted() {
     let mut builder = EnhancedCandlestickBuilder::new(60);
-    for venue in [Venue::Binance, Venue::Bybit, Venue::Okx, Venue::Hyperliquid] {
+    for venue in Venue::ALL {
         assert!(builder.ingest(&trade(venue, START, "1", 100.0), START));
     }
     let mut invalid = trade(Venue::Bybit, START, "2", 100.0);
     invalid.id = None;
     assert!(!builder.ingest(&invalid, START));
     let delta = builder.drain_updates(START)[0].trade_delta.unwrap();
-    assert_eq!(delta.trade_count, Some(4));
-    assert_eq!(delta.perp, 400.0);
+    assert_eq!(delta.trade_count, Some(6));
+    assert_eq!(delta.perp, 600.0);
+}
+
+#[test]
+fn band_minutes_keep_venue_extremes_quote_volume_and_event_time_close() {
+    let mut builder = EnhancedCandlestickBuilder::new(60);
+    feeds(&mut builder, START, START + 60_000);
+    let now = START + 1000;
+    for t in [
+        trade(Venue::Binance, START, "1", 99.0),
+        trade(Venue::Kraken, START + 10, "30", 102.0),
+        trade(Venue::Kraken, START + 2, "20", 105.0),
+        trade(Venue::Kraken, START + 3, "21", 95.0),
+    ] {
+        assert!(builder.ingest(&t, now));
+    }
+    let mut spot = trade(Venue::Kraken, START + 15, "31", 500.0);
+    spot.market = MarketKind::Spot;
+    assert!(builder.ingest(&spot, now));
+    let row = builder
+        .drain_updates(START + 60_000 + LATENESS_MS)
+        .remove(0);
+    assert_eq!(row.candle.close, 99.0);
+    let m = row.perp_bands.unwrap();
+    assert_eq!(m.certified, Venue::MASK);
+    assert_eq!(m.venues[Venue::Coinbase as usize], None);
+    let k = m.venues[Venue::Kraken as usize].unwrap();
+    assert_eq!(
+        (k.high, k.low, k.close, k.volume),
+        (105.0, 95.0, 102.0, 302.0)
+    );
 }

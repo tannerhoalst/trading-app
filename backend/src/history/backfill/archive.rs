@@ -58,6 +58,10 @@ pub(super) fn decode(
     hour: u64,
     unit: f64,
 ) -> Result<FileSummary> {
+    decode_with_next(instrument, bytes, None, source_index, hour, unit)
+}
+
+fn checked_reader(bytes: Bytes) -> Result<SerializedFileReader<Bytes>> {
     let reader = SerializedFileReader::new(bytes).map_err(|e| e.to_string())?;
     let metadata = reader.metadata();
     if metadata.file_metadata().num_rows() > 2_000_000
@@ -70,18 +74,54 @@ pub(super) fn decode(
     {
         return Err("archive exceeds decoded size limit".into());
     }
-    summarize(
+    Ok(reader)
+}
+
+pub(super) fn decode_with_next(
+    instrument: Instrument,
+    bytes: Bytes,
+    next: Option<Bytes>,
+    source: usize,
+    hour: u64,
+    unit: f64,
+) -> Result<FileSummary> {
+    let primary = checked_reader(bytes)?;
+    let next = next.map(checked_reader).transpose()?;
+    let rows = primary
+        .get_row_iter(None)
+        .map_err(|e| e.to_string())?
+        .map(|r| (hour, r));
+    let later = next
+        .as_ref()
+        .map(|r| r.get_row_iter(None))
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .flatten()
+        .map(|r| (hour + HOUR, r));
+    summarize_received(instrument, rows.chain(later), source, hour, unit)
+}
+
+#[cfg(test)]
+pub(super) fn summarize(
+    instrument: Instrument,
+    rows: impl Iterator<Item = parquet::errors::Result<Row>>,
+    source_index: usize,
+    hour: u64,
+    unit: f64,
+) -> Result<FileSummary> {
+    summarize_received(
         instrument,
-        reader.get_row_iter(None).map_err(|e| e.to_string())?,
+        rows.map(|r| (hour, r)),
         source_index,
         hour,
         unit,
     )
 }
 
-pub(super) fn summarize(
+pub(super) fn summarize_received(
     instrument: Instrument,
-    rows: impl Iterator<Item = parquet::errors::Result<Row>>,
+    rows: impl Iterator<Item = (u64, parquet::errors::Result<Row>)>,
     source_index: usize,
     hour: u64,
     unit: f64,
@@ -98,13 +138,13 @@ pub(super) fn summarize(
         validation: Default::default(),
     };
     let mut ids = HashMap::new();
-    for row in rows {
+    for (receipt_hour, row) in rows {
         let row = row.map_err(|e| e.to_string())?;
         if string(&row, "symbol") != Some(source.symbol(instrument)) {
             return Err("unexpected instrument".into());
         }
         let received = timestamp(&row, "received_time").ok_or("invalid received timestamp")?;
-        if !(hour..hour + HOUR).contains(&received) {
+        if !(receipt_hour..receipt_hour + HOUR).contains(&received) {
             return Err("arrival outside requested hour".into());
         }
         match source.kind {
@@ -112,7 +152,7 @@ pub(super) fn summarize(
                 let time = timestamp(&row, "trade_time").ok_or("invalid trade timestamp")?;
                 // A reconnect may replay an earlier hour. Own trades by exchange event hour,
                 // so replaying the same ID in a later hourly archive cannot double-count it.
-                if time < hour {
+                if time < hour || (receipt_hour > hour && time >= hour + HOUR) {
                     continue;
                 }
                 if time >= hour + HOUR || time > received + 5_000 {

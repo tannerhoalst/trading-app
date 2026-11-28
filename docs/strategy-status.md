@@ -6,10 +6,10 @@ strategy.
 Active data products:
 
 - Binance perpetual OHLCV price candles for the selected BTCUSDT or ENAUSDT chart
-- aggregate base-asset open interest, displayed as a thin white line
+- aggregate base-asset open interest, displayed as zero-centered change candles over a closing-OI z-score background
 - aggregate perpetual and spot cumulative volume delta, with a rolling z-score imbalance background
-  behind Open Interest (transparent within +/-1; brightness gradually approaches 50%)
-- rolling deviation bands with outer-band wick-extreme anchored VWAPs
+  behind Tape Speed (transparent within +/-1; brightness gradually approaches 50%)
+- rolling deviation bands weighted by perpetual volume across all six configured venues
 - aggregate open-interest profile
 - OI-weighted funding rate, normalized to eight hours
 - combined spot/perpetual trade counts per candle, displayed as the orange Tape Speed line

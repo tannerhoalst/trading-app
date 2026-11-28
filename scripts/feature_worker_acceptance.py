@@ -77,7 +77,7 @@ try:
         time.sleep(.1)
     else: raise AssertionError('feature worker did not recover')
     assert before['decision']['features']==after['decision']['features'],'reseed changed restored closed features'
-    assert before['decision']['sequential_vwap']==after['decision']['sequential_vwap'],'reseed changed restored anchors'
+    assert 'sequential_vwap' not in after['decision'], 'retired anchored VWAP in decision output'
     current=get('/api/collection')
     assert current['revisions_committed']>=watermark['revisions_committed']
     assert current['events_committed']>=watermark['events_committed']

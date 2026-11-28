@@ -1,8 +1,10 @@
 // Shared by chart rendering, immutable dataset replay, and headless live inference.
 import { aggregateCandles, TIMEFRAMES } from "./timeframes.js";
+import { rollingHurst } from "./hurst.js";
 import { RollingBands } from "./rollingBands.js";
-import { rollingCvd } from "./rollingCvd.js";
-import { calculateSequentialVwaps } from "./sequentialVwap.js";
+import { openInterestCandle } from "./openInterest.js";
+import { rollingDistribution } from "./rollingDistribution.js";
+import { CVD_WINDOW_BARS, rollingCvd } from "./rollingCvd.js";
 import { historicalRowToBar } from "./protocol.js";
 
 import { WINDOW_POLICY } from "./contract.js";
@@ -12,16 +14,17 @@ export { bindDecision } from "./eligibility.js";
 export const FEATURE_SCHEMA_VERSION = 2;
 export const FEATURE_FILES = [
 	"index.js",
+	"hurst.js",
 	"rollingBands.js",
+	"rollingDistribution.js",
 	"rollingCvd.js",
-	"sequentialVwap.js",
-	"vwapPriceSources.js",
 	"openInterest.js",
 	"timeframes.js",
 	"protocol.js",
 	"timestamp.js",
 	"cli.mjs",
 	"contract.js",
+	"incrementalChart.js",
 	"chart.js",
 	"usSessionRange.js",
 	"worker.mjs",
@@ -36,9 +39,14 @@ export function buildFeatureBars(minutes, timeframe = "5m", cutoffMs = null) {
 	const history = aggregateCandles(minutes, timeframe, cutoffMs);
 	const bandState = new RollingBands();
 	const cvd = rollingCvd(history);
+	const observeOI = rollingDistribution(CVD_WINDOW_BARS);
+	const hurst = timeframe === "5m" ? rollingHurst(history) : [];
 	const bars = history.map((bar, index) => ({
 		...bar,
-		rollingBands: bandState.update(bar),
+		openInterestZScore: observeOI(openInterestCandle(bar)?.close ?? null)
+			.zScore,
+		hurstExponent: hurst[index] ?? null,
+		rollingBands: bandState.update(bar, bar.bandInput),
 		rollingCvd: cvd[index],
 	}));
 	return { bars, history, bandState };
@@ -82,6 +90,22 @@ export function decisionFromSnapshot(snapshot, timeframe = "5m") {
 		.filter((bar) => bar.time + 60_000 <= cutoff);
 	const { bars } = buildFeatureBars(minutes, timeframe, cutoff);
 	const closed = bars.filter((bar) => bar.closed);
+	return decisionFromBars(
+		snapshot,
+		timeframe,
+		cutoff,
+		minutes.at(-1)?.time,
+		closed,
+	);
+}
+
+export function decisionFromBars(
+	snapshot,
+	timeframe,
+	cutoff,
+	latestMinuteMs,
+	closed,
+) {
 	return {
 		feature_schema_version: FEATURE_SCHEMA_VERSION,
 		symbol: snapshot.symbol,
@@ -98,11 +122,10 @@ export function decisionFromSnapshot(snapshot, timeframe = "5m") {
 			bars: closed,
 			timeframe,
 			cutoffMs: cutoff,
-			latestMinuteMs: minutes.at(-1)?.time,
+			latestMinuteMs,
 			feeds: snapshot.feed_health ?? [],
 		}),
 		bars: closed,
-		sequential_vwap: calculateSequentialVwaps(closed),
 	};
 }
 
@@ -230,15 +253,6 @@ export function replayDecision(
 
 /** Compact immutable input for one decision; chart arrays remain available for rendering/research. */
 export function decisionVector(decision) {
-	const { bars, sequential_vwap: vwap, ...identity } = decision;
-	const index = bars.length - 1;
-	return {
-		...identity,
-		features: bars.at(-1) ?? null,
-		sequential_vwap: {
-			red: vwap.redVwap.at(-1) ?? null,
-			teal: vwap.tealVwap.at(-1) ?? null,
-			confirmations: vwap.markers.filter((m) => m.confirmationIndex === index),
-		},
-	};
+	const { bars, ...identity } = decision;
+	return { ...identity, features: bars.at(-1) ?? null };
 }

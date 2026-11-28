@@ -36,6 +36,9 @@
 	let openInterestProfileEnabled = false;
 	let usSessionRangeEnabled = false;
 	let lastPriceEnabled = false;
+	let orderBookEnabled = false;
+	let bookBand = 0;
+	let bookNormalized = true;
 
 	function handleSystemEvent(payload) {
 		if (payload.event !== 'daily_backfill') return;
@@ -130,6 +133,11 @@
 	{/if}
 	<header class="header-region">
 		<ChartHeader
+			bind:orderBookEnabled
+			bind:bookBand
+			bind:bookNormalized
+			onOrderBookChange={() =>
+				controller?.setOrderBook(orderBookEnabled, Number(bookBand), bookNormalized)}
 			{selectedPair}
 			{enabledSymbols}
 			onPairChange={handlePairChange}

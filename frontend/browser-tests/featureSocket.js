@@ -25,7 +25,7 @@ export function featureSocket(socket) {
 		socket.send(
 			JSON.stringify({
 				type: 'feature_snapshot',
-				schema_version: 18,
+				schema_version: 19,
 				feature_schema_version: 2,
 				feature_stream_schema: 2,
 				symbol,

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -44,18 +44,46 @@ pub struct Publication {
     pub revision: u64,
     pub base_revision: Option<u64>,
     pub published_at_ms: u64,
-    pub snapshot: Arc<str>,
-    pub delta: Arc<str>,
+    header: Value,
+    snapshot: OnceLock<Arc<str>>,
+    bars: Arc<BTreeMap<u64, Arc<ChartBar>>>,
+    delta: OnceLock<Arc<str>>,
+    compact_delta: OnceLock<Arc<str>>,
+    changes: Vec<Arc<ChartBar>>,
+    overlays_changed: bool,
     pub decision: Value,
     frame: Frame,
 }
 impl Publication {
-    pub fn message_since(&self, delivered: Option<u64>) -> &str {
-        if delivered.is_some() && delivered == self.base_revision {
+    pub fn message_since(&self, delivered: Option<u64>, compact_overlays: bool) -> &str {
+        let delta = delivered.is_some() && delivered == self.base_revision;
+        let reuse_overlays = delta && compact_overlays && !self.overlays_changed;
+        let cache = if reuse_overlays {
+            &self.compact_delta
+        } else if delta {
             &self.delta
         } else {
             &self.snapshot
-        }
+        };
+        cache.get_or_init(|| {
+            let mut header = self.header.clone();
+            if reuse_overlays {
+                header["overlays_unchanged"] = json!(true);
+            } else {
+                header["us_session_ranges"] = self.frame.us_session_ranges.as_deref().unwrap().clone();
+            }
+            if delta {
+                header["type"] = json!("feature_delta");
+                header["base_revision"] = json!(self.base_revision);
+                header["removed"] = json!(&self.frame.removed);
+                encode_publication(&header, &self.changes).expect("validated chart JSON")
+            } else {
+                let ordered: Vec<_> = self.bars.values().collect();
+                let text = encode_publication(&header, &ordered).expect("validated chart JSON");
+                metrics::gauge!("feature_snapshot_bytes", "symbol" => self.frame.symbol.clone(), "timeframe" => self.frame.timeframe.clone()).set(text.len() as f64);
+                text
+            }
+        })
     }
     pub fn is_fresh(&self) -> bool {
         current_unix_time().saturating_sub(self.published_at_ms) <= MAX_STALE_MS
@@ -111,8 +139,12 @@ struct Frame {
     from_ms: u64,
     #[serde(skip_serializing)]
     bars: Vec<ChartBar>,
-    sequential_vwap: Value,
-    us_session_ranges: Value,
+    #[serde(skip_serializing)]
+    base_request_id: Option<u64>,
+    #[serde(skip_serializing)]
+    removed: Vec<u64>,
+    #[serde(skip_serializing)]
+    us_session_ranges: Option<Arc<Value>>,
     decision: Value,
 }
 /// Keep the display projection in its original JSON form. Materializing and cloning hundreds
@@ -282,7 +314,7 @@ impl FeatureHub {
             view.sender.send_replace(None);
         }
     }
-    fn publish(&self, frame: Frame) -> Result<(), String> {
+    fn publish(&self, mut frame: Frame) -> Result<(), String> {
         let mut views = self.0.views.lock().unwrap();
         let view = views
             .get_mut(frame.timeframe.as_str())
@@ -299,48 +331,63 @@ impl FeatureHub {
         snapshot["published_at_ms"] = json!(published_at_ms);
         snapshot["publisher_epoch"] = json!(self.0.epoch);
         snapshot["revision"] = json!(view.revision);
-        let snapshot_text = encode_publication(&snapshot, &frame.bars)?;
-        let (delta, base_revision) = if let Some(previous) = previous {
-            let old: BTreeMap<_, _> = previous
-                .frame
-                .bars
-                .iter()
-                .map(|bar| (bar.time().unwrap(), bar))
-                .collect();
-            let present: BTreeSet<_> = frame.bars.iter().map(|bar| bar.time().unwrap()).collect();
-            let changes: Vec<_> = frame
-                .bars
-                .iter()
-                .filter(|bar| {
-                    old.get(&bar.time().unwrap())
-                        .is_none_or(|before| !before.same(bar))
-                })
-                .collect();
-            let removed: Vec<_> = old
-                .keys()
-                .filter(|time| !present.contains(time))
-                .copied()
-                .collect();
-            snapshot["type"] = json!("feature_delta");
-            snapshot["base_revision"] = json!(previous.revision);
-            snapshot["removed"] = json!(removed);
-            (
-                encode_publication(&snapshot, &changes)?,
-                Some(previous.revision),
-            )
-        } else {
-            (snapshot_text.clone(), None)
+        let prior = match frame.base_request_id {
+            Some(id) => Some(
+                previous
+                    .filter(|p| p.frame.request_id == id)
+                    .ok_or("feature patch base mismatch")?,
+            ),
+            None => None,
         };
+        let mut bars = prior.as_ref().map_or_else(Arc::default, |p| p.bars.clone());
+        let overlays_changed = if frame.us_session_ranges.is_some() {
+            prior
+                .as_ref()
+                .is_none_or(|p| p.frame.us_session_ranges != frame.us_session_ranges)
+        } else {
+            let base = prior.as_ref().ok_or("missing initial feature overlays")?;
+            frame.us_session_ranges = base.frame.us_session_ranges.clone();
+            false
+        };
+        let removed = &frame.removed;
+        if !removed.is_empty() {
+            let rows = Arc::make_mut(&mut bars);
+            for time in removed {
+                if rows.remove(time).is_none() {
+                    return Err("unknown feature removal".into());
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        for row in std::mem::take(&mut frame.bars) {
+            let time = row.time().ok_or("invalid feature time")?;
+            if bars.get(&time).is_some_and(|old| old.same(&row)) {
+                continue;
+            }
+            let row = Arc::new(row);
+            Arc::make_mut(&mut bars).insert(time, row.clone());
+            if prior.is_some() {
+                changes.push(row);
+            }
+        }
+        if bars.len() > PRICE_HISTORY_MINUTES {
+            return Err("feature retention exceeded".into());
+        }
+        let base_revision = prior.as_ref().map(|p| p.revision);
         let publication = Publication {
             revision: view.revision,
             base_revision,
             published_at_ms,
-            snapshot: snapshot_text,
-            delta,
+            header: snapshot,
+            snapshot: OnceLock::new(),
+            bars,
+            delta: OnceLock::new(),
+            compact_delta: OnceLock::new(),
+            changes,
+            overlays_changed,
             decision: frame.decision.clone(),
             frame,
         };
-        metrics::gauge!("feature_snapshot_bytes", "symbol" => self.0.symbol.clone(), "timeframe" => publication.frame.timeframe.clone()).set(publication.snapshot.len() as f64);
         view.sender.send_replace(Some(Arc::new(publication)));
         Ok(())
     }
@@ -415,11 +462,14 @@ impl Worker {
                 || frame.journal_hash != request.journal_hash
                 || frame.input_cutoff_ms != request.now_ms
                 || frame.feature_ready_at_ms < request.now_ms
-                || frame.bar_encoding != "display-columns-v1"
+                || frame.bar_encoding != "display-columns-v4"
                 || frame.window_policy
                     != json!({"id":"minute-window-v1","minutes":PRICE_HISTORY_MINUTES,"anchor":"input-cutoff-minute"})
                 || frame.durable_available_at_ms != request.available_at_ms
                 || frame.input_from_ms != request.from_secs * 1000
+                || frame.removed.len() > PRICE_HISTORY_MINUTES
+                || frame.removed.windows(2).any(|pair| pair[0] >= pair[1])
+                || (frame.base_request_id.is_none() && !frame.removed.is_empty())
                 || frame.bars.len() > PRICE_HISTORY_MINUTES
                 || frame.bars.iter().any(|bar| bar.time().is_none())
                 || frame
@@ -599,7 +649,8 @@ mod tests {
             research.minutes.committed_head().checksum
         );
         assert_eq!(
-            serde_json::from_str::<Value>(first.frame.bars[0].0.get()).unwrap()[4],
+            serde_json::from_str::<Value>(first.bars.first_key_value().unwrap().1 .0.get())
+                .unwrap()[4],
             100.
         );
         assert!(first.base_revision.is_none());
@@ -614,25 +665,42 @@ mod tests {
         }
         let corrected = subscription.borrow().clone().unwrap();
         assert_eq!(corrected.base_revision, Some(first.revision));
+        assert!(corrected.snapshot.get().is_none());
+        let recovered: Value =
+            serde_json::from_str(corrected.message_since(Some(0), true)).unwrap();
+        assert_eq!(recovered["type"], "feature_snapshot");
+        assert_eq!(recovered["bars"].as_array().unwrap().len(), 2);
         assert_eq!(
-            corrected.message_since(Some(first.revision)),
-            corrected.delta.as_ref()
+            corrected.message_since(None, false),
+            corrected.snapshot.get().unwrap().as_ref()
         );
         assert_eq!(
-            corrected.message_since(Some(0)),
-            corrected.snapshot.as_ref()
-        );
-        assert_eq!(corrected.message_since(None), corrected.snapshot.as_ref());
-        assert_eq!(
-            serde_json::from_str::<Value>(corrected.frame.bars[0].0.get()).unwrap()[4],
+            serde_json::from_str::<Value>(corrected.bars.first_key_value().unwrap().1 .0.get())
+                .unwrap()[4],
             300.
         );
-        let patch: Value = serde_json::from_str(&corrected.delta).unwrap();
-        // The corrected price changes both the old bar and the later rolling result.
-        assert_eq!(patch["bars"].as_array().unwrap().len(), 2);
+        let patch: Value =
+            serde_json::from_str(corrected.message_since(Some(first.revision), false)).unwrap();
+        // A main-chart price correction with no venue band inputs changes only its own bar.
+        assert_eq!(patch["bars"].as_array().unwrap().len(), 1);
+        for frame in worker.calculate(&hub.request(false, 3)).await.unwrap() {
+            assert!(frame.bars.is_empty());
+            hub.publish(frame).unwrap();
+        }
+        let heartbeat = subscription.borrow().clone().unwrap();
+        assert!(Arc::ptr_eq(&heartbeat.bars, &corrected.bars));
+        assert!(heartbeat.snapshot.get().is_none());
+        let compact: Value =
+            serde_json::from_str(heartbeat.message_since(Some(corrected.revision), true)).unwrap();
+        assert_eq!(compact["overlays_unchanged"], true);
+        assert!(compact.get("us_session_ranges").is_none());
+        let legacy: Value =
+            serde_json::from_str(heartbeat.message_since(Some(corrected.revision), false)).unwrap();
+        assert!(legacy["us_session_ranges"].is_array());
+        assert_eq!(compact["bars"], json!([]));
         let previous_decision = corrected.decision.clone();
         worker.child.kill().await.unwrap();
-        assert!(worker.calculate(&hub.request(false, 3)).await.is_err());
+        assert!(worker.calculate(&hub.request(false, 4)).await.is_err());
         worker.stop().await;
         hub.invalidate();
         assert!(hub.latest("1m").is_none());
@@ -650,7 +718,7 @@ mod tests {
         let restored = subscription.borrow().clone().unwrap();
         assert!(restored.revision > corrected.revision);
         assert!(restored.base_revision.is_none()); // forces a full snapshot for every client
-        assert_eq!(restored.frame.bars.len(), 3);
+        assert_eq!(restored.bars.len(), 3);
         assert_eq!(corrected.decision, previous_decision); // published decisions remain immutable
         worker.stop().await;
     }

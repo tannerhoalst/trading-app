@@ -4,7 +4,7 @@ import { featureSocket } from './featureSocket.js';
 const start = Date.UTC(2026, 9, 1);
 function historical(price = 100, minutes = 1000) {
 	return {
-		schema_version: 18,
+		schema_version: 19,
 		type: 'historical',
 		data: Array.from({ length: minutes }, (_, i) => ({
 			candle_open_time: start + i * 60_000,
@@ -14,6 +14,15 @@ function historical(price = 100, minutes = 1000) {
 				low: price - 2,
 				close: price + ((i + 2) % 10),
 				volume: 10
+			},
+			perp_bands: {
+				certified: 63,
+				venues: Array.from({ length: 6 }, (_, venue) => ({
+					high: price + 12 + venue,
+					low: price - 2,
+					close: price + ((i + 2) % 10),
+					volume: 5 + venue
+				}))
 			},
 			trade_delta: {
 				perp: i % 3 ? 2 : -1,
@@ -48,7 +57,8 @@ async function setup(page) {
 		socket.send(
 			JSON.stringify({
 				type: 'protocol',
-				schema_version: 18,
+				schema_version: 19,
+				orderbook_schema: 1,
 				symbol: new URL(socket.url()).searchParams.get('symbol')
 			})
 		);
@@ -59,6 +69,36 @@ async function setup(page) {
 	await expect(page.getByText('Loading market data…')).toHaveCount(0);
 	return { connections, errors };
 }
+test('five-minute Hurst trace appears after warmup and clears on another timeframe', async ({
+	page
+}) => {
+	const { connections, errors } = await setup(page);
+	const hasTrace = () =>
+		page.locator('.chart-canvas').evaluate((canvas) => {
+			const top = Math.round(canvas.height * 0.91);
+			const pixels = canvas
+				.getContext('2d')
+				.getImageData(
+					0,
+					top,
+					canvas.width - 80 * window.devicePixelRatio,
+					canvas.height - top
+				).data;
+			for (let i = 0; i < pixels.length; i += 4) {
+				const [r, g, b] = pixels.subarray(i, i + 3);
+				if (r > 70 && r > g * 1.4 && g > b * 1.2 && b > r * 0.48) return true;
+			}
+			return false;
+		});
+	expect(await hasTrace()).toBe(false);
+	connections[0].send(JSON.stringify(historical(100, 7500)));
+	await expect.poll(hasTrace).toBe(true);
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await page.getByRole('button', { name: '1m', exact: true }).click();
+	await expect.poll(hasTrace).toBe(false);
+	expect(errors).toEqual([]);
+});
+
 const image = (page) => page.locator('.chart-canvas').evaluate((canvas) => canvas.toDataURL());
 
 test('tape speed sums trades within the selected candle and replaces live corrections', async ({
@@ -99,7 +139,7 @@ test('tape speed sums trades within the selected candle and replaces live correc
 	connections[0].send(
 		JSON.stringify({
 			type: 'cvd',
-			schema_version: 18,
+			schema_version: 19,
 			time: start + 999 * 60000,
 			trade_delta: { perp: 0, spot: 0, trade_count: 60, complete: true }
 		})
@@ -109,120 +149,75 @@ test('tape speed sums trades within the selected candle and replaces live correc
 	corrected.revisions = { candle: 1, trades: 10 };
 	corrected.trade_delta.trade_count = 600;
 	connections[0].send(
-		JSON.stringify({ type: 'historical', schema_version: 18, data: [corrected] })
+		JSON.stringify({ type: 'historical', schema_version: 19, data: [corrected] })
 	);
 	await expect.poll(() => page.evaluate(() => window.tapeLabels.includes('700'))).toBe(true);
 	connections[0].send(
 		JSON.stringify({
 			type: 'cvd',
-			schema_version: 18,
+			schema_version: 19,
 			revision: 9,
 			time: corrected.candle_open_time,
 			trade_delta: { perp: 0, spot: 0, trade_count: 60, complete: false }
 		})
 	);
 	connections[0].send(
-		JSON.stringify({ type: 'historical', schema_version: 18, data: [corrected] })
+		JSON.stringify({ type: 'historical', schema_version: 19, data: [corrected] })
 	);
 	await expect.poll(() => page.evaluate(() => window.tapeLabels.includes('700'))).toBe(true);
 
 	expect(errors).toEqual([]);
 });
 
-test('open interest renders a thin white line without candle bodies on the selected timeframe', async ({
+test('OI increases and decreases are drawn on opposite sides of zero at both timeframes', async ({
 	page
 }) => {
-	await page.addInitScript(() => {
-		window.oiBodies = [];
-		window.oiLines = [];
-		const fillRect = CanvasRenderingContext2D.prototype.fillRect;
-		CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
-			const dpr = window.devicePixelRatio;
-			const width = this.canvas.width / dpr;
-			const height = this.canvas.height / dpr;
-			if (x === 0 && y === 0 && w === width && h === height && height > 300) {
-				window.oiBodies = [];
-				window.oiLines = [];
-			}
-			const top = Math.floor(height * 0.73);
-			const bottom = top + Math.floor(height * 0.09);
-			if (
-				height > 300 &&
-				y >= top &&
-				y + h <= bottom &&
-				x > 0 &&
-				x + w < width - 80 &&
-				w < 100 &&
-				h > 1
-			)
-				window.oiBodies.push(this.fillStyle);
-			return fillRect.call(this, x, y, w, h);
-		};
-		const paths = new WeakMap();
-		for (const method of ['beginPath', 'moveTo', 'lineTo']) {
-			const original = CanvasRenderingContext2D.prototype[method];
-			CanvasRenderingContext2D.prototype[method] = function (...args) {
-				if (method === 'beginPath') paths.set(this, []);
-				else paths.get(this)?.push(args);
-				return original.apply(this, args);
-			};
-		}
-		const stroke = CanvasRenderingContext2D.prototype.stroke;
-		CanvasRenderingContext2D.prototype.stroke = function (...args) {
-			const path = paths.get(this) ?? [];
-			const dpr = window.devicePixelRatio;
-			const width = this.canvas.width / dpr;
-			const height = this.canvas.height / dpr;
-			const top = Math.floor(height * 0.73);
-			const bottom = top + Math.floor(height * 0.09);
-			if (
-				height > 300 &&
-				path.length === 2 &&
-				path.every(([x, y]) => x > 0 && x < width - 80 && y > top && y < bottom)
-			) {
-				window.oiLines.push({
-					color: this.strokeStyle,
-					physicalWidth: this.lineWidth * this.getTransform().a
-				});
-			}
-			return stroke.apply(this, args);
-		};
-	});
 	const { connections, errors } = await setup(page);
 	const payload = historical();
 	for (const [i, row] of payload.data.entries()) {
-		const up = Math.floor(i / 5) % 2 === 0;
-		row.open_interest = up ? 100100 : 100000;
+		const change = Math.floor(i / 5) % 2 === 0 ? 25 : -25;
+		row.open_interest = 100000 + change;
 		row.open_interest_ohlc = {
-			open: up ? 100000 : 100100,
-			high: 100150,
-			low: 99950,
+			open: 100000,
+			high: 100025,
+			low: 99975,
 			close: row.open_interest,
 			coverage_complete: true
 		};
 	}
 	connections[0].send(JSON.stringify(payload));
-	const assertLine = async () => {
-		await expect.poll(() => page.evaluate(() => window.oiLines.length)).toBeGreaterThan(10);
-		const rendered = await page.evaluate(() => ({
-			lines: window.oiLines,
-			bodies: window.oiBodies
-		}));
-		expect(rendered.bodies).toEqual([]);
-		expect(
-			rendered.lines.every((line) => line.color === '#ffffff' && line.physicalWidth === 1)
-		).toBe(true);
-	};
-	await assertLine();
-	await page.screenshot({ path: test.info().outputPath('open-interest-line.png') });
-	await page.evaluate(() => {
-		window.oiLines = [];
-		window.oiBodies = [];
-	});
+	const checkBodies = (topRatio) =>
+		page.locator('.chart-canvas').evaluate((canvas, topRatio) => {
+			const top = Math.round(canvas.height * topRatio);
+			const mid = Math.round(canvas.height * (topRatio + 0.045));
+			const ctx = canvas.getContext('2d');
+			const count = (y) => {
+				const pixels = ctx.getImageData(0, y, canvas.width - 100 * devicePixelRatio, 1).data;
+				let green = 0,
+					red = 0;
+				for (let i = 0; i < pixels.length; i += 4) {
+					if (pixels[i] === 0 && pixels[i + 1] === 204 && pixels[i + 2] === 0) green++;
+					if (pixels[i] === 255 && pixels[i + 1] === 51 && pixels[i + 2] === 51) red++;
+				}
+				return [green > 0, red > 0];
+			};
+			const offset = Math.round((mid - top) / 2);
+			return [count(mid - offset), count(mid + offset)];
+		}, topRatio);
+	await expect
+		.poll(() => checkBodies(0.64))
+		.toEqual([
+			[true, false],
+			[false, true]
+		]);
 	await page.getByRole('button', { name: '5m', exact: true }).click();
 	await page.getByRole('button', { name: '1m', exact: true }).click();
-	await assertLine();
-
+	await expect
+		.poll(() => checkBodies(0.73))
+		.toEqual([
+			[true, false],
+			[false, true]
+		]);
 	expect(errors).toEqual([]);
 });
 
@@ -284,14 +279,17 @@ test('compact header fixes candle style and fits the full session bar when resiz
 	expect(errors).toEqual([]);
 });
 
-test('funding stays green while the middle tape speed line is orange without shading', async ({
+test('funding stays green while the tape speed line stays orange over its shading', async ({
 	page
 }) => {
 	await page.addInitScript(() => {
 		window.paneLabels = [];
 		const original = CanvasRenderingContext2D.prototype.fillText;
 		CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
-			if (['Open Interest', 'Funding Rate', 'Premium Index', 'Tape Speed'].includes(text))
+			if (
+				text.startsWith('Open Interest') ||
+				['Funding Rate', 'Premium Index', 'Tape Speed'].includes(text)
+			)
 				window.paneLabels.push({ text, y });
 			return original.call(this, text, x, y, ...rest);
 		};
@@ -299,7 +297,7 @@ test('funding stays green while the middle tape speed line is orange without sha
 	const { connections, errors } = await setup(page);
 	const pixels = await page.locator('.chart-canvas').evaluate((canvas) => {
 		const dpr = window.devicePixelRatio;
-		const priceHeight = Math.floor((canvas.height / dpr) * 0.73) * dpr;
+		const priceHeight = Math.floor((canvas.height / dpr) * 0.64) * dpr;
 		const paneHeight = Math.floor((canvas.height / dpr) * 0.09) * dpr;
 		const ctx = canvas.getContext('2d');
 		const countColors = (y, height) => {
@@ -334,8 +332,13 @@ test('funding stays green while the middle tape speed line is orange without sha
 	// Ignore isolated antialiased blue UI pixels; a shaded area produces many pixels.
 	expect(pixels.bottom.cyan).toBeLessThan(5);
 	expect(pixels.bottom.green).toBeGreaterThan(0);
-	expect(pixels.middle.cyan).toBeLessThan(5);
+
 	const labels = await page.evaluate(() => window.paneLabels);
+	expect(
+		labels
+			.filter(({ text }) => text.startsWith('Open Interest'))
+			.every(({ text }) => text === 'Open Interest')
+	).toBe(true);
 	for (const name of ['Open Interest', 'Funding Rate', 'Tape Speed'])
 		expect(labels.some(({ text }) => text === name)).toBe(true);
 	expect(labels.some(({ text }) => text === 'Premium Index')).toBe(false);
@@ -376,7 +379,7 @@ test('history refresh, timeframe changes and old candle corrections redraw the c
 	connections[0].send(
 		JSON.stringify({
 			type: 'candle',
-			schema_version: 18,
+			schema_version: 19,
 			time: start + 900 * 60_000,
 			open: 210,
 			high: 500,
@@ -479,13 +482,13 @@ test('black axes, orange tape speed and deviation percentages render together', 
 		const width = canvas.width / dpr;
 		const height = canvas.height / dpr;
 		const ctx = canvas.getContext('2d');
-		const priceHeight = Math.floor(height * 0.73);
-		const tapeTop = priceHeight + Math.floor(height * 0.09);
+		const tapeTop = Math.round(height * 0.73) + 2;
+		const tapeBottom = Math.round(height * 0.82) - 2;
 		const pixels = ctx.getImageData(
 			0,
 			tapeTop * dpr,
 			(width - 80) * dpr,
-			Math.floor(height * 0.09) * dpr
+			(tapeBottom - tapeTop) * dpr
 		).data;
 		let cyan = 0,
 			red = 0,
@@ -502,14 +505,14 @@ test('black axes, orange tape speed and deviation percentages render together', 
 		}
 		return { cyan, red, grayAxis };
 	});
-	expect(stats.cyan).toBeLessThan(5);
+
 	expect(stats.red).toBeGreaterThan(0);
 	expect(stats.grayAxis).toBe(0);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('bands-and-tape.png') });
 });
 
-test('CVD background uses subdued red and cyan with near-black weak scores', async ({ page }) => {
+test('OI and Tape Speed shade independently from their own scores', async ({ page }) => {
 	const { connections, errors } = await setup(page);
 	const payload = historical();
 	let previous = 0;
@@ -518,41 +521,65 @@ test('CVD background uses subdued red and cyan with near-black weak scores', asy
 		row.trade_delta.perp = imbalance - previous;
 		row.trade_delta.spot = 0;
 		previous = imbalance;
+		row.open_interest = 100000;
+		row.open_interest_ohlc = {
+			open: 100000,
+			close: 100000,
+			low: 100000,
+			high: 100000,
+			coverage_complete: true
+		};
 	}
 	const before = await image(page);
 	connections[0].send(JSON.stringify(payload));
 	await expect.poll(() => image(page)).not.toBe(before);
-	const backdrop = await page.locator('.chart-canvas').evaluate((canvas) => {
-		const dpr = window.devicePixelRatio;
-		const priceHeight = Math.floor((canvas.height / dpr) * 0.73);
-		// Sample above the OI candles' five-pixel padding and away from the axis/title.
-		const pixels = canvas
-			.getContext('2d')
-			.getImageData(0, (priceHeight + 2) * dpr, canvas.width - 180 * dpr, 1).data;
-		let red = 0,
-			cyan = 0,
-			dark = 0,
-			peak = 0;
-		for (let i = 0; i < pixels.length; i += 4) {
-			const [r, g, b] = pixels.slice(i, i + 3);
-			peak = Math.max(peak, r, g, b);
-			if (r > 15 && r > g * 1.8) red++;
-			if (g > 15 && g > r * 1.8 && b > r * 1.8) cyan++;
-			if (Math.max(r, g, b) < 5) dark++;
-		}
-		return { red, cyan, dark, peak };
-	});
+	const readBackdrop = (ratio) =>
+		page.locator('.chart-canvas').evaluate((canvas, ratio) => {
+			const dpr = window.devicePixelRatio;
+			const paneTop = Math.round((canvas.height / dpr) * ratio);
+			// Sample the top padding, clear of candles, trace and labels.
+			const pixels = canvas
+				.getContext('2d')
+				.getImageData(0, (paneTop + 2) * dpr, canvas.width - 180 * dpr, 1).data;
+			let red = 0,
+				cyan = 0,
+				dark = 0,
+				peak = 0;
+			for (let i = 0; i < pixels.length; i += 4) {
+				const [r, g, b] = pixels.slice(i, i + 3);
+				peak = Math.max(peak, r, g, b);
+				if (r > 15 && r > g * 1.8) red++;
+				if (g > 15 && g > r * 1.8 && b > r * 1.8) cyan++;
+				if (Math.max(r, g, b) < 5) dark++;
+			}
+			return { red, cyan, dark, peak };
+		}, ratio);
+	const backdrop = await readBackdrop(0.73);
 	expect(backdrop.red).toBeGreaterThan(0);
 	expect(backdrop.cyan).toBeGreaterThan(0);
 	expect(backdrop.dark).toBeGreaterThan(0);
 	expect(backdrop.peak).toBeLessThanOrEqual(113);
+	expect((await readBackdrop(0.64)).peak).toBe(0);
+	for (const [i, row] of payload.data.entries()) {
+		const level = 100000 + Math.sin(i / 90) * 1000;
+		row.open_interest = level;
+		row.open_interest_ohlc = {
+			open: level,
+			close: level,
+			low: level,
+			high: level,
+			coverage_complete: true
+		};
+	}
+	connections[0].send(JSON.stringify(payload));
+	await expect.poll(async () => (await readBackdrop(0.64)).cyan).toBeGreaterThan(0);
+	expect((await readBackdrop(0.64)).red).toBeGreaterThan(0);
+	expect(await readBackdrop(0.73)).toEqual(backdrop);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('cvd-reference-style.png') });
 });
 
-test('rolling volume bands render from candles without OI or server band inputs', async ({
-	page
-}) => {
+test('perpetual volume bands render independently of OI', async ({ page }) => {
 	const { connections, errors } = await setup(page);
 	const payload = historical();
 	for (const row of payload.data) {
@@ -636,131 +663,6 @@ test('only rolling bands remain in settings, omit chart legends and survive time
 	expect(errors).toEqual([]);
 });
 
-test('sequential VWAPs follow wick extremes and confirm only when the outside group ends', async ({
-	page
-}) => {
-	await page.addInitScript(() => {
-		window.vwapLabels = [];
-		window.vwapCircles = [];
-		const fillText = CanvasRenderingContext2D.prototype.fillText;
-		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-			window.vwapLabels.push(text);
-			return fillText.call(this, text, ...args);
-		};
-		const arc = CanvasRenderingContext2D.prototype.arc;
-		CanvasRenderingContext2D.prototype.arc = function (x, y, r, ...args) {
-			if (r === 3 && ['#d02030', '#2596be'].includes(this.strokeStyle))
-				window.vwapCircles.push({ x, y, color: this.strokeStyle, filled: false });
-			return arc.call(this, x, y, r, ...args);
-		};
-		const fill = CanvasRenderingContext2D.prototype.fill;
-		CanvasRenderingContext2D.prototype.fill = function (...args) {
-			const last = window.vwapCircles.at(-1);
-			if (last && last.color === this.fillStyle) last.filled = true;
-			return fill.apply(this, args);
-		};
-		const fillRect = CanvasRenderingContext2D.prototype.fillRect;
-		CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
-			if (x === 0 && y === 0 && w > 500 && h > 400) {
-				window.vwapLabels = [];
-				window.vwapCircles = [];
-			}
-			return fillRect.call(this, x, y, w, h);
-		};
-	});
-	const { connections, errors } = await setup(page);
-	const payload = historical(100, 14000);
-	for (const [i, row] of payload.data.entries()) {
-		const center = Math.floor(i / 5) % 2 ? 106 : 94;
-		row.candle = { open: center, high: center + 1, low: center - 1, close: center, volume: 10 };
-		delete row.trade_delta;
-	}
-	connections[0].send(JSON.stringify({ ...payload, data: payload.data.slice(0, 1000) }));
-	const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
-	await settings.click();
-	await page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true }).click();
-	await settings.click();
-	expect(
-		await page.evaluate(() => window.vwapLabels.some((t) => String(t).startsWith('Anchored VWAP')))
-	).toBe(false);
-	expect(await page.evaluate(() => window.vwapCircles)).toHaveLength(0);
-	const beforeFullHistory = await image(page);
-	connections[0].send(JSON.stringify(payload));
-	await expect.poll(() => image(page)).not.toBe(beforeFullHistory);
-	for (const [color, prices, inside] of [
-		['#d02030', { open: 100, high: 130, low: 99, close: 100, volume: 10 }, { high: 110 }],
-		['#2596be', { open: 100, high: 101, low: 70, close: 100, volume: 10 }, { low: 90 }]
-	]) {
-		for (const row of payload.data.slice(-5)) row.candle = { ...prices };
-		connections[0].send(JSON.stringify(payload));
-		await expect
-			.poll(() =>
-				page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color), color)
-			)
-			.toHaveLength(1);
-		expect(
-			await page.evaluate(
-				(color) => window.vwapCircles.find((c) => c.color === color).filled,
-				color
-			)
-		).toBe(false);
-		// Closing inside the band does not remove an outside wick.
-		const beforeCorrection = await image(page);
-		for (const row of payload.data.slice(-5)) row.candle.close = color === '#d02030' ? 99 : 101;
-		connections[0].send(JSON.stringify(payload));
-		await expect.poll(() => image(page)).not.toBe(beforeCorrection);
-		expect(
-			await page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color), color)
-		).toHaveLength(1);
-		for (const row of payload.data.slice(-5)) Object.assign(row.candle, inside);
-		connections[0].send(JSON.stringify(payload));
-		await expect
-			.poll(() =>
-				page.evaluate((color) => window.vwapCircles.filter((c) => c.color === color), color)
-			)
-			.toHaveLength(0);
-	}
-	for (const row of payload.data.slice(-5))
-		row.candle = { open: 100, high: 101, low: 70, close: 100, volume: 10 };
-	const append = (prices) => {
-		for (let i = 0; i < 5; i++)
-			payload.data.push({
-				candle_open_time: start + payload.data.length * 60000,
-				candle: { open: 100, high: 101, low: 99, close: 100, volume: 10, ...prices }
-			});
-	};
-	append({ low: 75 });
-	connections[0].send(JSON.stringify(payload));
-	await expect
-		.poll(() => page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be')))
-		.toHaveLength(1);
-	const previousCyanX = await page.evaluate(
-		() => window.vwapCircles.find((c) => c.color === '#2596be').x
-	);
-	for (const row of payload.data.slice(-5)) row.candle.low = 65;
-	connections[0].send(JSON.stringify(payload));
-	await expect
-		.poll(() => page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be')?.x))
-		.toBeGreaterThan(previousCyanX);
-	expect(
-		await page.evaluate(() => window.vwapCircles.filter((c) => c.color === '#2596be'))
-	).toHaveLength(1);
-	expect(
-		await page.evaluate(() => window.vwapCircles.find((c) => c.color === '#2596be').filled)
-	).toBe(false);
-	append({});
-	connections[0].send(JSON.stringify(payload));
-	append({}); // The first inside candle is now closed.
-	connections[0].send(JSON.stringify(payload));
-	await expect
-		.poll(() =>
-			page.evaluate(() => window.vwapCircles.some((c) => c.color === '#2596be' && c.filled))
-		)
-		.toBe(true);
-	expect(errors).toEqual([]);
-	await page.screenshot({ path: test.info().outputPath('sequential-vwap-circles.png') });
-});
-
 test('switches BTC and Ethena with isolated history, preserved timeframe and precise prices', async ({
 	page
 }) => {
@@ -779,7 +681,7 @@ test('switches BTC and Ethena with isolated history, preserved timeframe and pre
 		const socket = featureSocket(transport);
 		connections.push(socket);
 		const symbol = new URL(socket.url()).searchParams.get('symbol');
-		socket.send(JSON.stringify({ type: 'protocol', schema_version: 18, symbol }));
+		socket.send(JSON.stringify({ type: 'protocol', schema_version: 19, symbol }));
 		if (symbol === 'BTCUSDT') socket.send(JSON.stringify(historical(60000)));
 	});
 	await page.goto('/');
@@ -819,4 +721,58 @@ test('switches BTC and Ethena with isolated history, preserved timeframe and pre
 		'BTCUSDT'
 	]);
 	expect(errors).toEqual([]);
+});
+
+test('book panes render server values and switch display modes', async ({ page }) => {
+	await page.addInitScript(() => {
+		window.bookLabels = [];
+		const original = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+			window.bookLabels.push(String(text));
+			if (window.bookLabels.length > 5000) window.bookLabels.splice(0, 1000);
+			return original.call(this, text, ...args);
+		};
+	});
+	const { connections, errors } = await setup(page);
+	await page.getByRole('button', { name: 'Chart settings' }).click();
+	await page.getByRole('button', { name: 'Order book / order flow' }).click();
+	const bar = (time) => ({
+		time,
+		obi: [25, null, -10, null],
+		ofi: 10,
+		normalized_ofi: 0.75,
+		coverage: [1, 0, 1, 0],
+		complete: true,
+		provisional: false
+	});
+	connections[0].send(
+		JSON.stringify({
+			type: 'orderbook_features',
+			schema_version: 19,
+			schema: 1,
+			symbol: 'BTCUSDT',
+			venue: 'binance',
+			market: 'perpetual',
+			timeframe: '5m',
+			subscription_id: 2,
+			epoch: 'book-test',
+			revision: 1,
+			replace: true,
+			retained_from_ms: 0,
+			eligible: true,
+			status: 'live',
+			bars: Array.from({ length: 200 }, (_, i) => bar(start + i * 300000))
+		})
+	);
+	await expect.poll(() => page.evaluate(() => window.bookLabels.includes('+0.750'))).toBe(true);
+	await page.getByLabel('Order book depth band').selectOption('2');
+	await expect
+		.poll(() =>
+			page.evaluate(() => window.bookLabels.some((s) => s === 'OBI · Binance perp · 5 bp'))
+		)
+		.toBe(true);
+	await page.getByLabel('Depth-normalized OFI').uncheck();
+	await expect.poll(() => page.evaluate(() => window.bookLabels.includes('+10.000'))).toBe(true);
+	expect(errors).toEqual([]);
+	await page.screenshot({ path: '../artifacts/orderbook/chart.png' });
 });

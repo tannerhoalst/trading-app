@@ -354,24 +354,19 @@ curl --fail http://127.0.0.1:3000/api/status
 journalctl --user -u bitcoin-market-observatory -f
 ```
 
-## Four-exchange indicator update
+## Six-exchange indicator update
 
-The aggregate collectors use Binance, Bybit, OKX, and Hyperliquid. Liquidations use Binance,
-Bybit, and OKX; Hyperliquid liquidations are excluded from the totals. See
-[exchange coverage and indicator definitions](docs/indicators.md).
+The aggregate collectors include Coinbase Exchange spot, Deribit linear USDC perpetuals, and Kraken spot and perpetuals. See [exchange coverage and historical availability](docs/indicators.md).
 
 After the updated code is available in the repository, pull it on the Pi and rerun the installer
 with `/mnt/market-data` as shown above. This builds both dashboard and backend and restarts the
 service. Reload browser tabs afterward because the WebSocket protocol changed.
 
-The earlier four-exchange migration introduced `indicator_state.v4.json` and schema 7 minute
-history, excluding older exchange sets and weighting methods. Current funding, premium, and
-aggregate prices use fresh base-asset open interest; CVD, liquidations, and total OI remain sums.
-Rolling bands and anchored VWAPs use candle OHLCV in the frontend. Older files remain on disk.
+The six-venue release starts a new aggregate checkpoint, schema 8 minute history, and research journals. Earlier files stay on disk. Historical six-venue OI coverage begins with local collection.
 
-The current Open Interest background uses a frontend 1,440-candle cumulative perp-minus-spot
-z-score: transparent within +/-1, red above +1, cyan below -1, with opacity gradually approaching
-50%. This display update does not reset saved history or change WebSocket schema 14. See the
+The server publishes rolling 1,440-candle scores for closing open interest and cumulative
+perp-minus-spot CVD. The Open Interest and Tape Speed panes respectively shade red above +1
+and cyan below -1, with a neutral region between the thresholds. See the
 [current formulas](docs/indicators.md#aggregate-cvd). Only the selected chart collects live data
 and downloads history; a backend with no connected chart stays idle.
 

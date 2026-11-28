@@ -19,6 +19,7 @@ use tokio::sync::{broadcast, watch, Mutex};
 #[derive(Clone)]
 pub struct MarketState {
     pub research: crate::research::Research,
+    pub orderbook: crate::orderbook::Hub,
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     pub buffer: Arc<Mutex<MinuteHistory>>,
     pub storage: Arc<Mutex<DataStorage>>,
@@ -71,6 +72,7 @@ pub struct MarketContext {
 /// Keeping these named makes wiring changes explicit and avoids positional-argument mistakes.
 pub struct MarketContextArgs {
     pub research: crate::research::Research,
+    pub orderbook: crate::orderbook::Hub,
     pub builder: Arc<Mutex<EnhancedCandlestickBuilder>>,
     pub buffer: Arc<Mutex<MinuteHistory>>,
     pub storage: Arc<Mutex<DataStorage>>,
@@ -123,6 +125,7 @@ impl MarketContext {
     pub(crate) fn collection_session(&self, tasks: &super::lifecycle::TaskSupervisor) -> Self {
         let mut session = Self::new(MarketContextArgs {
             research: self.state.research.clone(),
+            orderbook: self.state.orderbook.clone(),
             builder: self.state.builder.clone(),
             buffer: self.state.buffer.clone(),
             storage: self.state.storage.clone(),
@@ -155,6 +158,7 @@ impl MarketContext {
     pub fn new(args: MarketContextArgs) -> Self {
         let MarketContextArgs {
             research,
+            orderbook,
             builder,
             buffer,
             storage,
@@ -179,6 +183,7 @@ impl MarketContext {
         Self {
             state: MarketState {
                 research,
+                orderbook,
                 builder,
                 buffer,
                 storage,

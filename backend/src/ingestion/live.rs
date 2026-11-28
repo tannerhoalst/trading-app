@@ -26,6 +26,10 @@ enum Adapter {
     BybitPerpetual,
     Okx,
     Hyperliquid,
+    CoinbaseSpot,
+    CoinbasePerpetual,
+    KrakenSpot,
+    KrakenPerpetual,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,17 +41,25 @@ struct AdapterRatePolicy {
 }
 
 impl Adapter {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 8] = [
         Self::BybitSpot,
         Self::BybitPerpetual,
         Self::Okx,
         Self::Hyperliquid,
+        Self::CoinbaseSpot,
+        Self::CoinbasePerpetual,
+        Self::KrakenSpot,
+        Self::KrakenPerpetual,
     ];
 
     fn feeds(self) -> Vec<(Venue, MarketKind)> {
         match self {
             Self::BybitSpot => vec![(Venue::Bybit, MarketKind::Spot)],
             Self::BybitPerpetual => vec![(Venue::Bybit, MarketKind::Perpetual)],
+            Self::CoinbaseSpot => vec![(Venue::Coinbase, MarketKind::Spot)],
+            Self::CoinbasePerpetual => vec![(Venue::Coinbase, MarketKind::Perpetual)],
+            Self::KrakenSpot => vec![(Venue::Kraken, MarketKind::Spot)],
+            Self::KrakenPerpetual => vec![(Venue::Kraken, MarketKind::Perpetual)],
             Self::Okx => vec![
                 (Venue::Okx, MarketKind::Spot),
                 (Venue::Okx, MarketKind::Perpetual),
@@ -91,6 +103,10 @@ impl Adapter {
 
     const fn name(self) -> &'static str {
         match self {
+            Self::CoinbaseSpot => "coinbase_spot",
+            Self::CoinbasePerpetual => "deribit",
+            Self::KrakenSpot => "kraken_spot",
+            Self::KrakenPerpetual => "kraken_perp",
             Self::BybitSpot => "bybit_spot",
             Self::BybitPerpetual => "bybit_perpetual",
             Self::Okx => "okx",
@@ -100,6 +116,8 @@ impl Adapter {
 
     const fn venue(self) -> &'static str {
         match self {
+            Self::CoinbaseSpot | Self::CoinbasePerpetual => "coinbase",
+            Self::KrakenSpot | Self::KrakenPerpetual => "kraken",
             Self::BybitSpot | Self::BybitPerpetual => "bybit",
             Self::Okx => "okx",
             Self::Hyperliquid => "hyperliquid",
@@ -108,8 +126,8 @@ impl Adapter {
 
     const fn market(self) -> &'static str {
         match self {
-            Self::BybitSpot => "spot",
-            Self::BybitPerpetual => "perpetual",
+            Self::BybitSpot | Self::CoinbaseSpot | Self::KrakenSpot => "spot",
+            Self::BybitPerpetual | Self::CoinbasePerpetual | Self::KrakenPerpetual => "perpetual",
             Self::Okx | Self::Hyperliquid => "spot_perpetual",
         }
     }
@@ -118,6 +136,10 @@ impl Adapter {
         match self {
             Self::BybitSpot => &ctx.aggregation.bybit_spot_ws_url,
             Self::BybitPerpetual => &ctx.aggregation.bybit_perp_ws_url,
+            Self::CoinbaseSpot => &ctx.aggregation.coinbase_spot_ws_url,
+            Self::CoinbasePerpetual => &ctx.aggregation.deribit_ws_url,
+            Self::KrakenSpot => &ctx.aggregation.kraken_spot_ws_url,
+            Self::KrakenPerpetual => &ctx.aggregation.kraken_perp_ws_url,
             Self::Okx => &ctx.aggregation.okx_ws_url,
             Self::Hyperliquid => &ctx.aggregation.hyperliquid_ws_url,
         }
@@ -132,7 +154,11 @@ impl Adapter {
                 silence_timeout_secs: 60,
             },
             // OKX permits three connection requests per second per IP and wants ping before 30s.
-            Self::Okx => AdapterRatePolicy {
+            Self::Okx
+            | Self::CoinbaseSpot
+            | Self::CoinbasePerpetual
+            | Self::KrakenSpot
+            | Self::KrakenPerpetual => AdapterRatePolicy {
                 min_reconnect_delay_ms: 1_000,
                 heartbeat_secs: 20,
                 silence_timeout_secs: 60,
@@ -151,7 +177,7 @@ impl Adapter {
 pub async fn start_aggregate_streams(ctx: Arc<MarketContext>) {
     debug!(
         symbol = %ctx.binance.symbol,
-        venues = "binance,bybit,okx,hyperliquid",
+        venues = "binance,bybit,okx,hyperliquid,coinbase,kraken",
         "Starting aggregate market-data streams"
     );
 
@@ -303,6 +329,11 @@ async fn run_adapter_connection(
                                 if let Some(error) = exchange_control_error(&value) {
                                     return Err(error);
                                 }
+                                if let Some((venue, market)) = acknowledged_trade_feed(ctx.binance.instrument(), adapter, &value) {
+                                    let event = crate::storage::journal::Event::Feed {venue, market, status: "subscribed".into()};
+                                    if !crate::research::record(ctx,event,received_at).await { return Err("could not journal subscription".into()); }
+                                    ctx.state.builder.lock().await.feeds.connected(venue,market,received_at);
+                                }
                                 apply_updates(ctx, parse_text(ctx.binance.instrument(), adapter, &value, hyperliquid_spot, contract_base), received_at).await;
                             }
                             Err(error) => {
@@ -344,6 +375,18 @@ fn subscriptions(instrument: Instrument, adapter: Adapter, hyperliquid_spot: &st
                 {"channel":"open-interest","instId":instrument.okx_perp()}
             ]
         })],
+        Adapter::CoinbaseSpot => vec![
+            json!({"type":"subscribe","product_ids":[instrument.coinbase_spot()],"channels":["matches","heartbeat"]}),
+        ],
+        Adapter::CoinbasePerpetual => vec![crate::exchanges::coinbase::subscribe_perp(instrument)],
+        Adapter::KrakenSpot => vec![crate::exchanges::kraken::subscribe(
+            instrument,
+            MarketKind::Spot,
+        )],
+        Adapter::KrakenPerpetual => vec![crate::exchanges::kraken::subscribe(
+            instrument,
+            MarketKind::Perpetual,
+        )],
         Adapter::Hyperliquid => vec![
             json!({"method":"subscribe","subscription":{"type":"trades","coin":instrument.base()}}),
             json!({"method":"subscribe","subscription":{"type":"activeAssetCtx","coin":instrument.base()}}),
@@ -352,9 +395,56 @@ fn subscriptions(instrument: Instrument, adapter: Adapter, hyperliquid_spot: &st
     }
 }
 
+// Acknowledgements allow a quiet instrument to record an observed zero before its first print.
+fn acknowledged_trade_feed(
+    instrument: Instrument,
+    adapter: Adapter,
+    value: &Value,
+) -> Option<(Venue, MarketKind)> {
+    match adapter {
+        Adapter::CoinbaseSpot
+            if value["type"] == "subscriptions"
+                && value["channels"].as_array()?.iter().any(|channel| {
+                    channel["name"] == "matches"
+                        && channel["product_ids"].as_array().is_some_and(|ids| {
+                            ids.iter().any(|id| id == instrument.coinbase_spot())
+                        })
+                }) =>
+        {
+            Some((Venue::Coinbase, MarketKind::Spot))
+        }
+        Adapter::CoinbasePerpetual
+            if value["id"] == 1
+                && value["result"]
+                    .as_array()?
+                    .iter()
+                    .any(|v| v == &format!("trades.{}.100ms", instrument.deribit_perp())) =>
+        {
+            Some((Venue::Coinbase, MarketKind::Perpetual))
+        }
+        Adapter::KrakenSpot | Adapter::KrakenPerpetual
+            if value["method"] == "subscribe"
+                && value["success"] == true
+                && value["result"]["channel"] == "trade" =>
+        {
+            let (symbol, market) = if matches!(adapter, Adapter::KrakenSpot) {
+                (instrument.kraken_spot(), MarketKind::Spot)
+            } else {
+                (instrument.kraken_perp(), MarketKind::Perpetual)
+            };
+            (value["result"]["symbol"] == symbol).then_some((Venue::Kraken, market))
+        }
+        _ => None,
+    }
+}
+
 fn heartbeat_message(adapter: Adapter) -> Message {
     let value = match adapter {
         Adapter::BybitSpot | Adapter::BybitPerpetual => json!({"op":"ping"}).to_string(),
+        Adapter::CoinbaseSpot | Adapter::CoinbasePerpetual => {
+            return Message::Ping(Default::default())
+        }
+        Adapter::KrakenSpot | Adapter::KrakenPerpetual => json!({"method":"ping"}).to_string(),
         Adapter::Okx => "ping".to_string(),
         Adapter::Hyperliquid => json!({"method":"ping"}).to_string(),
     };
@@ -366,6 +456,8 @@ fn exchange_control_error(value: &Value) -> Option<String> {
     let channel = value.get("channel").and_then(Value::as_str);
     let failed = value.get("success").and_then(Value::as_bool) == Some(false)
         || event == Some("error")
+        || value["type"] == "error"
+        || value.get("error").is_some_and(|v| !v.is_null())
         || matches!(channel, Some("error" | "rs.error"));
     if !failed {
         return None;
@@ -383,7 +475,7 @@ fn exchange_control_error(value: &Value) -> Option<String> {
     Some(format!("exchange control error {code}: {message}"))
 }
 
-async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates, received_at: u64) {
+pub(super) async fn apply_updates(ctx: &MarketContext, updates: ParsedUpdates, received_at: u64) {
     if !updates.gaps.is_empty() {
         let now = current_unix_time();
         for (venue, market) in &updates.gaps {
@@ -609,6 +701,14 @@ fn parse_text(
     match adapter {
         Adapter::BybitSpot => parse_bybit(instrument, value, MarketKind::Spot),
         Adapter::BybitPerpetual => parse_bybit(instrument, value, MarketKind::Perpetual),
+        Adapter::CoinbaseSpot => crate::exchanges::coinbase::spot(instrument, value),
+        Adapter::CoinbasePerpetual => crate::exchanges::coinbase::perp(instrument, value),
+        Adapter::KrakenSpot => {
+            crate::exchanges::kraken::trades(instrument, value, MarketKind::Spot)
+        }
+        Adapter::KrakenPerpetual => {
+            crate::exchanges::kraken::trades(instrument, value, MarketKind::Perpetual)
+        }
         Adapter::Okx => parse_okx(instrument, value, contract_base),
         Adapter::Hyperliquid => parse_hyperliquid(instrument, value, hyperliquid_spot),
     }

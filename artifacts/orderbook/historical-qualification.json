@@ -1,0 +1,45 @@
+{
+  "samples": [
+    {
+      "activate": "restart collector to load this immutable chart dataset",
+      "artifact_sha256": "b41d891b28132eae5b381f7d5b7be65590b644a2d2fb384606c8fdbfb57c41f6",
+      "band_complete_minutes": [
+        118,
+        118,
+        118,
+        118
+      ],
+      "bytes": 29609563,
+      "complete_minutes": 118,
+      "duplicates": 1,
+      "elapsed_seconds": 34.110871728,
+      "gaps_or_resets": 1,
+      "messages": 269336,
+      "minutes": 120,
+      "path": "trade_data/orderbook/datasets/528fb73c4ca5cc9c12718fd8d7ff7532f0ebd20a0edccf3c60eefbc3e106a5f5.json",
+      "version": "528fb73c4ca5cc9c12718fd8d7ff7532f0ebd20a0edccf3c60eefbc3e106a5f5",
+      "resources": "max_rss_kb=23152 elapsed_seconds=34.11"
+    },
+    {
+      "activate": "restart collector to load this immutable chart dataset",
+      "artifact_sha256": "b41d891b28132eae5b381f7d5b7be65590b644a2d2fb384606c8fdbfb57c41f6",
+      "band_complete_minutes": [
+        58,
+        58,
+        58,
+        58
+      ],
+      "bytes": 25237036,
+      "complete_minutes": 58,
+      "duplicates": 0,
+      "elapsed_seconds": 17.953252734,
+      "gaps_or_resets": 1,
+      "messages": 136583,
+      "minutes": 60,
+      "path": "/tmp/orderbook-october-dataset/datasets/1f4c621cdd82816d5c9dcdbc405a543a4ba9a1bee537d9533038fc51f8dfbb03.json",
+      "version": "1f4c621cdd82816d5c9dcdbc405a543a4ba9a1bee537d9533038fc51f8dfbb03",
+      "resources": "max_rss_kb=17240 elapsed_seconds=17.95"
+    }
+  ],
+  "limitation": "Three sample hours across two dates; no exhaustive historical or volatility-regime acceptance"
+}

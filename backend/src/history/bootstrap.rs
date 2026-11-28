@@ -162,6 +162,7 @@ fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalDa
         .iter()
         .filter(|minute| minute.open_time_ms >= output_start_ms)
         .map(|minute| TotalData {
+            perp_bands: None,
             candle_checked_at_ms: current_unix_time(),
             revisions: Default::default(),
             candle_open_time_secs: minute.open_time_ms / 1_000,

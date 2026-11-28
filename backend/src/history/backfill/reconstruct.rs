@@ -13,7 +13,7 @@ pub(super) fn reconstruct(
     end: u64,
 ) -> (Vec<TotalData>, Vec<HistoricalMoment>) {
     let intervals = funding_intervals(files);
-    reconstruct_with_intervals(rows, files, start, end, &intervals)
+    reconstruct_with_intervals(rows, files, start, end, &intervals.hours)
 }
 
 pub(super) fn reconstruct_with_intervals(
@@ -21,14 +21,14 @@ pub(super) fn reconstruct_with_intervals(
     files: &BTreeMap<(u64, usize), FileSummary>,
     start: u64,
     end: u64,
-    intervals: &[BTreeMap<u64, f64>; 4],
+    intervals: &[BTreeMap<u64, f64>; VENUES],
 ) -> (Vec<TotalData>, Vec<HistoricalMoment>) {
     let specs = sources();
     let mut output = Vec::new();
     let mut moments = Vec::new();
-    let mut prices = [None; 4];
-    let mut oi = [None; 4];
-    let mut funding: [Option<Funding>; 4] = [None; 4];
+    let mut prices = [None; VENUES];
+    let mut oi = [None; VENUES];
+    let mut funding: [Option<Funding>; VENUES] = [None; VENUES];
     for original in rows {
         let time = original.candle_open_time_secs * 1_000;
         if time < start || time >= end {
@@ -45,7 +45,8 @@ pub(super) fn reconstruct_with_intervals(
         row.provenance.perp_cvd = MetricSource::Unavailable;
         row.provenance.spot_cvd = MetricSource::Unavailable;
         row.provenance.open_interest = MetricSource::Unavailable;
-        let mut trade_mask = 0u8;
+        let mut band_minute = crate::domain::PerpBandMinute::default();
+        let mut trade_mask = 0u16;
         let (mut perp, mut spot) = (0.0, 0.0);
         let (mut perp_volume, mut spot_volume) = (0.0, 0.0);
         let mut trade_count = Some(0u64);
@@ -55,7 +56,13 @@ pub(super) fn reconstruct_with_intervals(
             };
             let sample = file.minutes.get(&time);
             match spec.kind {
-                Kind::Trades if file.observations > 0 => {
+                Kind::Trades if file.observations > 0 || file.confirmed_empty() => {
+                    if (spec.hyperliquid_perp()
+                        && file.provider != Provider::HyperliquidCheckedArchive)
+                        || sample.is_some_and(|m| m.incomplete_trades)
+                    {
+                        continue;
+                    }
                     let delta = sample.map_or(0.0, |s| s.delta);
                     let valid_price = sample
                         .and_then(|s| s.price)
@@ -83,6 +90,32 @@ pub(super) fn reconstruct_with_intervals(
                         spot += delta;
                         spot_volume += sample.map_or(0.0, |s| s.volume);
                     } else {
+                        let bar = sample.and_then(|m| {
+                            if let Some(c) = &m.candle {
+                                Some(crate::domain::PerpBandBar {
+                                    high: c.high,
+                                    low: c.low,
+                                    close: c.close,
+                                    volume: c.volume,
+                                })
+                            } else {
+                                let [low, high] = m.price_range?;
+                                Some(crate::domain::PerpBandBar {
+                                    high,
+                                    low,
+                                    close: m.price?.value,
+                                    volume: m.volume,
+                                })
+                            }
+                        });
+                        // A hole in a third-party or legacy capture cannot certify zero trades.
+                        let known_zero =
+                            sample.map_or_else(|| file.official(), |m| m.volume == 0.0);
+                        if known_zero || bar.is_some() {
+                            band_minute.venues[spec.venue] = bar.filter(|c| c.volume > 0.0);
+                            band_minute.certified |= 1 << spec.venue;
+                            band_minute.archived |= 1 << spec.venue;
+                        }
                         perp += delta;
                         perp_volume += sample.map_or(0.0, |s| s.volume);
                         if let Some(price) = sample.and_then(|s| s.price) {
@@ -104,7 +137,8 @@ pub(super) fn reconstruct_with_intervals(
                 _ => {}
             }
         }
-        if trade_mask == u8::MAX {
+        row.perp_bands = (band_minute.certified != 0).then(|| Box::new(band_minute));
+        if trade_mask == crate::domain::Venue::TRADE_MASK {
             row.trade_delta = Some(TradeDelta {
                 coverage_mask: trade_mask,
                 finalized: true,
@@ -118,7 +152,7 @@ pub(super) fn reconstruct_with_intervals(
             row.provenance.perp_cvd = MetricSource::HistoricalArchive;
             row.provenance.spot_cvd = MetricSource::HistoricalArchive;
         }
-        let levels: [Option<f64>; 4] = std::array::from_fn(|venue| {
+        let levels: [Option<f64>; VENUES] = std::array::from_fn(|venue| {
             fresh(
                 oi[venue],
                 close,
@@ -138,7 +172,7 @@ pub(super) fn reconstruct_with_intervals(
         };
         let mut full = true;
         let (mut funding_weight, mut funding_sum) = (0.0, 0.0);
-        for venue in 0..4 {
+        for venue in 0..VENUES {
             if let (Some(level), Some(price)) = (levels[venue], fresh(prices[venue], close, MINUTE))
             {
                 moment.weight += level;
@@ -147,8 +181,10 @@ pub(super) fn reconstruct_with_intervals(
                 full = false;
             }
             if let (Some(level), Some(f)) = (levels[venue], funding[venue]) {
-                let hours = if venue == 3 {
+                let hours = if matches!(venue, 3 | 5) {
                     Some(1.0)
+                } else if venue == 4 {
+                    Some(8.0)
                 } else {
                     intervals[venue].get(&f.next).copied()
                 };
@@ -174,20 +210,31 @@ pub(super) fn reconstruct_with_intervals(
 }
 
 /// Only settlement-interval changes can invalidate funding far outside the changed hour.
-pub(super) fn funding_intervals(
-    files: &BTreeMap<(u64, usize), FileSummary>,
-) -> [BTreeMap<u64, f64>; 4] {
+#[derive(Default)]
+pub(super) struct FundingIntervals {
+    pub hours: [BTreeMap<u64, f64>; VENUES],
+    // Minute slots referencing each inferred settlement, including its first and last use.
+    pub uses: [BTreeMap<u64, (u64, u64)>; VENUES],
+}
+
+pub(super) fn funding_intervals(files: &BTreeMap<(u64, usize), FileSummary>) -> FundingIntervals {
     let specs = sources();
     // Funding periods are inferred only from consecutive published settlement timestamps.
     // Do not assume today's metadata describes every historical funding interval.
-    let mut settlements: [BTreeMap<u64, (u64, u64)>; 4] = Default::default();
+    let mut settlements: [BTreeMap<u64, (u64, u64)>; VENUES] = Default::default();
+    let mut intervals = FundingIntervals::default();
     for file in files
         .values()
-        .filter(|file| specs[file.source].kind == Kind::Funding)
+        .filter(|file| specs[file.source].kind == Kind::Funding && specs[file.source].venue < 3)
     {
         let source = specs[file.source];
-        for minute in file.minutes.values() {
+        for (&slot, minute) in &file.minutes {
             if let Some(f) = minute.funding {
+                let usage = intervals.uses[source.venue]
+                    .entry(f.next)
+                    .or_insert((slot, slot));
+                usage.0 = usage.0.min(slot);
+                usage.1 = usage.1.max(slot);
                 if f.next > f.time {
                     let bounds = settlements[source.venue]
                         .entry(f.next)
@@ -198,20 +245,19 @@ pub(super) fn funding_intervals(
             }
         }
     }
-    let mut intervals: [BTreeMap<u64, f64>; 4] = Default::default();
-    for venue in 0..3 {
-        let times: Vec<_> = settlements[venue].keys().copied().collect();
+    for (venue, observed) in settlements.iter().enumerate().take(3) {
+        let times: Vec<_> = observed.keys().copied().collect();
         for pair in times.windows(2) {
             let duration = pair[1] - pair[0];
             // Require observations on both sides of the transition. A missing hour must
             // not turn two four-hour intervals into a supposed eight-hour interval.
-            let previous_seen = settlements[venue][&pair[0]].1;
-            let next_seen = settlements[venue][&pair[1]].0;
+            let previous_seen = observed[&pair[0]].1;
+            let next_seen = observed[&pair[1]].0;
             if [HOUR, 2 * HOUR, 4 * HOUR, 8 * HOUR].contains(&duration)
                 && previous_seen + 10 * MINUTE >= pair[0]
                 && next_seen <= pair[0] + 10 * MINUTE
             {
-                intervals[venue].insert(pair[1], duration as f64 / HOUR as f64);
+                intervals.hours[venue].insert(pair[1], duration as f64 / HOUR as f64);
             }
         }
     }

@@ -1,4 +1,4 @@
-export const SUPPORTED_SCHEMA_VERSION = 18;
+export const SUPPORTED_SCHEMA_VERSION = 19;
 
 export function parseMarketMessage(raw) {
 	let payload;
@@ -104,7 +104,7 @@ export function openInterestProfileMessageToState(payload) {
 }
 
 // Versioned display projection. Full precision is preserved; research vectors retain all fields.
-export const CHART_BAR_ENCODING = "display-columns-v1";
+export const CHART_BAR_ENCODING = "display-columns-v4";
 const BAND_FIELDS = [
 	"vwap",
 	"bandStd",
@@ -134,14 +134,25 @@ export function encodeChartBar(bar) {
 			? BAND_FIELDS.map((key) => bar.rollingBands[key] ?? null)
 			: null,
 		bar.rollingCvd ? [bar.rollingCvd.score, bar.rollingCvd.partial] : null,
-		bar.sequentialVwap?.red ?? null,
-		bar.sequentialVwap?.teal ?? null,
+		bar.hurstExponent ?? null,
+		bar.closed ?? null,
+		bar.openInterestZScore ?? null,
 	];
 }
-export function decodeChartBar(row) {
+const COLUMN_COUNTS = {
+	"display-columns-v1": 15,
+	"display-columns-v2": 17,
+	"display-columns-v3": 18,
+	[CHART_BAR_ENCODING]: 16,
+};
+export function decodeChartBar(row, encoding = CHART_BAR_ENCODING) {
+	const hurst = encoding === CHART_BAR_ENCODING ? 13 : 15;
 	if (
 		!Array.isArray(row) ||
-		row.length !== 15 ||
+		row.length !== COLUMN_COUNTS[encoding] ||
+		(row.length > hurst && row[hurst] !== null && !Number.isFinite(row[hurst])) ||
+		(row.length > hurst + 1 && row[hurst + 1] !== null && typeof row[hurst + 1] !== "boolean") ||
+		(row.length > hurst + 2 && row[hurst + 2] !== null && !Number.isFinite(row[hurst + 2])) ||
 		(row[7] !== null && (!Array.isArray(row[7]) || row[7].length !== 5)) ||
 		(row[11] !== null &&
 			(!Array.isArray(row[11]) || row[11].length !== BAND_FIELDS.length)) ||
@@ -150,6 +161,9 @@ export function decodeChartBar(row) {
 		throw new Error("Invalid display columns");
 	return {
 		time: row[0],
+		openInterestZScore: row[hurst + 2] ?? null,
+		hurstExponent: row[hurst] ?? null,
+		closed: row[hurst + 1] ?? null,
 		open: row[1],
 		high: row[2],
 		low: row[3],
@@ -173,6 +187,5 @@ export function decodeChartBar(row) {
 				: Object.fromEntries(BAND_FIELDS.map((key, i) => [key, row[11][i]])),
 		rollingCvd:
 			row[12] === null ? null : { score: row[12][0], partial: row[12][1] },
-		sequentialVwap: { red: row[13], teal: row[14] },
 	};
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { rollingCvd, CVD_WINDOW_BARS } from '../../packages/market-features/rollingCvd.js';
 import { imbalanceColor, imbalanceOpacity } from '../src/lib/indicators/rollingCvd.js';
 import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
-import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
+import { TapeSpeedRenderer } from '../src/lib/chart/renderers/TapeSpeedRenderer.js';
 
 const close = (actual, expected, tolerance = 1e-9) =>
 	assert.ok(
@@ -178,78 +178,48 @@ test('short and partial history scores immediately using available deltas across
 	assert.equal(results[2].score, -1);
 });
 
-test('gradient background fills the panel height before the thin white OI line', () => {
+test('Tape Speed draws the published CVD shading across the pane and reads corrected scores', () => {
 	const series = new DataSeries();
-	series.loadBars([
-		{
-			...candle(0, 10),
-			openInterest: 100,
-			openInterestOhlc: { open: 95, high: 105, low: 90, close: 100, coverage_complete: true }
-		},
-		{
-			...candle(DAY, 5),
-			openInterest: 110,
-			openInterestOhlc: { open: 100, high: 115, low: 95, close: 110, coverage_complete: true }
-		},
-		{
-			...candle(2 * DAY, -10),
-			openInterest: 105,
-			openInterestOhlc: { open: 110, high: 115, low: 100, close: 105, coverage_complete: true }
-		}
-	]);
-	const computed = rollingCvd(series.bars);
-	series.bars.forEach((bar, i) => {
-		bar.rollingCvd = computed[i];
-	});
-	const indicator = new OpenInterestCvdRenderer();
+	series.loadBars([0, 2, -3].map((score, i) => ({ time: i * DAY, rollingCvd: { score } })));
+	const indicator = new TapeSpeedRenderer();
 	indicator.setDataSeries(series);
-	let visible = { data: series.bars, fromIndex: 0 };
 	indicator.setTimeScale({
-		getVisibleData: () => visible,
+		getVisibleData: () => ({ data: [series.bars[1]], fromIndex: 1 }),
 		getBarTotalWidth: () => 20,
-		getBarWidth: () => 18,
 		indexToX: (i) => 10 + i * 20
 	});
-	indicator.updateRange();
-	const draws = [];
+	const fills = [];
 	const ctx = {
 		save() {},
 		restore() {},
 		beginPath() {},
 		rect() {},
 		clip() {},
-		moveTo() {},
-		lineTo() {},
-		setLineDash() {},
-		strokeRect() {},
 		createLinearGradient() {
-			return { addColorStop() {} };
+			const stops = [];
+			return {
+				stops,
+				addColorStop(offset, color) {
+					stops.push(color);
+				}
+			};
 		},
-		fillRect(x, y, width, height) {
-			draws.push({ kind: 'fill', x, y, width, height, color: this.fillStyle });
-		},
-		stroke() {
-			draws.push({ kind: 'line', color: this.strokeStyle, width: this.lineWidth });
+		fillRect(x, y, w, h) {
+			fills.push({ x, y, w, h, stops: this.fillStyle.stops });
 		}
 	};
-	indicator.renderValues(ctx, 0, 50, 200, 100, visible);
+	indicator.renderGuides(ctx, 0, 50, 200, 100);
+	assert.deepEqual([fills[0].x, fills[0].y, fills[0].w, fills[0].h], [0, 50, 60, 100]);
+	assert.ok(fills[0].stops.includes('rgb(52, 8, 12)'));
+	series.applyPatch([{ time: DAY, rollingCvd: null }]);
+	indicator.renderGuides(ctx, 0, 50, 200, 100);
 	assert.deepEqual(
-		{ ...draws[0], color: 'gradient' },
-		{ kind: 'fill', x: 0, y: 50, width: 60, height: 100, color: 'gradient' }
+		fills.slice(1).map((f) => [f.x, f.w]),
+		[
+			[0, 20],
+			[40, 20]
+		]
 	);
-	assert.equal(typeof draws[0].color.addColorStop, 'function');
-	assert.deepEqual(draws.slice(1), [
-		{ kind: 'line', color: '#ffffff', width: 1 },
-		{ kind: 'line', color: '#ffffff', width: 1 }
-	]);
-
-	const scores = indicator.results;
-	visible = { data: [series.bars[1]], fromIndex: 1 };
-	indicator.updateScores();
-	assert.equal(indicator.results, scores); // Panning never changes historical normalization.
-	series.updateIndicators(2 * DAY, { rollingCvd: { score: 0 } });
-	indicator.updateScores();
-	assert.equal(indicator.results.at(-1).score, 0);
 });
 
 test('CVD coverage counts expire missing and partial samples without claiming complete warmup', () => {

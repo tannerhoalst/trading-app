@@ -27,8 +27,8 @@ impl Research {
         Ok(Self {
             features: crate::features::FeatureHub::new(symbol),
             commit_order: Default::default(),
-            events: Journal::open(root.join("research/events"), symbol)?,
-            minutes: Journal::open(root.join("research/minutes"), symbol)?,
+            events: Journal::open(root.join("research/six-venues/events"), symbol)?,
+            minutes: Journal::open(root.join("research/six-venues/minutes"), symbol)?,
             query_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             publication: Default::default(),
         })
@@ -296,7 +296,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     if to <= from || to - from > 31 * 86_400_000 {
         return Err("dataset range must be 1..31 days".into());
     }
-    let journal = Journal::open(Path::new(&args[0]).join("research/minutes"), &args[1])?;
+    let journal = Journal::open(
+        Path::new(&args[0]).join("research/six-venues/minutes"),
+        &args[1],
+    )?;
     let through = args
         .get(6)
         .map(|v| v.parse::<u64>().map_err(|e| e.to_string()))
@@ -318,12 +321,15 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 }
 
 pub fn feature_hash() -> String {
-    journal::hash(
-        &feature_sources()
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| {
+        let bytes: Vec<_> = feature_sources()
             .iter()
             .flat_map(|(_, bytes)| bytes.iter().copied())
-            .collect::<Vec<_>>(),
-    )
+            .collect();
+        journal::hash(&bytes)
+    })
+    .clone()
 }
 pub(crate) fn feature_sources() -> &'static [(&'static str, &'static [u8])] {
     &[
@@ -332,20 +338,20 @@ pub(crate) fn feature_sources() -> &'static [(&'static str, &'static [u8])] {
             include_bytes!("../../../packages/market-features/index.js"),
         ),
         (
+            "hurst.js",
+            include_bytes!("../../../packages/market-features/hurst.js"),
+        ),
+        (
             "rollingBands.js",
             include_bytes!("../../../packages/market-features/rollingBands.js"),
         ),
         (
+            "rollingDistribution.js",
+            include_bytes!("../../../packages/market-features/rollingDistribution.js"),
+        ),
+        (
             "rollingCvd.js",
             include_bytes!("../../../packages/market-features/rollingCvd.js"),
-        ),
-        (
-            "sequentialVwap.js",
-            include_bytes!("../../../packages/market-features/sequentialVwap.js"),
-        ),
-        (
-            "vwapPriceSources.js",
-            include_bytes!("../../../packages/market-features/vwapPriceSources.js"),
         ),
         (
             "openInterest.js",
@@ -370,6 +376,10 @@ pub(crate) fn feature_sources() -> &'static [(&'static str, &'static [u8])] {
         (
             "contract.js",
             include_bytes!("../../../packages/market-features/contract.js"),
+        ),
+        (
+            "incrementalChart.js",
+            include_bytes!("../../../packages/market-features/incrementalChart.js"),
         ),
         (
             "chart.js",

@@ -1,10 +1,10 @@
-import { REQUIRED_FEEDS, WINDOW_POLICY } from "../market-features/contract.js";
+import { ELIGIBILITY_POLICY, FULL_TRADE_MASK, REQUIRED_FEEDS, WINDOW_POLICY } from "../market-features/contract.js";
 import { featureHash } from "./tape.js";
 export const START = 1800000000000;
 export function publication(at, close = 70000, open = 69900) {
 	const barTime = Math.floor(at / 300000) * 300000 - 300000;
 	const eligibility = {
-		policy: "complete-inputs-v1",
+		policy: ELIGIBILITY_POLICY.id,
 		eligible_for_decision: true,
 		reasons: [],
 		source_age_ms: 60000,
@@ -41,7 +41,7 @@ export function publication(at, close = 70000, open = 69900) {
 				closed: true,
 				deltaComplete: true,
 				deltaFinalized: true,
-				tradeCoverageMask: 255,
+				tradeCoverageMask: FULL_TRADE_MASK,
 				coverage: {
 					expectedMinutes: 5,
 					observedMinutes: 5,

@@ -13,12 +13,12 @@ into the earlier chart-driven lifecycle and is unsuitable for autonomous consume
 
 Each market root has two append-only schema-2 journals (legacy records remain readable):
 
-- `research/events`: normalized trades from Binance, Bybit, OKX, and Hyperliquid; OI, perpetual
+- `research/six-venues/events`: normalized trades from Binance, Bybit, OKX, Hyperliquid, Coinbase, and Kraken; OI, perpetual
   prices, funding observations, and explicit gap/disconnect events. Records retain instrument,
   venue/market, trade identity, exchange and receive timestamps, sequence, and chained SHA-256
   checksums. Duplicate deliveries remain visible; the builder deduplicates them. Quantities are
   base assets, prices are quote currency, and funding rates are fractions per eight hours.
-- `research/minutes`: full canonical minute replacements, reasons, and the raw journal's durable
+- `research/six-venues/minutes`: full canonical minute replacements, reasons, and the raw journal's durable
   upper watermark. Live, OI/funding, baseline, price-bootstrap, and archive corrections share a
   serialized publication fence.
 
@@ -91,7 +91,7 @@ Never assume a copy of a moving journal tree is a consistent backup.
 ## Shared features
 
 `packages/market-features` owns timeframe aggregation, rolling volume bands, rolling CVD, OI
-validation, funding normalization, sequential VWAP, and U.S. session ranges. A Rust-supervised Node
+validation, funding normalization, perpetual volume-weighted bands, and U.S. session ranges. A Rust-supervised Node
 worker executes this package on the server; training and replay use the same source. The browser
 consumes computed values and owns only rendering, colors, axes, zoom, and cursor geometry. Schema 2 enforces `minute-window-v1`: 27,365 minute slots, anchored to the input cutoff minute,
 including the forming minute slot. The lower bound is inclusive and the upper bound exclusive.
@@ -111,8 +111,7 @@ keeps bounded current state; `decisionFromSnapshot` handles pinned datasets; `re
 reconstructs each training decision from its own availability prefix.
 
 Future exchange-time rows and unfinished bars are excluded from decisions. Corrections may change a
-new decision, but cannot mutate an old saved snapshot. Do not slice an end-of-day corrected chart or
-retrospectively confirmed VWAP markers and call that point-in-time training data. Tests cover future
+new decision, but cannot mutate an old saved snapshot. Do not slice an end-of-day corrected chart and call that point-in-time training data. Tests cover future
 rows, later corrections, immutable prior decisions, cursor errors, and chart/headless feature parity.
 Model training, labels, execution simulation, order/account state, and hard risk controls remain
 separate work.
@@ -136,8 +135,8 @@ Metrics include `feature_publish_seconds` and `feature_worker_restarts_total`.
 
 `GET /api/markets/BTCUSDT/research/features?timeframe=5m` requires decision eligibility by default.
 It returns 503 with diagnostic reasons for stale or incomplete inputs. `require_eligible=false`
-explicitly requests diagnostic/chart output; it does not authorize trading. `complete-inputs-v1`
-requires current source candles, fresh evidence for all four venues' spot/perpetual/OI/funding feeds,
+explicitly requests diagnostic/chart output; it does not authorize trading. `complete-inputs-v2`
+requires current source candles, fresh evidence for all six venues' spot/perpetual/OI/funding feeds,
 complete price/trade/OI/funding coverage, finalized trades, and 1,440 complete contiguous feature
 observations. Long timeframes without sufficient retained warmup remain ineligible. Eligibility is
 checked again at API delivery and by `bindDecision` at actual decision time. Feed evidence is durable
@@ -155,14 +154,13 @@ To reproduce numerical output, pin the artifact and Node runtime and query `as-o
 not an immutable log of every published feature; the future execution controller must persist its
 actual decision envelopes. The CLI saves immutable research inputs with a null decision time.
 
-WebSocket **schema 18** / feature stream **2** requires a coordinated backend/frontend release. After `protocol`, send
+WebSocket **schema 19** / feature stream **2** requires a coordinated backend/frontend release. After `protocol`, send
 `{"type":"subscribe_features","timeframe":"5m","subscription_id":1}`. A timeframe change increments
 the subscription ID on the same connection. `feature_snapshot` replaces the display; `feature_delta`
-upserts complete display rows and removes listed timestamps. `display-columns-v1` projects only
+upserts complete display rows and removes listed timestamps. `display-columns-v4` projects only
 rendered fields into compact arrays; `wire.js` defines the codec. Full research vectors preserve all
 fields and precision. Ordinary patches preserve untouched row objects, series arrays and viewport
-state; only structural changes rebuild the time index. Each publication includes the full
-small overlay metadata, publisher epoch, revision, source identity and subscription ID. A delta is
+state; only structural changes rebuild the time index. Publications carry publisher epoch, revision, source identity and subscription ID. Clients that negotiate compact overlays can reuse unchanged U.S. session ranges. A delta is
 valid only against its exact `base_revision`, epoch and artifact. The server sends a full snapshot
 when a client misses a watch update; the browser rejects gaps and reconnects. Stale subscription
 outputs cannot contaminate a rapid A/B/A switch. `feature_status: waiting` displays publisher
@@ -173,8 +171,8 @@ status. Sends, including initial profiles, time out after five seconds. At most 
 admitted per process; excess connections receive 503. Watch channels coalesce lagging publications.
 
 Forming candles remain visible. The separate decision vector contains closed candles only. Chart
-VWAP geometry can reflect later confirmations or corrections; it must never be substituted for a
-saved point-in-time decision. Clipping happens after feature execution, so hidden warmup and anchors
+history can reflect later corrections; it must never be substituted for a
+saved point-in-time decision. Clipping happens after feature execution, so hidden warmup observations
 remain effective in the visible window.
 
 ## Operational evidence
@@ -213,7 +211,7 @@ Its extended observation was invalidated: a 50,579-second wall-clock sampling ga
 monotonic timer by only 6.135 seconds. The evidence is retained in
 `artifacts/binance-recovery/previous-soak-invalidated.json`. It does not establish continuous collection.
 
-The replacement monitor always checks source freshness and all 16 required durable feed observations,
+The replacement monitor always checks source freshness and all 24 required durable feed observations,
 including their connected state. Publication age is limited to three seconds; source and feed ages
 are limited to 120 seconds, recalculated at observation time from the input cutoff. Recomputing stale
 inputs cannot pass. Each feed must pass every sample. These limits measure collection health;

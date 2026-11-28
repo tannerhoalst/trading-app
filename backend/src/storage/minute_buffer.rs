@@ -76,10 +76,9 @@ impl MinuteHistory {
                 item.provenance.candle = existing.provenance.candle;
             }
             if existing.provenance.perp_cvd == MetricSource::HistoricalArchive
-                || (existing
-                    .trade_delta
-                    .is_some_and(|d| d.complete && d.finalized && d.coverage_mask == u8::MAX)
-                    && item.trade_delta.is_none_or(|d| !d.complete))
+                || (existing.trade_delta.is_some_and(|d| {
+                    d.complete && d.finalized && d.coverage_mask == crate::domain::Venue::TRADE_MASK
+                }) && item.trade_delta.is_none_or(|d| !d.complete))
             {
                 item.trade_delta = existing.trade_delta;
                 item.provenance.perp_cvd = existing.provenance.perp_cvd;
@@ -90,6 +89,11 @@ impl MinuteHistory {
                 item.open_interest_ohlc = existing.open_interest_ohlc;
                 item.provenance.open_interest = existing.provenance.open_interest;
             }
+            item.perp_bands = crate::domain::PerpBandMinute::merge(
+                existing.perp_bands.as_deref(),
+                item.perp_bands.as_deref(),
+                false,
+            );
             if revise(existing, &mut item) {
                 self.dirty_rows.insert(item.candle_open_time_secs);
             }
@@ -153,6 +157,7 @@ impl MinuteHistory {
             .collect();
         for row in &mut rows {
             if let Some(previous) = existing.get(&row.candle_open_time_secs) {
+                row.perp_bands = previous.perp_bands.clone();
                 row.trade_delta = previous.trade_delta;
                 row.provenance.perp_cvd = previous.provenance.perp_cvd;
                 row.provenance.spot_cvd = previous.provenance.spot_cvd;
@@ -170,14 +175,11 @@ impl MinuteHistory {
     /// values; finalized complete live trade flow and live OI/funding retain authority.
     pub fn merge_archive(&mut self, rows: Vec<TotalData>) {
         let mut missing = Vec::new();
-        let indices: BTreeMap<_, _> = self
-            .data
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (row.candle_open_time_secs, i))
-            .collect();
         for source in rows {
-            let Some(&index) = indices.get(&source.candle_open_time_secs) else {
+            let Ok(index) = self
+                .data
+                .binary_search_by_key(&source.candle_open_time_secs, |r| r.candle_open_time_secs)
+            else {
                 missing.push(source);
                 continue;
             };
@@ -190,6 +192,11 @@ impl MinuteHistory {
                 target.candle_checked_at_ms = source.candle_checked_at_ms;
                 target.provenance.candle = MetricSource::FuturesKline;
             }
+            target.perp_bands = crate::domain::PerpBandMinute::merge(
+                target.perp_bands.as_deref(),
+                source.perp_bands.as_deref(),
+                true,
+            );
             let replace = |origin| {
                 matches!(
                     origin,
@@ -200,10 +207,12 @@ impl MinuteHistory {
             // the candle deltas required by rolling CVD. Protect observations,
             // not that legacy marker. Never erase a valid delta with a gap.
             if source.trade_delta.is_some()
-                && (target
-                    .trade_delta
-                    .is_none_or(|d| !d.complete || !d.finalized || d.coverage_mask != u8::MAX)
-                    || (replace(target.provenance.perp_cvd) && replace(target.provenance.spot_cvd)))
+                && (target.trade_delta.is_none_or(|d| {
+                    !d.complete
+                        || !d.finalized
+                        || d.coverage_mask != crate::domain::Venue::TRADE_MASK
+                }) || (replace(target.provenance.perp_cvd)
+                    && replace(target.provenance.spot_cvd)))
             {
                 target.trade_delta = source.trade_delta;
                 target.provenance.perp_cvd = source.provenance.perp_cvd;
@@ -261,11 +270,13 @@ impl MinuteHistory {
     }
 
     pub fn range(&self, range: std::ops::Range<u64>) -> Vec<TotalData> {
-        self.data
-            .iter()
-            .filter(|row| range.contains(&row.candle_open_time_secs))
-            .cloned()
-            .collect()
+        let first = self
+            .data
+            .partition_point(|row| row.candle_open_time_secs < range.start);
+        let end = self
+            .data
+            .partition_point(|row| row.candle_open_time_secs < range.end);
+        self.data.range(first..end.max(first)).cloned().collect()
     }
 
     #[must_use]
@@ -402,17 +413,21 @@ impl MinuteHistory {
         else {
             return false;
         };
-        if row.provenance.perp_cvd == MetricSource::HistoricalArchive {
+        let mut changed = false;
+        if let Some(bands) = row.perp_bands.as_mut() {
+            changed |= bands.certified & !bands.archived != 0;
+            bands.certified &= bands.archived;
+        }
+        if row.provenance.perp_cvd != MetricSource::HistoricalArchive {
+            if let Some(delta) = &mut row.trade_delta {
+                changed |= delta.complete || delta.coverage_mask != 0;
+                delta.complete = false;
+                delta.coverage_mask = 0;
+            }
+        }
+        if !changed {
             return false;
         }
-        let Some(delta) = &mut row.trade_delta else {
-            return false;
-        };
-        if !delta.complete && delta.coverage_mask == 0 {
-            return false;
-        }
-        delta.complete = false;
-        delta.coverage_mask = 0;
         row.revisions.trades = row.revisions.trades.saturating_add(1);
         self.dirty_rows.insert(time);
         true
@@ -423,7 +438,8 @@ impl MinuteHistory {
 fn revise(before: &TotalData, after: &mut TotalData) -> bool {
     let candle =
         before.candle != after.candle || before.provenance.candle != after.provenance.candle;
-    let trades = before.trade_delta != after.trade_delta
+    let trades = before.perp_bands != after.perp_bands
+        || before.trade_delta != after.trade_delta
         || before.provenance.perp_cvd != after.provenance.perp_cvd
         || before.provenance.spot_cvd != after.provenance.spot_cvd;
     after.revisions.candle = before
@@ -448,6 +464,7 @@ mod tests {
 
     fn row(time: u64) -> TotalData {
         TotalData {
+            perp_bands: None,
             candle_checked_at_ms: 0,
             revisions: Default::default(),
             candle_open_time_secs: time,
@@ -631,7 +648,7 @@ mod tests {
         live.trade_delta = Some(crate::domain::TradeDelta {
             perp: 100.0,
             complete: true,
-            coverage_mask: 255,
+            coverage_mask: crate::domain::Venue::TRADE_MASK,
             finalized: true,
             ..Default::default()
         });

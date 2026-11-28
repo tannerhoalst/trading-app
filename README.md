@@ -2,7 +2,7 @@
 
 A local Bitcoin and Ethena market-data dashboard built with Rust and Svelte. Binance remains the authoritative
 price-candle feed, while live spot trades, perpetual trades, perpetual prices, and open interest are
-aggregated across Binance, Bybit, OKX, and Hyperliquid.
+aggregated across Binance, Bybit, OKX, Hyperliquid, Coinbase, and Kraken.
 
 The application is read-only. It does not place trades.
 
@@ -85,8 +85,9 @@ markets and their history caches, while the shared archive-provider throttle sti
 speed. Collection follows `collection.instruments`, which defaults to BTC only. Restart the launcher to apply configuration
 changes. The optional Pi deployment uses its own compact configuration.
 
-The combined OI/CVD pane plots aggregate open interest as a thin white line over a perp-minus-spot
-CVD imbalance background. Cumulative imbalance is centered on its trailing 1,440-candle mean.
+Open Interest shows green increases and red decreases from zero. Its background scores
+verified closing OI against the trailing 1,440 chart candles. Tape Speed shades cumulative
+perp-minus-spot CVD imbalance over the same lookback.
 Its actual z-score controls brightness: values within +/-1 are transparent; positive deviations
 beyond +1 are red and negative deviations beyond -1 are cyan. With `s = max(0, abs(z) - 1)`,
 opacity is `0.5 × s / (1 + s)`, approaching 50% without a hard z-score cap or normalization
@@ -94,12 +95,12 @@ against window extremes. Each candle retains its own historical score; gradients
 centers preserve the neutral region and add no EMA or score delay. Partial history remains
 usable immediately; flat windows are transparent. Fourteen displayed days have five additional
 days of hidden warmup context.
-OI accepts only samples with fresh values from all four venues.
+OI accepts only samples with fresh values from all six venues.
 The lower panes are Open Interest, Tape Speed, and Funding Rate, with equal heights.
 Funding uses fresh base-asset open-interest weights and an eight-hour rate equivalent. Its thin line
 is green above zero and red below zero, with no shaded fill; each candle retains its closing estimate.
 Tape Speed restores the original combined spot/perpetual trade count per displayed candle, with
-an orange one-physical-pixel line and no fill. Counts sum across the selected timeframe; missing
+an orange one-physical-pixel line. Counts sum across the selected timeframe; missing
 counts break the line. Premium Index data remains calculated and retained but has no chart pane.
 For each subscribed instrument, the backend backfills fourteen displayed days plus hidden price/trade-flow
 warmup in the background using
@@ -132,7 +133,7 @@ The backend remains one Rust service. Code is grouped by responsibility under `b
 | --- | --- |
 | `app/` | Configuration, CLI commands, shared state, worker supervision, startup and shutdown |
 | `domain/` | Exchange-neutral trades, candles, provenance, funding observations, and time helpers |
-| `exchanges/` | Binance, Bybit, OKX, and Hyperliquid protocols, parsing, metadata, and unit conversion |
+| `exchanges/` | Binance, Bybit, OKX, Hyperliquid, Coinbase, and Kraken protocols, parsing, metadata, and unit conversion |
 | `ingestion/` | Live feed orchestration and aggregation of normalized observations |
 | `indicators/` | Candle calculations, shared band formulas, and the OI profile |
 | `history/` | Local restoration, remote price bootstrap, archive providers, validation, caching, and reconstruction |
@@ -164,13 +165,13 @@ cursor. Minute rows are saved to the weekly partition for their own timestamp.
 
 The `/health/detailed` response includes per-venue market freshness, funding freshness, indicator persistence, and archive-backfill status. Archive gaps remain
 visible in health and provenance without changing the frontend's immediate-display behavior.
-Chart caches and configuration remain compatible. Research journal schema 2 requires a stopped-writer backup before migration; see the research contract. Chart protocol schema 18 uses explicit
+The six-venue aggregate starts a new checkpoint, minute history, and research journal. Existing configuration files load using the new feed defaults. Research journal schema 2 requires a stopped-writer backup before migration; see the research contract. Chart protocol schema 19 uses explicit
 millisecond timestamps and revisioned computed feature snapshots and patches; rebuild
 backend and frontend together. See [backend architecture](backend/README.md#state-ownership-history-updates-and-shutdown).
 
 ## CVD background
 
-The Open Interest pane uses cumulative perpetual CVD minus cumulative spot CVD,
+The Tape Speed background uses cumulative perpetual CVD minus cumulative spot CVD,
 centered on its trailing 1,440-candle mean. On the 5-minute chart this spans five days.
 The actual z-score controls opacity: within +/-1 is transparent, beyond +1 is red, and below
 -1 is cyan. With `s = max(0, abs(z) - 1)`, opacity is `0.5 × s / (1 + s)`:
@@ -179,3 +180,5 @@ against the window maximum. Each candle uses only its own trailing history, incl
 warmup candles. Missing observations remain unavailable. A persistent trend can still produce
 an extended stretch of one color. See the [complete definition](docs/indicators.md#aggregate-cvd)
 for population variance, missing data, timeframe behavior, and rendering details.
+
+Binance BTC perpetual order-book collection now runs with the BTC service subscription. Enable **Chart settings → Order book / order flow** for server-computed OBI and OFI panes. See [order-book collection, historical import and decision replay](docs/order-book.md) for configuration, immutable datasets, measured checks and data limitations.

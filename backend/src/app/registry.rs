@@ -114,6 +114,7 @@ impl MarketRegistry {
         Ok(AppState {
             symbol: symbol.to_owned(),
             features: ready.app.research.features.clone(),
+            orderbook: ready.app.orderbook.clone(),
             tx: ready.app.live_tx.clone(),
             open_interest_profile: ready.app.open_interest_profile.clone(),
             shutdown_rx: self.0.tasks.subscribe(),
@@ -206,6 +207,7 @@ async fn dispatch(
             app.metrics.clone(),
             app.storage.clone(),
         )
+        .merge(app.orderbook.clone().router())
         .merge(crate::api::research::router(
             app.research.clone(),
             symbol.clone(),

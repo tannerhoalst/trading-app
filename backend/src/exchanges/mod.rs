@@ -1,7 +1,9 @@
 pub mod binance;
 pub mod bybit;
+pub(crate) mod coinbase;
 pub mod hyperliquid;
 pub(crate) mod json;
+pub(crate) mod kraken;
 pub mod okx;
 use crate::domain::{NormalizedTrade, Venue};
 #[derive(Default)]

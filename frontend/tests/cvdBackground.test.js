@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderCvdBackground } from '../src/lib/chart/renderers/CvdBackground.js';
+import { renderScoreBackground } from '../src/lib/chart/renderers/ScoreBackground.js';
 
 function render(scores, from = 0, count = scores.length) {
 	const fills = [];
@@ -20,9 +20,10 @@ function render(scores, from = 0, count = scores.length) {
 			fills.push({ x, y, width, height, stops: this.fillStyle.stops });
 		}
 	};
-	renderCvdBackground(
+	renderScoreBackground(
 		ctx,
-		scores.map((score) => ({ score })),
+		scores,
+		(score) => score,
 		{ getBarTotalWidth: () => 20, indexToX: (index) => 10 + index * 20 },
 		{ fromIndex: from, data: scores.slice(from, from + count) },
 		50,

@@ -13,12 +13,12 @@ function scoreColor(score) {
 }
 
 /** Blend mapped z-score colors between centers, keeping the +/-1 region black; no CVD smoothing. */
-export function renderCvdBackground(ctx, results, timeScale, visible, y, height) {
+export function renderScoreBackground(ctx, bars, scoreOf, timeScale, visible, y, height) {
 	if (!visible.data.length) return;
 	const halfBar = timeScale.getBarTotalWidth() / 2;
 	// Include neighbors outside the viewport so panning never changes the blend.
 	const from = Math.max(0, (visible.fromIndex ?? 0) - 1);
-	const to = Math.min(results.length, (visible.fromIndex ?? 0) + visible.data.length + 1);
+	const to = Math.min(bars.length, (visible.fromIndex ?? 0) + visible.data.length + 1);
 	let run = [];
 	const drawRun = () => {
 		if (!run.length) return;
@@ -49,7 +49,7 @@ export function renderCvdBackground(ctx, results, timeScale, visible, y, height)
 		run = [];
 	};
 	for (let index = from; index < to; index++) {
-		const score = results[index]?.score;
+		const score = scoreOf(bars[index]);
 		const x = timeScale.indexToX(index);
 		if (!Number.isFinite(score) || !Number.isFinite(x)) {
 			drawRun();
@@ -58,4 +58,17 @@ export function renderCvdBackground(ctx, results, timeScale, visible, y, height)
 		run.push({ x, score });
 	}
 	drawRun();
+}
+
+// Read only the visible candles and their neighbors directly from the server-published rows.
+export function renderPaneBackground(indicator, ctx, x, y, width, height, scoreOf) {
+	const bars = indicator.dataSeries?.bars;
+	const visible = indicator.timeScale?.getVisibleData();
+	if (!bars?.length || !visible?.data.length) return;
+	ctx.save();
+	ctx.beginPath();
+	ctx.rect(x, y, width, height);
+	ctx.clip();
+	renderScoreBackground(ctx, bars, scoreOf, indicator.timeScale, visible, y, height);
+	ctx.restore();
 }

@@ -196,7 +196,12 @@ async fn poll_funding(
     venue: Venue,
 ) {
     let mut shutdown = ctx.session.shutdown_rx.clone();
-    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    // The Kraken ticker also provides the OI profile mark, which expires after 15 seconds.
+    let mut interval = tokio::time::interval(Duration::from_secs(if venue == Venue::Kraken {
+        10
+    } else {
+        60
+    }));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         if *shutdown.borrow() {
@@ -234,6 +239,8 @@ async fn poll_funding(
 #[cfg(test)]
 fn parse_funding(venue: Venue, rate: &Value, info: &Value, now: u64) -> Option<FundingObservation> {
     match venue {
+        Venue::Kraken => crate::exchanges::kraken::ticker(Instrument::Bitcoin, rate).1,
+        Venue::Coinbase => crate::exchanges::coinbase::funding(Instrument::Bitcoin, rate),
         Venue::Binance => {
             crate::exchanges::binance::funding::parse_funding(Instrument::Bitcoin, rate, info, now)
         }
@@ -253,6 +260,35 @@ async fn fetch_funding(
     venue: Venue,
 ) -> Result<FundingObservation, String> {
     match venue {
+        Venue::Kraken => {
+            let instrument = ctx.binance.instrument();
+            let response = crate::exchanges::http::get(
+                client,
+                format!(
+                    "{}/{}",
+                    ctx.aggregation.kraken_ticker_url,
+                    instrument.kraken_perp()
+                ),
+            )
+            .await?;
+            let (updates, rate) = crate::exchanges::kraken::ticker(instrument, &response);
+            super::live::apply_updates(ctx, updates, current_unix_time()).await;
+            rate.ok_or_else(|| "invalid Kraken relative funding observation".into())
+        }
+        Venue::Coinbase => {
+            let instrument = ctx.binance.instrument();
+            let response = crate::exchanges::http::get(
+                client,
+                format!(
+                    "{}?instrument_name={}",
+                    ctx.aggregation.deribit_ticker_url,
+                    instrument.deribit_perp()
+                ),
+            )
+            .await?;
+            crate::exchanges::coinbase::funding(instrument, &response)
+                .ok_or_else(|| "invalid Deribit funding observation".into())
+        }
         Venue::Binance => {
             crate::exchanges::binance::funding::fetch_funding(
                 ctx.binance.instrument(),

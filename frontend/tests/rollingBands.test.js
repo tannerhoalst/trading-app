@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-	RollingBands,
-	ROLLING_BAND_WINDOW,
-	isRollingBandReady
-} from '../../packages/market-features/rollingBands.js';
+import { RollingBands, ROLLING_BAND_WINDOW } from '../../packages/market-features/rollingBands.js';
 import { buildFeatureBars } from '../../packages/market-features/index.js';
 import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
 
@@ -17,6 +13,10 @@ const bar = (index, price, volume = 1, extra = {}) => ({
 	low: price,
 	close: price,
 	volume,
+	perpBandMinute: {
+		certified: 63,
+		venues: Array.from({ length: 6 }, () => ({ high: price, low: price, close: price, volume }))
+	},
 	...extra
 });
 const near = (actual, expected, epsilon = 1e-8) =>
@@ -131,16 +131,16 @@ test('readiness counts traded samples, rejects partial inputs and does not advan
 	for (let i = 0; i < 1440; i++) result = calc.update(bar(i, 100 + (i % 2), i === 0 ? 0 : 1));
 	assert.equal(result.windowCount, 1440);
 	assert.equal(result.sampleCount, 1439);
-	assert.equal(isRollingBandReady(result), false);
+	assert.equal(result.sampleCount === ROLLING_BAND_WINDOW && !result.partial, false);
 	result = calc.update(bar(1439, 105, 2));
 	assert.equal(result.sampleCount, 1439);
-	assert.equal(isRollingBandReady(result), false);
+	assert.equal(result.sampleCount === ROLLING_BAND_WINDOW && !result.partial, false);
 	result = calc.update(bar(1440, 100));
 	assert.equal(result.sampleCount, 1440);
-	assert.equal(isRollingBandReady(result), true);
+	assert.equal(result.sampleCount === ROLLING_BAND_WINDOW && !result.partial, true);
 	result = calc.update(bar(1440, 100, 1, { bandInputPartial: true }));
 	assert.equal(result.sampleCount, 1440);
-	assert.equal(isRollingBandReady(result), false);
+	assert.equal(result.sampleCount === ROLLING_BAND_WINDOW && !result.partial, false);
 	result = calc.update(bar(1440, 100, 1, { bandInputPartial: false }));
-	assert.equal(isRollingBandReady(result), true);
+	assert.equal(result.sampleCount === ROLLING_BAND_WINDOW && !result.partial, true);
 });

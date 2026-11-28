@@ -293,9 +293,9 @@ mod tests {
                 full.open_interest_venue_count == Venue::ALL.len(),
             )
             .unwrap();
-        assert_eq!(candle.low, 200_000.0);
+        assert_eq!(candle.low, 300_000.0);
         let partial = aggregate.snapshot(now + 1).unwrap();
-        assert_eq!(partial.open_interest_base, 150_000.0); // Previous implementation recorded this as the low.
+        assert_eq!(partial.open_interest_base, 250_000.0); // Previous implementation recorded this as the low.
         assert!(builder
             .update_open_interest(
                 partial.open_interest_base,
@@ -312,14 +312,14 @@ mod tests {
                 recovered.open_interest_venue_count == Venue::ALL.len(),
             )
             .unwrap();
-        assert_eq!(candle.open, 200_000.0);
-        assert_eq!(candle.low, 200_000.0);
-        assert_eq!(candle.high, 200_010.0);
-        assert_eq!(candle.close, 200_010.0);
+        assert_eq!(candle.open, 300_000.0);
+        assert_eq!(candle.low, 300_000.0);
+        assert_eq!(candle.high, 300_010.0);
+        assert_eq!(candle.close, 300_010.0);
         assert!(candle.coverage_complete);
         // A minute with no complete sample must not inherit the preceding OI close.
         assert!(builder
-            .update_open_interest(150_000.0, 240_000, false)
+            .update_open_interest(250_000.0, 240_000, false)
             .is_none());
         builder.process_trade(
             80_000.0,
@@ -335,10 +335,17 @@ mod tests {
     }
 
     #[test]
-    fn aggregates_exactly_the_four_selected_venues() {
+    fn aggregates_exactly_the_six_selected_venues() {
         assert_eq!(
             Venue::ALL.map(Venue::as_str),
-            ["binance", "bybit", "okx", "hyperliquid"]
+            [
+                "binance",
+                "bybit",
+                "okx",
+                "hyperliquid",
+                "coinbase",
+                "kraken"
+            ]
         );
         let now = 1_000_000;
         let mut aggregate = MarketAggregator::new(15, 120);
@@ -348,11 +355,11 @@ mod tests {
             assert!(aggregate.update_open_interest(venue, 10.0, now));
         }
         let snapshot = aggregate.snapshot(now).unwrap();
-        assert_eq!(snapshot.perp_venue_count, 4);
-        assert_eq!(snapshot.open_interest_venue_count, 4);
-        assert_eq!(snapshot.open_interest_base, 40.0);
-        assert_eq!(snapshot.open_interest_venue_mask, 15);
-        assert_eq!(snapshot.profile_venue_mask, 15);
+        assert_eq!(snapshot.perp_venue_count, 6);
+        assert_eq!(snapshot.open_interest_venue_count, 6);
+        assert_eq!(snapshot.open_interest_base, 60.0);
+        assert_eq!(snapshot.open_interest_venue_mask, 63);
+        assert_eq!(snapshot.profile_venue_mask, 63);
     }
 
     #[test]
@@ -486,7 +493,7 @@ mod availability_tests {
         let now = 1_800_000_000_000;
         assert!(aggregate.snapshot(now).is_none());
         let feeds = aggregate.venue_health(now);
-        assert_eq!(feeds.len(), 4);
+        assert_eq!(feeds.len(), 6);
         assert!(feeds
             .iter()
             .all(|feed| !feed.perpetual_fresh && feed.open_interest_age_ms.is_none()));

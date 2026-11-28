@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ScalingEngine } from '../src/lib/chart/core/ScalingEngine.js';
-import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
+import { OpenInterestRenderer } from '../src/lib/chart/renderers/OpenInterestRenderer.js';
 import {
 	cvdRange,
 	isCvdRising,
@@ -25,17 +25,17 @@ test('price scale converts a cursor Y coordinate back to the displayed BTC price
 	assert.ok(Math.abs(scale.yToPrice(scale.priceToY(price)) - price) < 1e-9);
 });
 
-test('open-interest cursor uses the visible raw BTC axis', () => {
-	const indicator = new OpenInterestCvdRenderer();
+test('open-interest cursor uses the signed BTC change axis', () => {
+	const indicator = new OpenInterestRenderer();
 	indicator.setDataSeries({});
 	indicator.setTimeScale({
 		getVisibleData: () => ({
 			data: [100_000, 110_000].map((value) => ({
 				openInterest: value,
 				openInterestOhlc: {
-					open: value,
+					open: value - 3.725,
 					high: value,
-					low: value,
+					low: value - 4,
 					close: value,
 					coverage_complete: true
 				}
@@ -45,9 +45,9 @@ test('open-interest cursor uses the visible raw BTC axis', () => {
 		indexToX: (index) => index
 	});
 
-	assert.equal(indicator.getCursorReadout(0, 100).text, '110,000');
-	assert.equal(indicator.getCursorReadout(50, 100).text, '105,000');
-	assert.equal(indicator.getCursorReadout(100, 100).text, '100,000');
+	assert.equal(indicator.getCursorReadout(0, 100).text, '3.725');
+	assert.equal(indicator.getCursorReadout(50, 100).text, '0');
+	assert.equal(indicator.getCursorReadout(100, 100).text, '-3.725');
 });
 
 test('signed-flow axis remains centered around zero', () => {

@@ -1,7 +1,8 @@
 //! Bounded, resumable reconstruction of displayed indicators and hidden CVD warmup history.
 //! Archive data never enters the live collectors or their cumulative trade counters.
 use crate::domain::HistoricalMoment;
-use crate::domain::Instrument;
+use crate::domain::{Instrument, Venue};
+const VENUES: usize = Venue::ALL.len();
 use crate::history::scheduler::{HistoryPass, HistoryScheduler};
 
 use crate::{
@@ -26,14 +27,20 @@ use std::{
 
 mod archive;
 mod cache;
+mod hyperliquid;
 mod official;
 mod providers;
+mod public_history;
 mod publication;
 mod queue;
 mod reconstruct;
+pub(crate) mod repair;
+mod status;
 use crate::exchanges::okx::contract_size;
 use archive::decode;
-use cache::{cache_path, cached_contract_size, save_cache};
+#[cfg(test)]
+use cache::save_cache;
+use cache::{cache_path, cached_contract_size};
 #[cfg(test)]
 use providers::download;
 use publication::Publication;
@@ -69,6 +76,13 @@ struct Source {
     kind: Kind,
 }
 impl Source {
+    fn hyperliquid_perp(self) -> bool {
+        self.venue == Venue::Hyperliquid as usize && !self.spot && self.kind == Kind::Trades
+    }
+
+    fn live_only(self) -> bool {
+        self.venue == Venue::Coinbase as usize && matches!(self.kind, Kind::Oi | Kind::Funding)
+    }
     fn has_official_trades(self) -> bool {
         self.kind == Kind::Trades && matches!(self.venue, 1 | 2)
     }
@@ -81,7 +95,12 @@ impl Source {
             (2, true) => "okx_spot",
             (2, false) => "okx_futures",
             (3, true) => "hyperliquid_spot",
-            _ => "hyperliquid_futures",
+            (3, false) => "hyperliquid_futures",
+            (4, true) => "coinbase_spot",
+            (4, false) => "deribit_linear",
+            (5, true) => "kraken_spot",
+            (5, false) => "kraken_futures",
+            _ => unreachable!("unknown venue"),
         }
     }
     fn symbol(self, instrument: Instrument) -> &'static str {
@@ -90,6 +109,10 @@ impl Source {
             (2, false) => instrument.okx_perp(),
             (3, true) => instrument.hyperliquid_spot_archive(),
             (3, false) => instrument.base(),
+            (4, true) => instrument.coinbase_spot(),
+            (4, false) => instrument.deribit_perp(),
+            (5, true) => instrument.kraken_spot(),
+            (5, false) => instrument.kraken_perp(),
             _ => instrument.symbol(),
         }
     }
@@ -109,32 +132,35 @@ impl Source {
         }
     }
 }
-fn sources() -> Vec<Source> {
-    let mut result = Vec::new();
-    for venue in 0..4 {
-        for spot in [false, true] {
-            result.push(Source {
-                venue,
-                spot,
-                kind: Kind::Trades,
-            });
+fn sources() -> &'static [Source] {
+    static SOURCES: std::sync::OnceLock<Vec<Source>> = std::sync::OnceLock::new();
+    SOURCES.get_or_init(|| {
+        let mut result = Vec::new();
+        for venue in 0..VENUES {
+            for spot in [false, true] {
+                result.push(Source {
+                    venue,
+                    spot,
+                    kind: Kind::Trades,
+                });
+            }
+            for kind in [Kind::Oi, Kind::Funding] {
+                result.push(Source {
+                    venue,
+                    spot: false,
+                    kind,
+                });
+            }
+            if venue < 3 {
+                result.push(Source {
+                    venue,
+                    spot: false,
+                    kind: Kind::Retired,
+                });
+            }
         }
-        for kind in [Kind::Oi, Kind::Funding] {
-            result.push(Source {
-                venue,
-                spot: false,
-                kind,
-            });
-        }
-        if venue < 3 {
-            result.push(Source {
-                venue,
-                spot: false,
-                kind: Kind::Retired,
-            });
-        }
-    }
-    result
+        result
+    })
 }
 
 fn source_start(now: u64, kind: Kind) -> u64 {
@@ -159,6 +185,11 @@ struct Funding {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Minute {
+    // Omitted on old and complete records to preserve existing content fingerprints.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    incomplete_trades: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    journal_trades: bool,
     #[serde(default)]
     trade_count: Option<u64>,
     #[serde(default)]
@@ -196,6 +227,10 @@ enum Provider {
     BybitArchive,
     OkxArchive,
     CryptoHftData,
+    HyperliquidCheckedArchive,
+    CoinbaseRest,
+    DeribitRest,
+    KrakenRest,
 }
 
 pub(crate) async fn run(ctx: Arc<MarketContext>, scheduler: HistoryScheduler) {
@@ -232,12 +267,13 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
         ) && row.trade_delta.is_some_and(|d| {
             d.complete
                 && d.finalized
-                && d.coverage_mask == u8::MAX
+                && d.coverage_mask == crate::domain::Venue::TRADE_MASK
                 && d.trade_count.is_some()
                 && d.perp_volume.is_some()
                 && d.spot_volume.is_some()
         }) && row.provenance.open_interest.is_available()
             && row.funding.funding_rate.is_some()
+            && row.funding.funding_venues == Venue::MASK
         {
             *local_hours
                 .entry(row.candle_open_time_secs * 1_000 / HOUR * HOUR)
@@ -296,6 +332,7 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
     let mut queue = queue::WorkQueue::default();
     let mut provider = providers::Downloader::default();
     let mut unresolved = BTreeSet::new();
+    let mut reporter = status::Reporter::default();
     loop {
         let slot = pass.acquire().await;
         let now = Utc::now().timestamp_millis() as u64;
@@ -322,29 +359,41 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
         };
         let start = source_start(now, Kind::Trades);
         let end = queue::end(now);
-        files.retain(|(hour, _), _| *hour >= start);
         let cache_directory = directory.clone();
         let existing = files.keys().copied().collect();
-        match tokio::task::spawn_blocking(move || {
+        let cached = match tokio::task::spawn_blocking(move || {
+            if let Err(error) = cache::prune(&cache_directory, now) {
+                tracing::warn!(%error, "could not prune expired indicator summaries");
+            }
             cache::read_available(&cache_directory, start, end, unit, &existing)
         })
         .await
         {
-            Ok(cached) => files.extend(cached),
-            Err(error) => tracing::warn!(%error, "archive cache scan failed"),
-        }
+            Ok(cached) => cached,
+            Err(error) => {
+                tracing::warn!(%error, "archive cache scan failed");
+                BTreeMap::new()
+            }
+        };
         let sources = sources();
-        files.retain(|(hour, index), _| *hour >= source_start(now, sources[*index].kind));
-        publication.refresh(&ctx, &mut files, start..end).await;
+        // A validated file discovered on disk also resolves an earlier missing request.
+        for key in cached.keys() {
+            unresolved.remove(key);
+        }
+        let mut batch = status::BatchStats {
+            loaded_from_cache: publication.apply_cache_scan(&mut files, cached, now),
+            ..Default::default()
+        };
+        batch.publication(publication.refresh(&ctx, &mut files, start..end).await);
         let local_hours = complete_local_hours(&ctx.state.buffer.lock().await.get_all_data());
-        tracing::info!(
-            event = "history.started", symbol = %ctx.binance.symbol,
-            cached_files = files.len(),
-            "chart backfill started; live collection continues"
+        reporter.publish(
+            &ctx,
+            now,
+            files.len(),
+            &status::Coverage::inspect(now, &files, &local_hours, &unresolved),
+            &batch,
         );
         let mut failures = SourceFailures::new(sources.len());
-        let mut failed_requests = 0;
-        let mut missing_archives = 0;
         drop(slot);
         for _ in 0..128 {
             // Recompute eligibility after every request; a new recoverable hour
@@ -373,6 +422,37 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
                     .ok_or_else(|| {
                         "official refresh unavailable; retaining previous cache".to_string()
                     })
+            } else if failures.can_attempt(index)
+                && spec.hyperliquid_perp()
+                && files
+                    .get(&(hour, index))
+                    .is_some_and(|f| f.provider != Provider::HyperliquidCheckedArchive)
+            {
+                provider
+                    .hyperliquid_perp(
+                        &client,
+                        index,
+                        hour,
+                        ctx.binance.instrument(),
+                        files.get(&(hour, index)).cloned(),
+                        Some(&pass),
+                    )
+                    .await
+            } else if failures.can_attempt(index)
+                && spec.kind == Kind::Trades
+                && !spec.spot
+                && files
+                    .get(&(hour, index))
+                    .is_some_and(|f| f.provider == Provider::KrakenRest)
+            {
+                public_history::download(
+                    &client,
+                    index,
+                    hour,
+                    ctx.binance.instrument(),
+                    Some(&pass),
+                )
+                .await
             } else if failures.can_attempt(index) {
                 provider
                     .download(
@@ -406,52 +486,56 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
             };
             match result {
                 Ok(Some(mut summary)) => {
-                    let changed = match summary.revalidate(files.get(&(hour, index)), now) {
-                        Ok(changed) => changed,
-                        Err(error) => {
-                            failed_requests += 1;
-                            tracing::warn!(%error, hour, index, "cache refresh rejected; retaining previous inputs");
-                            continue;
+                    let old = files.get(&(hour, index));
+                    if spec.hyperliquid_perp() {
+                        if let Some(prior) =
+                            old.filter(|f| f.provider == Provider::HyperliquidCheckedArchive)
+                        {
+                            provider
+                                .hyperliquid
+                                .restore_verified(&mut summary, &prior.minutes);
                         }
-                    };
+                    }
+                    let existed = old.is_some();
+                    let expected = old.map(FileSummary::revision);
                     failures.record(index, true);
                     let path = cache_path(&directory, hour, index);
-                    let saved = tokio::task::spawn_blocking(move || {
-                        let result = save_cache(&path, &summary);
-                        (summary, result)
+                    let result = tokio::task::spawn_blocking(move || {
+                        cache::commit(&path, summary, expected, true)
                     })
-                    .await;
-                    let (summary, result) = match saved {
-                        Ok(saved) => saved,
-                        Err(error) => {
-                            tracing::warn!(%error, "archive cache writer failed");
-                            continue;
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+                    let (summary, changed) = match result {
+                        Ok(saved) => {
+                            ctx.health.update_component(
+                                "archive_cache",
+                                crate::health::HealthStatus::Healthy,
+                                None,
+                            );
+                            saved
                         }
-                    };
-                    match result {
-                        Ok(()) => ctx.health.update_component(
-                            "archive_cache",
-                            crate::health::HealthStatus::Healthy,
-                            None,
-                        ),
                         Err(error) => {
-                            tracing::warn!(%error, "cannot persist archive summary");
+                            batch.failed_cache_writes += 1;
+                            tracing::warn!(%error, hour, index, "archive commit failed; retaining previous inputs");
                             ctx.health.update_component(
                                 "archive_cache",
                                 crate::health::HealthStatus::Unhealthy,
                                 Some(error),
                             );
+                            continue;
                         }
-                    }
+                    };
                     unresolved.remove(&(hour, index));
                     files.insert((hour, index), summary);
+                    batch.validated(existed, changed);
                     if changed {
-                        publication.changed(hour);
+                        publication.changed(hour, spec);
                     }
                 }
                 Ok(None) => {
                     failures.record(index, true);
-                    missing_archives += 1;
+                    batch.missing_responses += 1;
                     metrics::counter!("indicator_backfill_missing_archives_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
                     tracing::debug!(
                         symbol = %ctx.binance.symbol,
@@ -463,7 +547,7 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
                 }
                 Err(error) => {
                     failures.record(index, false);
-                    failed_requests += 1;
+                    batch.failed_requests += 1;
                     metrics::counter!("indicator_backfill_failures_total", "symbol" => ctx.binance.symbol.clone(), "source" => spec.exchange(), "kind" => spec.name()).increment(1);
                     tracing::warn!(symbol = %ctx.binance.symbol, %error, hour, source = spec.exchange(), kind = spec.name(), "archive download failed or data rejected; leaving a gap");
                     if !failures.can_attempt(index) {
@@ -473,13 +557,15 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
             }
             if publication.due() {
                 let _slot = pass.acquire().await;
-                publication
-                    .refresh(
-                        &ctx,
-                        &mut files,
-                        source_start(now, Kind::Trades)..queue::end(now),
-                    )
-                    .await;
+                batch.publication(
+                    publication
+                        .refresh(
+                            &ctx,
+                            &mut files,
+                            source_start(now, Kind::Trades)..queue::end(now),
+                        )
+                        .await,
+                );
             }
         }
         let now = Utc::now().timestamp_millis() as u64;
@@ -487,16 +573,14 @@ async fn worker(ctx: Arc<MarketContext>, pass: HistoryPass) {
         let end = queue::end(now);
         if publication.pending() {
             let _slot = pass.acquire().await;
-            publication.refresh(&ctx, &mut files, start..end).await;
+            batch.publication(publication.refresh(&ctx, &mut files, start..end).await);
         }
-        tracing::info!(event = "history.pass_completed", symbol = %ctx.binance.symbol, cached_files = files.len(), missing_archives, failed_requests, retry_secs = 30, "chart backfill pass completed");
-        unresolved.retain(|(hour, index)| *hour >= source_start(now, sources[*index].kind));
-        let complete = unresolved.is_empty() && queue.next(now, &files, &local_hours).is_none();
-        ctx.health.update_component_with_metrics("indicator_backfill",
-            if complete { crate::health::HealthStatus::Healthy } else { crate::health::HealthStatus::Degraded },
-            Some(if complete { "archive pass complete; available history published" } else { "some archives missing, failed or rejected; retry scheduled" }.into()),
-            Some(serde_json::json!({"cached_files": files.len(), "missing_archives": missing_archives, "failed_requests": failed_requests, "range_start_ms": start, "range_end_ms": end})),
-        );
+        let local_hours = complete_local_hours(&ctx.state.buffer.lock().await.get_all_data());
+        unresolved
+            .retain(|(hour, index)| queue::required(now, *hour, sources[*index], &local_hours));
+        let coverage = status::Coverage::inspect(now, &files, &local_hours, &unresolved);
+        reporter.publish(&ctx, now, files.len(), &coverage, &batch);
+        batch.log(&ctx, &coverage);
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }

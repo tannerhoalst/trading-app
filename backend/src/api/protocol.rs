@@ -12,6 +12,8 @@ pub(crate) struct ChartMinute {
     candle_open_time: UnixMillis,
     current_time: UnixMillis,
     candle: Candle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    perp_bands: Option<Box<crate::domain::PerpBandMinute>>,
     open_interest: f64,
     open_interest_ohlc: Option<OpenInterestOhlc>,
     trade_delta: Option<TradeDelta>,
@@ -25,6 +27,7 @@ impl From<&TotalData> for ChartMinute {
             candle_open_time: UnixSeconds(row.candle_open_time_secs).to_millis(),
             current_time: UnixMillis(row.current_time_ms),
             candle: row.candle.clone(),
+            perp_bands: row.perp_bands.clone(),
             open_interest: row.open_interest,
             open_interest_ohlc: row.open_interest_ohlc,
             trade_delta: row.trade_delta,
@@ -101,7 +104,7 @@ pub enum WebSocketMessage {
     },
 }
 
-pub const WS_SCHEMA_VERSION: u16 = 18;
+pub const WS_SCHEMA_VERSION: u16 = 19;
 
 #[derive(Serialize)]
 struct VersionedMessage<'a> {

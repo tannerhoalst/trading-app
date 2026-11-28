@@ -4,7 +4,7 @@ import { aggregateCandles } from '../../packages/market-features/timeframes.js';
 import { historicalRowToBar } from '../../packages/market-features/protocol.js';
 import { DataSeries } from '../src/lib/chart/core/DataSeries.js';
 import { openInterestCandle } from '../src/lib/indicators/openInterest.js';
-import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
+import { OpenInterestRenderer } from '../src/lib/chart/renderers/OpenInterestRenderer.js';
 
 const bar = (time, ohlc) => ({
 	time,
@@ -83,63 +83,77 @@ test('unverified old candles and missing minutes cannot create extrema in larger
 	assert.equal(historical.openInterestOhlc, null);
 });
 
-test('OI line breaks at missing/unverified samples and remains one physical pixel on HiDPI', () => {
-	const bars = [100, 110, null, 105, 103, 102, 108].map((value, i) =>
-		value === null
-			? { time: i * 60000, openInterest: null }
-			: bar(i * 60000, { open: value, high: value + 100, low: value - 50, close: value })
+test('raw OI trace scales independently, breaks at unavailable closes, and sits between shading and change candles', () => {
+	const bars = [4, -2, 0, null, 8, 4].map((delta, i) =>
+		delta === null
+			? { time: i * 60000 }
+			: bar(i * 60000, { open: 100, high: 110, low: 90, close: 100 + delta })
 	);
 	bars[4].openInterestOhlc.coverage_complete = false;
-	const indicator = new OpenInterestCvdRenderer();
+	bars[0].openInterestZScore = 2;
+	const indicator = new OpenInterestRenderer();
 	const visible = { data: bars, fromIndex: 0 };
-	indicator.setDataSeries({ bars, revision: 1 });
+	indicator.setDataSeries({ bars });
 	indicator.setTimeScale({
+		getBarTotalWidth: () => 20,
 		getVisibleData: () => visible,
-		indexToX: (i) => 10 + i * 20,
-		getBarTotalWidth: () => 20
+		indexToX: (i) => i * 20 + 10,
+		getBarWidth: () => 16
 	});
 	indicator.updateRange();
-	assert.equal(indicator.currentMin, 100);
-	assert.equal(indicator.currentMax, 110);
-	const paths = [];
-	let path = [];
+	const bodies = [];
+	const trace = [];
+	const layers = [];
+	let path;
 	const ctx = {
 		save() {},
 		restore() {},
-		rect() {},
-		clip() {},
-		setLineDash() {},
 		beginPath() {
 			path = [];
 		},
+		rect() {},
+		clip() {},
+		getTransform: () => ({ a: 2 }),
+		createLinearGradient() {
+			return { addColorStop() {} };
+		},
+		setLineDash() {},
 		moveTo(x, y) {
-			path.push([x, y]);
+			path.push(['move', x, y]);
 		},
 		lineTo(x, y) {
-			path.push([x, y]);
-		},
-		getTransform() {
-			return { a: 2 };
-		},
-		fillRect() {
-			assert.fail('No candle bodies or CVD observations in this fixture');
+			path.push(['line', x, y]);
 		},
 		stroke() {
-			assert.equal(this.strokeStyle, '#ffffff');
-			assert.equal(this.lineWidth, 0.5);
-			paths.push(path);
+			if (this.strokeStyle === '#ffffff') {
+				layers.push('trace');
+				assert.equal(this.lineWidth, 0.5);
+				trace.push(...path);
+			}
+		},
+		fillRect(x, y, w, h) {
+			if (typeof this.fillStyle === 'object') layers.push('shading');
+			else {
+				layers.push('candle');
+				bodies.push([this.fillStyle, x, y, w, h]);
+			}
 		}
 	};
+	indicator.renderGuides(ctx, 0, 50, 200, 100);
 	indicator.renderValues(ctx, 0, 50, 200, 100, visible);
-	assert.deepEqual(
-		paths.map((points) => points.map(([x]) => x)),
-		[
-			[10, 30],
-			[110, 130]
-		]
-	);
-	assert.deepEqual(paths[0], [
-		[10, 145],
-		[30, 55]
+	assert.deepEqual(layers, ['shading', 'trace', 'candle', 'candle', 'candle', 'candle']);
+	assert.deepEqual(trace, [
+		['move', 9.75, 55],
+		['line', 10.25, 55],
+		['line', 30, 145],
+		['line', 50, 115],
+		['move', 109.75, 55],
+		['line', 110.25, 55]
+	]);
+	assert.deepEqual(bodies, [
+		['#00cc00', 2, 55, 16, 45],
+		['#ff3333', 22, 100, 16, 22.5],
+		['#999', 42, 99.75, 16, 0.5],
+		['#00cc00', 102, 55, 16, 45]
 	]);
 });

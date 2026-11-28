@@ -1,4 +1,4 @@
-/** Only compare totals sampled with complete coverage of the same four venues. */
+/** Only compare totals sampled with complete coverage of the same six venues. */
 export function openInterestCandle(bar) {
 	const close = bar?.openInterest;
 	if (!Number.isFinite(close) || close <= 0) return null;

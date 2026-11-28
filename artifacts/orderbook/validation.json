@@ -1,0 +1,24 @@
+{
+  "checked_at_utc": "2026-11-09T19:18:06.874960+00:00",
+  "backend_tests": {
+    "passed": 223,
+    "ignored": 4
+  },
+  "frontend_unit_tests": 123,
+  "browser_tests": 30,
+  "clippy": "passed with warnings denied",
+  "rustfmt": "passed",
+  "frontend_lint": "passed",
+  "svelte_check": "0 errors, 0 warnings",
+  "release_build": "passed --locked",
+  "frontend_build": "passed",
+  "decision_replay": {
+    "eligible_live_decisions_replayed": 33,
+    "exact_feature_matches": 33,
+    "artifact_sha256": "b41d891b28132eae5b381f7d5b7be65590b644a2d2fb384606c8fdbfb57c41f6",
+    "cutoff": "captured segment/offset/SHA-256 prefix",
+    "as_of": "original response feature evaluation time",
+    "later_inputs_excluded": true
+  },
+  "limitations": "Short isolated live run and three archive sample hours; no 24-hour production soak or broad load/fault campaign"
+}

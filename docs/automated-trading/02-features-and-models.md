@@ -65,7 +65,7 @@ Prefer stationary changes, ratios, and trailing ranks over raw cumulative levels
 - recent feed delay, depth resync, and staleness flags.
 
 Frontend viewport normalizations must not be copied into the feature store. Recompute all rolling
-statistics with a declared causal window. The current OI background uses a causal 1,440-candle
+statistics with a declared causal window. The Tape Speed background uses a causal 1,440-candle
 cumulative perp-minus-spot z-score, followed by a display-only opacity transform with a +/-1
 quiet region. Keep raw deltas, the z-score, and rendering opacity distinct; opacity is not a
 probability. See the [indicator definition](../indicators.md#aggregate-cvd).

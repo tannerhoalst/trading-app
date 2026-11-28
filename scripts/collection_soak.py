@@ -217,7 +217,7 @@ def main():
     parser.add_argument('--metrics', default='http://127.0.0.1:9090/metrics')
     parser.add_argument('--seconds', type=int, default=600)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--features', action='store_true', default=True, help='Compatibility flag: source, publication and all 16 feed checks are always enabled')
+    parser.add_argument('--features', action='store_true', default=True, help='Compatibility flag: source, publication and all required feed checks are always enabled')
     parser.add_argument('--require-eligible', action='store_true', help='Additionally require complete coverage and feature warmup in every sample; implies --features')
     parser.add_argument('--backend-pid', type=int, help='Pin the collector process and immutable binary')
     args = parser.parse_args()

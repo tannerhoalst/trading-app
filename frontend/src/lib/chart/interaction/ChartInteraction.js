@@ -83,6 +83,7 @@ export class ChartInteraction {
 		const rect = this.canvas.getBoundingClientRect();
 		const x = e.clientX - rect.left;
 		const y = e.clientY - rect.top;
+		this.canvas.title = this.chartRenderer.getBookTooltip?.(x, y) ?? '';
 
 		if (this.isPanning && this.chartRenderer?.timeScale) {
 			// Calculate delta and pan

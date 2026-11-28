@@ -83,9 +83,9 @@ async fn minute_commit_fences_raw_inputs_and_restored_copy_is_identical() {
     let before = as_of(research.minutes.directory(), "BTCUSDT", u64::MAX, sequence).unwrap();
     drop(research);
     for name in ["events", "minutes"] {
-        let destination = restored.path().join("research").join(name);
+        let destination = restored.path().join("research/six-venues").join(name);
         std::fs::create_dir_all(&destination).unwrap();
-        for path in journal::segments(&dir.path().join("research").join(name)).unwrap() {
+        for path in journal::segments(&dir.path().join("research/six-venues").join(name)).unwrap() {
             std::fs::copy(&path, destination.join(path.file_name().unwrap())).unwrap();
         }
     }

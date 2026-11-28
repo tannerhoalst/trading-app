@@ -1,5 +1,5 @@
+import { AGGREGATE_VENUES, FULL_VENUE_MASK, TIMEFRAMES } from "./contract.js";
 import { openInterestCandle } from "./openInterest.js";
-import { TIMEFRAMES } from "./contract.js";
 export { TIMEFRAMES, DEFAULT_TIMEFRAME } from "./contract.js";
 
 export function getIntervalStart(timestamp, timeframe) {
@@ -10,6 +10,56 @@ export function getIntervalStart(timestamp, timeframe) {
 		TIMEFRAMES[timeframe] *
 		1000
 	);
+}
+
+// A timeframe high/low is an extreme within each venue. Combining minute-level
+// composite highs first would give a different result when venue peaks do not coincide.
+function addPerpMinute(state, minute) {
+	const certified = minute?.certified ?? 0;
+	state.bandCertified &&= certified === FULL_VENUE_MASK;
+	for (let i = 0; i < AGGREGATE_VENUES.length; i++) {
+		const source = minute?.venues?.[i];
+		if (!source) {
+			if (!(certified & (1 << i))) state.bandAvailable = false;
+			continue;
+		}
+		const { high, low, close, volume } = source;
+		if (
+			![high, low, close, volume].every(Number.isFinite) ||
+			low <= 0 ||
+			low > close ||
+			high < close ||
+			volume <= 0
+		) {
+			state.bandAvailable = false;
+			continue;
+		}
+		const prior = state.venueBands[i];
+		if (prior) {
+			prior.high = Math.max(prior.high, high);
+			prior.low = Math.min(prior.low, low);
+			prior.close = close;
+			prior.volume += volume;
+		} else state.venueBands[i] = { high, low, close, volume };
+	}
+}
+
+function compositePerpCandle(state) {
+	if (!state.bandAvailable) return null;
+	let high = 0,
+		low = 0,
+		close = 0,
+		volume = 0;
+	for (const venue of state.venueBands) {
+		if (!venue) continue;
+		high += venue.high * venue.volume;
+		low += venue.low * venue.volume;
+		close += venue.close * venue.volume;
+		volume += venue.volume;
+	}
+	return volume > 0
+		? { high: high / volume, low: low / volume, close: close / volume, volume }
+		: null;
 }
 
 /** Completeness describes expected minute observations, independently of bucket arrival order. */
@@ -49,7 +99,11 @@ export function aggregateCandles(
 				continuous: candle.time === time,
 				oiComplete: true,
 				fundingComplete: true,
+				venueBands: [],
+				bandCertified: true,
+				bandAvailable: true,
 			};
+			delete state.bar.perpBandMinute;
 			delete state.bar.perpCvd;
 			delete state.bar.spotCvd;
 			state.bar.perpDelta ??= null;
@@ -92,12 +146,14 @@ export function aggregateCandles(
 			bar.fundingRate = candle.fundingRate ?? null;
 			bar.fundingVenues = candle.fundingVenues ?? 0;
 		}
+		addPerpMinute(state, candle.perpBandMinute);
 		state.count++;
 		state.continuous &&= candle.time === state.last + 60000;
 		state.last = candle.time;
 		state.oiComplete &&= oi !== null;
 		state.fundingComplete &&=
-			Number.isFinite(candle.fundingRate) && candle.fundingVenues === 15;
+			Number.isFinite(candle.fundingRate) &&
+			candle.fundingVenues === FULL_VENUE_MASK;
 	}
 	const latest = Math.max(...grouped.keys());
 	return [...grouped.values()].map((state) => {
@@ -116,8 +172,15 @@ export function aggregateCandles(
 			fundingComplete: complete && state.fundingComplete,
 		};
 		bar.closed = closed;
+		bar.bandInput =
+			state.continuous && (!closed || (complete && state.bandCertified))
+				? compositePerpCandle(state)
+				: null;
 		bar.bandInputPartial =
-			!!bar.bandInputPartial || !state.continuous || (closed && !complete);
+			!state.bandCertified ||
+			!!bar.bandInputPartial ||
+			!state.continuous ||
+			(closed && !complete);
 		bar.deltaComplete = bar.deltaComplete === true && complete;
 		if (!state.continuous || (closed && !complete)) {
 			bar.perpVolume = null;

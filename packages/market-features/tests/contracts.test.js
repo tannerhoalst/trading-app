@@ -6,8 +6,8 @@ import { chartFeatures } from '../chart.js';
 import { WINDOW_POLICY, REQUIRED_FEEDS } from '../contract.js';
 import { eligibility } from '../eligibility.js';
 import { encodeChartBar, decodeChartBar } from '../wire.js';
-const minute = i => ({time:i*60000,open:100,high:100,low:100,close:100,volume:1,perpDelta:10,spotDelta:5,perpVolume:20,spotVolume:10,deltaComplete:true,deltaFinalized:true,tradeCoverageMask:255});
-const row = i => ({candle_open_time:i*60,candle:{open:100,high:100,low:100,close:100,volume:1},trade_delta:{perp:10,spot:5,perp_volume:20,spot_volume:10,complete:true,finalized:true,coverage_mask:255}});
+const minute = i => ({time:i*60000,open:100,high:100,low:100,close:100,volume:1,perpDelta:10,spotDelta:5,perpVolume:20,spotVolume:10,deltaComplete:true,deltaFinalized:true,tradeCoverageMask:4095});
+const row = i => ({candle_open_time:i*60,candle:{open:100,high:100,low:100,close:100,volume:1},trade_delta:{perp:10,spot:5,perp_volume:20,spot_volume:10,complete:true,finalized:true,coverage_mask:4095}});
 const snapshot = (rows, at) => ({schema_version:2,feature_schema_version:2,symbol:'BTCUSDT',as_of_ms:at,available_through_ms:at,through_sequence:0,journal_hash:'',rows});
 test('time closure detects trailing, leading, interior and duplicate minute observations',()=>{
     for(const ids of [[0,1,2,3],[1,2,3,4],[0,1,3,4]]) {
@@ -32,7 +32,7 @@ test('live, replay and oversized constructor inputs enforce identical versioned 
 });
 test('stale data stays ineligible when recomputed now; no feed or coverage assumption is optimistic',()=>{
     const cutoff=1000000000;
-    const bars=Array.from({length:1440},(_,i)=>({time:cutoff-(1440-i)*60000,coverage:{priceComplete:true,openInterestComplete:true,fundingComplete:true},deltaComplete:true,deltaFinalized:true,tradeCoverageMask:255,rollingBands:{sampleCount:1440,partial:false},rollingCvd:{sampleCount:1440,partial:false}}));
+    const bars=Array.from({length:1440},(_,i)=>({time:cutoff-(1440-i)*60000,coverage:{priceComplete:true,openInterestComplete:true,fundingComplete:true},deltaComplete:true,deltaFinalized:true,tradeCoverageMask:4095,rollingBands:{sampleCount:1440,partial:false},rollingCvd:{sampleCount:1440,partial:false}}));
     const feeds=REQUIRED_FEEDS.map(key=>({key,received_at_ms:cutoff,connected:true}));
     const input={bars,timeframe:'1m',cutoffMs:cutoff,latestMinuteMs:cutoff-60000,feeds};
     assert.equal(eligibility(input).eligible_for_decision,true);
@@ -49,7 +49,7 @@ test('display projection preserves chart values and sharply bounds the full minu
     const encoded=frame.bars.map(encodeChartBar);
     const decoded=decodeChartBar(encoded.at(-1));
     assert.deepEqual(decoded.rollingBands,frame.bars.at(-1).rollingBands);
-    assert.deepEqual(decoded.sequentialVwap,frame.bars.at(-1).sequentialVwap);
+    assert.equal(Object.hasOwn(decoded, "sequentialVwap"), false);
     assert.equal(decoded.rollingCvd.score,frame.bars.at(-1).rollingCvd.score);
     assert.ok(Buffer.byteLength(JSON.stringify({...frame,bars:encoded}))<8*1024*1024);
 });
@@ -65,4 +65,16 @@ test('large certified batches coalesce repeated minute revisions without publish
     assert.throws(()=>engine.decision(),/commit marker/);
     engine.apply({schema_version:2,symbol:'BTCUSDT',sequence:1001,previous_hash:'1000',checksum:'commit',durable_at_ms:180000,event:{kind:'commit',through_sequence:1000,through_hash:'1000',durable_at_ms:180000}});
     assert.equal(engine.decision(undefined,'1m').bars[0].close,1000);
+});
+
+test('legacy trade and funding masks retain their partial coverage', async () => {
+    const { tradeDeltaToBar } = await import('../rollingCvd.js');
+    const oldDelta = { ...row(0).trade_delta, coverage_mask: 255 };
+    const bar = tradeDeltaToBar(oldDelta, 0);
+    assert.equal(bar.tradeCoverageMask, 255);
+    assert.equal(bar.deltaComplete, false);
+    const oldMinute = { ...minute(0), fundingRate: 0.0001, fundingVenues: 15 };
+    assert.equal(aggregateCandles([oldMinute], '1m', 60000)[0].coverage.fundingComplete, false);
+    const complete = { ...oldMinute, fundingVenues: 63 };
+    assert.equal(aggregateCandles([complete], '1m', 60000)[0].coverage.fundingComplete, true);
 });

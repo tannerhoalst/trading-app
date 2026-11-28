@@ -90,3 +90,58 @@ fn live_adapters_retain_identities_execution_counts_and_reject_unknown_sides() {
     let parsed = hyperliquid::parse_hyperliquid(instrument, &hl, "@142");
     assert_eq!(parsed.trades[0].id.as_deref(), Some("1790812800000:456"));
 }
+
+#[test]
+fn coinbase_and_kraken_report_signed_base_trades_and_relative_funding() {
+    use super::{coinbase, kraken};
+    use crate::domain::MarketKind;
+    let market = Instrument::Ethena;
+    let time = "2026-11-26T17:34:40.849054727Z";
+    let mut trade = json!({"type":"match","product_id":"ENA-USD","side":"sell","trade_id":51,"time":time,"size":"2.5","price":".1"});
+    let spot = coinbase::spot(market, &trade).trades.remove(0);
+    assert!(spot.is_buy);
+    assert_eq!(spot.quantity_base, 2.5);
+    trade["type"] = "last_match".into();
+    assert!(coinbase::spot(market, &trade).trades.is_empty());
+    let contract = market.deribit_perp();
+    let ticker = json!({"instrument_name":contract,"timestamp":1000,"state":"open","open_interest":125.5,"mark_price":0.1,"current_funding":-0.0001});
+    let updates = coinbase::perp(
+        market,
+        &json!({"params":{"channel":format!("ticker.{contract}.100ms"),"data":ticker}}),
+    );
+    assert_eq!(updates.open_interest[0].1, 125.5);
+    assert_eq!(
+        coinbase::funding(market, &json!({"result":ticker}))
+            .unwrap()
+            .rate_8h,
+        -0.0001
+    );
+    let row = json!({"instrument_name":contract,"timestamp":1000,"direction":"sell","price":0.1,"amount":500.0,"contracts":100,"trade_id":"USDC-9","trade_seq":10});
+    let perp = coinbase::perp(
+        market,
+        &json!({"params":{"channel":format!("trades.{contract}.100ms"),"data":[row]}}),
+    )
+    .trades
+    .remove(0);
+    assert!(!perp.is_buy);
+    assert_eq!(perp.quantity_base, 500.0);
+    for (kind, symbol) in [
+        (MarketKind::Spot, "ENA/USD"),
+        (MarketKind::Perpetual, "PF_ENAUSD"),
+    ] {
+        let msg = json!({"channel":"trade","type":"update","data":[{"symbol":symbol,"qty":1.5,"price":0.1,"trade_id":123,"side":"buy","timestamp":time}]});
+        let trade = kraken::trades(market, &msg, kind).trades.remove(0);
+        assert_eq!(trade.market, kind);
+        assert!(trade.is_buy);
+        assert_eq!(trade.quantity_base, 1.5);
+        assert!(kraken::trades(Instrument::Bitcoin, &msg, kind)
+            .trades
+            .is_empty());
+    }
+    let (updates, funding) = kraken::ticker(
+        market,
+        &json!({"result":"success","serverTime":time,"ticker":{"symbol":"PF_ENAUSD","markPrice":0.1,"openInterest":30,"fundingRatePrediction":1,"relativeFundingRatePrediction":0.01,"relativeFundingRate":-0.0001}}),
+    );
+    assert_eq!(updates.open_interest[0].1, 30.0);
+    assert_eq!(funding.unwrap().rate_8h, -0.0008);
+}

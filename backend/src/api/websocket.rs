@@ -19,6 +19,7 @@ use tracing::{error, info, warn};
 pub struct AppState {
     pub symbol: String,
     pub features: crate::features::FeatureHub,
+    pub orderbook: crate::orderbook::Hub,
     pub tx: broadcast::Sender<String>,
     pub open_interest_profile: Arc<Mutex<OpenInterestProfile>>,
     pub shutdown_rx: watch::Receiver<bool>,
@@ -142,6 +143,8 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
         "timestamp_unit": "milliseconds",
         "feature_schema_version": crate::research::FEATURE_SCHEMA,
         "feature_stream_schema": 2,
+        "compact_feature_overlays": true,
+        "orderbook_schema": crate::orderbook::engine::SCHEMA,
         "feature_artifact_sha256": crate::research::feature_hash(),
         "base_asset": crate::domain::Instrument::from_symbol(&state.symbol).map(|market| market.base()),
         "price_decimals": crate::domain::Instrument::from_symbol(&state.symbol).map(|market| market.price_decimals())
@@ -169,6 +172,11 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
         .expect("default feature timeframe");
     let mut subscription_id = None;
     let mut delivered = None;
+    let mut compact_overlays = false;
+    let mut book_subscription = None;
+    let mut book_cursor = None;
+    let mut book_tick = tokio::time::interval(Duration::from_secs(1));
+    book_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             incoming = socket.recv() => {
@@ -181,10 +189,25 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
                         features.mark_changed();
                         subscription_id = Some(command.subscription_id);
                         delivered = None;
+                        compact_overlays = command.compact_overlays;
+                        book_subscription = command.orderbook.then_some((command.timeframe, command.subscription_id));
+                        book_cursor = None;
                     }
                     None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
                     _ => {}
                 }
+            }
+            _ = book_tick.tick(), if book_subscription.is_some() => {
+                let (timeframe,id) = book_subscription.as_ref().unwrap();
+                let interval = match timeframe.as_str() {"1m"=>60_000,"5m"=>300_000,"15m"=>900_000,"30m"=>1_800_000,"1h"=>3_600_000,"4h"=>14_400_000,_=>86_400_000};
+                let (epoch,revision,from) = book_cursor.clone().map_or((None,None,None), |(e,r,t): (String,u64,u64)| (Some(e),Some(r),Some(t.saturating_sub(interval))));
+                let q=crate::orderbook::Query {timeframe:timeframe.clone(),from,epoch,revision,decision:false};
+                let (_,mut message)=crate::orderbook::publication(&state.orderbook,&q,interval);
+                book_cursor=Some((message["epoch"].as_str().unwrap().to_owned(),message["revision"].as_u64().unwrap(),message["features"]["input_received_ms"].as_u64().unwrap()));
+                message["type"]="orderbook_features".into();
+                message["schema_version"]=WS_SCHEMA_VERSION.into();
+                message["subscription_id"]=(*id).into();
+                if send_with_timeout(&mut socket,message.to_string()).await.is_err() {break;}
             }
             result = shutdown_rx.changed() => {
                 if result.is_err() || *shutdown_rx.borrow() { break; }
@@ -195,9 +218,15 @@ async fn handle_connection(mut socket: WebSocket, state: AppState, available_sym
                 let id = subscription_id.unwrap();
                 let message = match publication.filter(|p| p.is_fresh()) {
                     Some(publication) => {
-                        let text = publication.message_since(delivered);
-                        delivered = Some(publication.revision);
-                        format!("{{\"subscription_id\":{id},{}", &text[1..])
+                        let previous = delivered.replace(publication.revision);
+                        // Snapshot serialization on reconnect can span several MB. Keep it off the async collector threads.
+                        match tokio::task::spawn_blocking(move || {
+                            let text = publication.message_since(previous, compact_overlays);
+                            format!("{{\"subscription_id\":{id},{}", &text[1..])
+                        }).await {
+                            Ok(message) => message,
+                            Err(_) => break,
+                        }
                     }
                     None => {
                         delivered = None;
@@ -234,6 +263,10 @@ struct FeatureSubscription {
     kind: String,
     timeframe: String,
     subscription_id: u64,
+    #[serde(default)]
+    orderbook: bool,
+    #[serde(default)]
+    compact_overlays: bool,
 }
 
 async fn send_with_timeout(socket: &mut WebSocket, message: String) -> Result<(), ()> {
@@ -379,6 +412,7 @@ mod tests {
         let state = AppState {
             symbol: "BTCUSDT".into(),
             features: ctx.state.research.features.clone(),
+            orderbook: ctx.state.orderbook.clone(),
             tx: tx.clone(),
             open_interest_profile: ctx.state.open_interest_profile.clone(),
             shutdown_rx: ctx.session.shutdown_rx.clone(),
@@ -433,7 +467,7 @@ mod tests {
         .to_json()
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["schema_version"], 18);
+        assert_eq!(value["schema_version"], 19);
         assert_eq!(value["type"], "cvd");
     }
 }

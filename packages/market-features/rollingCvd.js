@@ -1,3 +1,5 @@
+import { FULL_TRADE_MASK } from "./contract.js";
+import { rollingDistribution } from "./rollingDistribution.js";
 export const CVD_WINDOW_BARS = 1440;
 export { TRADE_DELTA_FIELDS } from "./contract.js";
 
@@ -21,11 +23,15 @@ export function tradeDeltaToBar(delta, time) {
 			delta.spot_volume >= Math.abs(delta.spot)
 				? delta.spot_volume
 				: null,
-		deltaComplete: available && delta.complete === true,
+		deltaComplete:
+			available &&
+			delta.complete === true &&
+			delta.finalized === true &&
+			delta.coverage_mask === FULL_TRADE_MASK,
 		tradeCoverageMask:
 			Number.isInteger(delta?.coverage_mask) &&
 			delta.coverage_mask >= 0 &&
-			delta.coverage_mask <= 255
+			delta.coverage_mask <= FULL_TRADE_MASK
 				? delta.coverage_mask
 				: 0,
 		deltaFinalized: delta?.finalized === true,
@@ -41,111 +47,58 @@ export function tradeDeltaToBar(delta, time) {
  * missing pairs stay unavailable and partial history is usable immediately.
  */
 export function rollingCvd(bars, windowBars = CVD_WINDOW_BARS) {
+	const update = cvdSeries(windowBars);
+	return bars.map((_, index) => update(bars, index));
+}
+
+export function cvdSeries(windowBars = CVD_WINDOW_BARS, revisable = false) {
 	if (!Number.isInteger(windowBars) || windowBars < 2)
 		throw new Error("CVD lookback must be an integer of at least two candles");
 	let spotCvd = 0;
 	let perpCvd = 0;
-	const raw = [];
-	const minimum = [];
-	const maximum = [];
-	let minHead = 0;
-	let maxHead = 0;
-	let sampleCount = 0;
-	let mean = 0;
-	let m2 = 0;
+	const observe = rollingDistribution(windowBars, revisable);
 	let incompleteCount = 0;
-	const results = [];
-	for (let index = 0; index < bars.length; index++) {
+	const prefix = [];
+	let next = 0;
+	return (bars, index) => {
+		if (index !== next) {
+			[spotCvd, perpCvd, incompleteCount] = index ? prefix[index - 1] : [0, 0, 0];
+		}
+		next = index + 1;
 		const bar = bars[index];
 		const available =
 			Number.isFinite(bar.spotDelta) && Number.isFinite(bar.perpDelta);
 		if (available) {
 			spotCvd += bar.spotDelta;
 			perpCvd += bar.perpDelta;
-		}
-		const difference = available ? perpCvd - spotCvd : null;
-		raw.push(difference);
-		const cutoff = index - windowBars;
-		let rebuildMoments = index % windowBars === 0;
-		if (cutoff >= 0 && raw[cutoff] !== null) {
-			const oldM2 = m2;
-			const distance = raw[cutoff] - mean;
-			sampleCount--;
-			if (sampleCount) {
-				mean -= distance / sampleCount;
-				m2 -= distance * (raw[cutoff] - mean);
-				// Rebase after an extreme expires rather than keeping cancellation noise.
-				rebuildMoments ||= oldM2 > 0 && m2 <= oldM2 * 1e-10;
-			} else {
-				mean = 0;
-				m2 = 0;
-			}
-			if (bars[cutoff].deltaComplete !== true) incompleteCount--;
-		}
-		if (available) {
-			sampleCount++;
-			const distance = difference - mean;
-			mean += distance / sampleCount;
-			m2 += distance * (difference - mean);
 			if (bar.deltaComplete !== true) incompleteCount++;
 		}
-		if (rebuildMoments) {
-			mean = 0;
-			m2 = 0;
-			let count = 0;
-			for (let j = Math.max(0, cutoff + 1); j <= index; j++) {
-				if (raw[j] === null) continue;
-				const distance = raw[j] - mean;
-				mean += distance / ++count;
-				m2 += distance * (raw[j] - mean);
-			}
-		}
-		// Expire window observations, never the cumulative sums.
-		while (minHead < minimum.length && minimum[minHead] <= cutoff) minHead++;
-		while (maxHead < maximum.length && maximum[maxHead] <= cutoff) maxHead++;
-		// Exclude the current candle when testing a fresh breakout of this same window.
-		const previousMinD =
-			minHead < minimum.length ? raw[minimum[minHead]] : null;
-		const previousMaxD =
-			maxHead < maximum.length ? raw[maximum[maxHead]] : null;
-		if (available) {
-			while (minimum.length > minHead && raw[minimum.at(-1)] >= difference)
-				minimum.pop();
-			while (maximum.length > maxHead && raw[maximum.at(-1)] <= difference)
-				maximum.pop();
-			minimum.push(index);
-			maximum.push(index);
-		}
-		const minD = minHead < minimum.length ? raw[minimum[minHead]] : null;
-		const maxD = maxHead < maximum.length ? raw[maximum[maxHead]] : null;
-		if (sampleCount && minD === maxD) {
-			mean = minD;
-			m2 = 0;
-		}
-		const meanD = sampleCount ? mean : null;
-		const stdD = sampleCount ? Math.sqrt(Math.max(0, m2) / sampleCount) : null;
-		const zScore = !available
-			? null
-			: stdD > 0
-				? (difference - mean) / stdD
-				: 0;
-		results.push({
+		const expired = bars[index - windowBars];
+		if (
+			Number.isFinite(expired?.spotDelta) &&
+			Number.isFinite(expired?.perpDelta) &&
+			expired.deltaComplete !== true
+		)
+			incompleteCount--;
+		const difference = available ? perpCvd - spotCvd : null;
+		if (revisable) prefix[index] = [spotCvd, perpCvd, incompleteCount];
+		const stats = observe(difference, index);
+		return {
 			time: bar.time,
 			spotCvd,
 			perpCvd,
 			difference,
-			minD,
-			maxD,
-			meanD,
-			stdD,
-			zScore,
-			score: zScore,
-			previousMinD,
-			previousMaxD,
+			minD: stats.min,
+			maxD: stats.max,
+			meanD: stats.average,
+			stdD: stats.std,
+			zScore: stats.zScore,
+			score: stats.zScore,
+			previousMinD: stats.previousMin,
+			previousMaxD: stats.previousMax,
 			windowCount: Math.min(index + 1, windowBars),
-			sampleCount,
-			partial: sampleCount < windowBars || incompleteCount > 0,
-		});
-	}
-	return results;
+			sampleCount: stats.sampleCount,
+			partial: stats.sampleCount < windowBars || incompleteCount > 0,
+		};
+	};
 }

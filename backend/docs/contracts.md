@@ -6,10 +6,13 @@ The endpoint is `/ws?symbol=BTCUSDT`. Schema **17** uses millisecond timestamps 
 coordinated backend/frontend deployment. The `protocol` handshake identifies the symbol and feature
 artifact. Clients then send `subscribe_features` with a supported timeframe and increasing
 `subscription_id`. The server returns `feature_snapshot`, `feature_delta`, or `feature_status`.
+When the handshake advertises `compact_feature_overlays`, a client can subscribe with
+`compact_overlays: true`. A matching delta can then send `overlays_unchanged: true` and omit
+the session range field. The client reuses its validated overlays and advances the revision. Full
+snapshots always include session ranges.
 Profiles (`open_interest_profile`) and maintenance events (`system`) retain their own channel.
 
-Computed bars include OHLCV, OI/funding/trade observations, rolling bands, rolling CVD, and sequential
-VWAP values. Overlay geometry uses indices into exactly that publication's ordered bars. Full
+Computed bars include OHLCV, OI/funding/trade observations, cross-venue perpetual rolling bands and rolling CVD. Overlay geometry uses indices into exactly that publication's ordered bars. Full
 snapshots replace all display state; patches require a matching publisher epoch, artifact and base
 revision. Subscription IDs isolate rapid timeframe changes. A missed watch revision causes the server
 to send a new full snapshot. There is no raw-minute execution or live-precedence merge in the UI.
@@ -41,7 +44,7 @@ at two standard deviations. With `s = max(0, abs(z) - 1)`, opacity is `0.5 * s /
 positive deviations beyond +1 are red and negative deviations below -1 are cyan. The +/-1 region
 is transparent. See [Aggregate CVD](../../docs/indicators.md#aggregate-cvd) for the full display contract.
 
-Weekly CVD counters remain only in schema-7 storage and schema-4 checkpoints; schema 18
+Weekly CVD counters remain only in schema-8 storage and schema-5 checkpoints; schema 19
 never transmits them. Minute deltas are the CVD feature inputs. Missing deltas stay unavailable.
 The dedicated `ChartMinute` DTO separates the wire contract from `TotalData` persistence.
 Stored candle keys are explicitly seconds (`candle_open_time_secs` internally); observation times
@@ -68,12 +71,12 @@ availability timestamp, not retrospective chart state.
 ## Persistence
 
 - Raw Binance spot and perpetual trades use hourly storage partitions.
-- Completed active-indicator rows use `minute_metrics.v7.<session>.jsonl`.
+- Completed active-indicator rows use `minute_metrics.v8.<session>.jsonl`.
 - Earlier aggregate schema versions are retained but excluded: they use different weighting methods or venue sets.
 - Stored `derivatives` fields deserialize into `FundingMetrics`; absent fields default to unavailable.
 - Existing minute files are not rewritten; storage remains schema 7, with the original timestamp units and keys.
 - Corrections append an updated minute; the latest persisted row wins.
-- Weekly cumulative state uses `indicator_state.v4.json`.
+- Weekly cumulative state uses `indicator_state.v5.json`.
 - Persisted live rows take precedence over remotely reconstructed price rows at the same minute.
 
 ## Empty history
@@ -81,7 +84,7 @@ availability timestamp, not retrospective chart state.
 A new WebSocket client always receives the protocol message. The backend sends and logs a historical
 payload only when at least one row exists.
 
-OI candle samples require fresh OI from all four venues. `ohlc.coverage_complete: true` certifies
+OI candle samples require fresh OI from all six venues. `ohlc.coverage_complete: true` certifies
 that every included sample used that complete venue set; samples during incomplete coverage are
 omitted. It does not certify continuous coverage. Minutes without any complete sample are unavailable.
 Legacy OI without this marker is hidden on load without rewriting the saved files.

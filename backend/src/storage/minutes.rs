@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 7;
+pub const MINUTE_ROW_SCHEMA_VERSION: u16 = 8;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct PersistedMinuteRow {
@@ -91,10 +91,11 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
         let mut row = envelope.row;
         // Legacy completeness was inferred from adjacent buckets, not feed coverage.
         if let Some(delta) = &mut row.trade_delta {
-            delta.complete &= delta.coverage_mask == u8::MAX && delta.finalized;
+            delta.complete &=
+                delta.coverage_mask == crate::domain::Venue::TRADE_MASK && delta.finalized;
         }
         // Old extrema may combine totals from different venue sets. Keep the saved file intact,
-        // but do not restore OI that cannot be verified as the same four-venue aggregate.
+        // but do not restore OI that cannot be verified as the same six-venue aggregate.
         if !row
             .open_interest_ohlc
             .is_some_and(|candle| candle.coverage_complete)
@@ -149,6 +150,7 @@ mod tests {
 
     fn row(time: u64, close: f64) -> TotalData {
         TotalData {
+            perp_bands: None,
             candle_checked_at_ms: 0,
             revisions: Default::default(),
             candle_open_time_secs: time,
@@ -211,7 +213,7 @@ mod tests {
         let path = minute_rows_path(directory.path(), session);
         let mut saved = row(session / 1_000, 100.0);
         saved.trade_delta = Some(crate::domain::TradeDelta {
-            coverage_mask: 255,
+            coverage_mask: crate::domain::Venue::TRADE_MASK,
             finalized: true,
             perp: -125.0,
             spot: 50.0,

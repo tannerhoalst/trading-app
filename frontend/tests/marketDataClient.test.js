@@ -7,12 +7,12 @@ import {
 	openInterestProfileMessageToState
 } from '../../packages/market-features/protocol.js';
 
-test('parses schema v18 and rejects malformed or older messages', () => {
-	assert.equal(parseMarketMessage('{"schema_version":18,"type":"protocol"}').type, 'protocol');
+test('parses schema v19 and rejects malformed or older messages', () => {
+	assert.equal(parseMarketMessage('{"schema_version":19,"type":"protocol"}').type, 'protocol');
 	assert.throws(() => parseMarketMessage('{"schema_version":11,"type":"protocol"}'), /Unsupported/);
 	assert.throws(() => parseMarketMessage('{'), /Invalid WebSocket JSON/);
 	assert.throws(() => parseMarketMessage('{"schema_version":9,"type":"candle"}'), /Unsupported/);
-	assert.throws(() => parseMarketMessage('{"schema_version":18}'), /type discriminator/);
+	assert.throws(() => parseMarketMessage('{"schema_version":19}'), /type discriminator/);
 });
 
 test('historical rows expose only active aggregate indicators', () => {
@@ -62,7 +62,7 @@ test('client owns inbound message parsing', () => {
 	});
 	client.connect();
 	FakeWebSocket.instance.onopen();
-	FakeWebSocket.instance.onmessage({ data: '{"schema_version":18,"type":"protocol"}' });
+	FakeWebSocket.instance.onmessage({ data: '{"schema_version":19,"type":"protocol"}' });
 	assert.equal(messages[0].type, 'protocol');
 	client.disconnect();
 });
@@ -133,19 +133,19 @@ test('a market-specific connection rejects the wrong symbol and stale socket eve
 	client.connect();
 	const stale = FakeWebSocket.instance.onmessage;
 	client.connect();
-	stale({ data: JSON.stringify({ type: 'protocol', schema_version: 18, symbol: 'BTCUSDT' }) });
+	stale({ data: JSON.stringify({ type: 'protocol', schema_version: 19, symbol: 'BTCUSDT' }) });
 	assert.equal(errors.length, 0);
 	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
 	assert.equal(messages.length, 0);
 	client.connect();
 	FakeWebSocket.instance.onmessage({
-		data: JSON.stringify({ type: 'protocol', schema_version: 18, symbol: 'BTCUSDT' })
+		data: JSON.stringify({ type: 'protocol', schema_version: 19, symbol: 'BTCUSDT' })
 	});
 	assert.match(errors.at(-1).message, /Expected ENAUSDT/);
 	assert.equal(client.socket, null);
 	client.connect();
 	FakeWebSocket.instance.onmessage({
-		data: JSON.stringify({ type: 'protocol', schema_version: 18, symbol: 'ENAUSDT' })
+		data: JSON.stringify({ type: 'protocol', schema_version: 19, symbol: 'ENAUSDT' })
 	});
 	FakeWebSocket.instance.onmessage({ data: JSON.stringify({ type: 'historical', data: [] }) });
 	assert.equal(messages.length, 2);
@@ -304,7 +304,7 @@ test('a queued inactivity callback cannot close a connection refreshed by a newe
 	const socket = client.socket;
 	socket.onopen();
 	const staleDeadline = timers.callbacks[0];
-	socket.onmessage({ data: JSON.stringify({ type: 'feature_delta', schema_version: 18 }) });
+	socket.onmessage({ data: JSON.stringify({ type: 'feature_delta', schema_version: 19 }) });
 	staleDeadline();
 	assert.equal(client.socket, socket);
 	assert.equal(socket.readyState, FakeWebSocket.OPEN);

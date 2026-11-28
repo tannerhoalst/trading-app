@@ -64,11 +64,13 @@ pub fn export(
     if symbol != "BTCUSDT" || to <= from || to - from > 31 * 86_400_000 {
         return Err("replay requires BTCUSDT and an interval of at most 31 days".into());
     }
-    if !root.join("research/events").is_dir() || !root.join("research/minutes").is_dir() {
+    if !root.join("research/six-venues/events").is_dir()
+        || !root.join("research/six-venues/minutes").is_dir()
+    {
         return Err("replay source journals do not exist".into());
     }
-    let events = journal::Journal::open(root.join("research/events"), symbol)?;
-    let minutes = journal::Journal::open(root.join("research/minutes"), symbol)?;
+    let events = journal::Journal::open(root.join("research/six-venues/events"), symbol)?;
+    let minutes = journal::Journal::open(root.join("research/six-venues/minutes"), symbol)?;
     fs::create_dir_all(output).map_err(|e| e.to_string())?;
     let temporary = output.join(format!(
         ".replay-{}-{}",

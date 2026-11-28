@@ -35,6 +35,30 @@ impl Instrument {
             Self::Ethena => "Ethena",
         }
     }
+    pub const fn coinbase_spot(self) -> &'static str {
+        match self {
+            Self::Bitcoin => "BTC-USD",
+            Self::Ethena => "ENA-USD",
+        }
+    }
+    pub const fn deribit_perp(self) -> &'static str {
+        match self {
+            Self::Bitcoin => "BTC_USDC-PERPETUAL",
+            Self::Ethena => "ENA_USDC-PERPETUAL",
+        }
+    }
+    pub const fn kraken_spot(self) -> &'static str {
+        match self {
+            Self::Bitcoin => "BTC/USD",
+            Self::Ethena => "ENA/USD",
+        }
+    }
+    pub const fn kraken_perp(self) -> &'static str {
+        match self {
+            Self::Bitcoin => "PF_XBTUSD",
+            Self::Ethena => "PF_ENAUSD",
+        }
+    }
     pub const fn okx_spot(self) -> &'static str {
         match self {
             Self::Bitcoin => "BTC-USDT",

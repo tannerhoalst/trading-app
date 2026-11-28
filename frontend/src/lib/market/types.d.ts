@@ -17,6 +17,8 @@ export interface OpenInterestOhlc {
 }
 
 export interface MarketBar extends Candle {
+	closed?: boolean | null;
+	hurstExponent?: number | null;
 	candleRevision?: number;
 	tradeRevision?: number;
 	rollingCvd?: { score: number | null; partial: boolean } | null;
@@ -32,6 +34,7 @@ export interface MarketBar extends Candle {
 		partial: boolean;
 	} | null;
 	openInterest?: number | null;
+	openInterestZScore?: number | null;
 	openInterestOhlc?: OpenInterestOhlc | null;
 	perpDelta?: number | null;
 	spotDelta?: number | null;

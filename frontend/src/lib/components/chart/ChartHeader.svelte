@@ -6,6 +6,10 @@
 	import HeaderButton from './HeaderButton.svelte';
 	import ConnectionStatus from './ConnectionStatus.svelte';
 
+	export let orderBookEnabled = false;
+	export let bookBand = 0;
+	export let bookNormalized = true;
+	export let onOrderBookChange = () => {};
 	export let connectionStatus = 'disconnected';
 	export let reconnectAttempts = 0;
 	export let maxReconnectAttempts = Number.POSITIVE_INFINITY;
@@ -192,6 +196,44 @@
 			</svg>
 		</div>
 		<div slot="menu" class="menu-content settings-menu">
+			<button
+				class="menu-item"
+				aria-pressed={orderBookEnabled}
+				on:click={() => {
+					orderBookEnabled = !orderBookEnabled;
+					onOrderBookChange();
+				}}
+			>
+				<span class="checkbox">{orderBookEnabled ? '[x]' : '[ ]'}</span><span
+					>Order book / order flow</span
+				>
+			</button>
+			{#if orderBookEnabled}
+				<label
+					class="menu-item"
+					title="Binance BTC perpetual. Time-weighted imbalance; missing coverage produces gaps."
+					>Book depth
+					<select
+						bind:value={bookBand}
+						on:change={onOrderBookChange}
+						aria-label="Order book depth band"
+					>
+						<option value={0}>Best quote</option><option value={1}>1 bp</option><option value={2}
+							>5 bp</option
+						><option value={3}>10 bp</option>
+					</select>
+				</label>
+				<label
+					class="menu-item"
+					title="OFI sums atomic message changes within each candle. Normalization divides by time-weighted mean best-quote depth."
+				>
+					<input
+						type="checkbox"
+						bind:checked={bookNormalized}
+						on:change={onOrderBookChange}
+					/>Depth-normalized OFI
+				</label>
+			{/if}
 			<button class="menu-item" on:click={handleCrosshairToggle}>
 				<span class="checkbox">{crosshairEnabled ? '[x]' : '[ ]'}</span>
 				<span>Crosshair</span>

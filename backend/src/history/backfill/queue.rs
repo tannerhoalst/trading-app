@@ -11,6 +11,24 @@ pub(super) fn end(now: u64) -> u64 {
     now.saturating_sub(15 * MINUTE) / HOUR * HOUR
 }
 
+/// Coverage reporting and dispatch must agree even while retries are deferred.
+pub(super) fn required(
+    now: u64,
+    hour: u64,
+    spec: Source,
+    local_hours: &BTreeMap<u64, usize>,
+) -> bool {
+    spec.kind != Kind::Retired
+        && !spec.live_only()
+        && hour >= source_start(now, spec.kind)
+        && hour < end(now)
+        && !(spec.spot && local_hours.get(&hour) == Some(&60))
+}
+
+pub(super) fn recent_start(now: u64) -> u64 {
+    end(now).saturating_sub(2 * HOUR)
+}
+
 impl WorkQueue {
     pub fn next(
         &mut self,
@@ -32,9 +50,7 @@ impl WorkQueue {
                     .map(move |(index, spec)| (hour, index, spec))
             })
             .filter(|&(hour, index, spec)| {
-                spec.kind != Kind::Retired
-                    && hour >= source_start(now, spec.kind)
-                    && !(spec.spot && local_hours.get(&hour) == Some(&60))
+                required(now, hour, *spec, local_hours)
                     && !self.attempted.contains_key(&(hour, index))
                     && files.get(&(hour, index)).is_none_or(|f| f.due(now))
             })
@@ -43,7 +59,7 @@ impl WorkQueue {
                 // cache validation. Oldest validation time prevents starvation.
                 let file = files.get(&(hour, index));
                 let validation_turn = self.dispatches % 5 == 4;
-                let priority = if hour >= end.saturating_sub(2 * HOUR) {
+                let priority = if hour >= recent_start(now) {
                     0
                 } else if file.is_some() == validation_turn {
                     1
@@ -104,7 +120,11 @@ mod tests {
                     unit: spec.unit(0.01),
                     minutes: BTreeMap::new(),
                     observations: 0,
-                    provider: Provider::CryptoHftData,
+                    provider: if spec.hyperliquid_perp() {
+                        Provider::HyperliquidCheckedArchive
+                    } else {
+                        Provider::CryptoHftData
+                    },
                     validation: Default::default(),
                 };
                 file.revalidate(None, now).unwrap();

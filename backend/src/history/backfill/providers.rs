@@ -7,14 +7,14 @@ fn backoffs() -> &'static std::sync::Mutex<HashMap<String, u64>> {
         std::sync::OnceLock::new();
     BACKOFFS.get_or_init(Default::default)
 }
-fn in_backoff(endpoint: &str) -> bool {
+pub(super) fn in_backoff(endpoint: &str) -> bool {
     backoffs()
         .lock()
         .unwrap()
         .get(endpoint)
         .is_some_and(|&until| until > crate::domain::time::current_unix_time())
 }
-fn defer(endpoint: &str, response: &reqwest::Response) {
+pub(super) fn defer(endpoint: &str, response: &reqwest::Response) {
     let now = crate::domain::time::current_unix_time();
     let until = response
         .headers()
@@ -41,34 +41,50 @@ fn defer(endpoint: &str, response: &reqwest::Response) {
         .or_insert(until);
 }
 
-// Separate budgets: official requests must not consume the third party's quota.
-// Each budget is shared across markets.
-async fn wait_for_request_slot(official: bool) {
-    static BINANCE: tokio::sync::Mutex<Option<tokio::time::Instant>> =
-        tokio::sync::Mutex::const_new(None);
-    static ARCHIVE: tokio::sync::Mutex<Option<tokio::time::Instant>> =
-        tokio::sync::Mutex::const_new(None);
-    let mut last = if official {
-        BINANCE.lock().await
-    } else {
-        ARCHIVE.lock().await
+// Share each provider's request budget across instruments while keeping unrelated venues independent.
+type LastRequest = tokio::sync::Mutex<Option<tokio::time::Instant>>;
+pub(super) async fn admit(
+    pass: Option<&HistoryPass>,
+    provider: Provider,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    static BINANCE: LastRequest = LastRequest::const_new(None);
+    static ARCHIVE: LastRequest = LastRequest::const_new(None);
+    static COINBASE: LastRequest = LastRequest::const_new(None);
+    static DERIBIT: LastRequest = LastRequest::const_new(None);
+    static KRAKEN: LastRequest = LastRequest::const_new(None);
+    let (budget, delay_ms) = match provider {
+        Provider::BinanceRest => (&BINANCE, 1200),
+        Provider::CoinbaseRest => (&COINBASE, 250),
+        Provider::DeribitRest => (&DERIBIT, 500),
+        Provider::KrakenRest => (&KRAKEN, 1200),
+        _ => (&ARCHIVE, 1200),
     };
-    if let Some(previous) = *last {
-        tokio::time::sleep_until(previous + Duration::from_millis(1_200)).await;
-    }
-    *last = Some(tokio::time::Instant::now());
+    admit_request(pass, budget, delay_ms).await
 }
 
-async fn admit(
+// Public futures market history has a separate host and request policy from Kraken spot.
+pub(super) async fn admit_kraken_futures(
     pass: Option<&HistoryPass>,
-    official: bool,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    static FUTURES: LastRequest = LastRequest::const_new(None);
+    admit_request(pass, &FUTURES, 400).await
+}
+
+async fn admit_request(
+    pass: Option<&HistoryPass>,
+    budget: &LastRequest,
+    delay_ms: u64,
 ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
     loop {
         let slot = match pass {
             Some(pass) => Some(pass.acquire().await),
             None => None,
         };
-        wait_for_request_slot(official).await;
+        let mut last = budget.lock().await;
+        if let Some(previous) = *last {
+            tokio::time::sleep_until(previous + Duration::from_millis(delay_ms)).await;
+        }
+        *last = Some(tokio::time::Instant::now());
         if pass.is_none_or(HistoryPass::is_selected) {
             return slot;
         }
@@ -77,6 +93,7 @@ async fn admit(
 }
 
 pub(super) struct Downloader {
+    pub(super) hyperliquid: hyperliquid::History,
     official: official::DailyArchives,
     fallback_endpoint: String,
 }
@@ -84,6 +101,7 @@ pub(super) struct Downloader {
 impl Default for Downloader {
     fn default() -> Self {
         Self {
+            hyperliquid: Default::default(),
             official: Default::default(),
             fallback_endpoint: "https://api.cryptohftdata.com/v1/download".into(),
         }
@@ -97,6 +115,7 @@ impl Downloader {
         fallback_endpoint: String,
     ) -> Self {
         Self {
+            hyperliquid: Default::default(),
             official,
             fallback_endpoint,
         }
@@ -122,6 +141,28 @@ impl Downloader {
         Some(file)
     }
 
+    pub(super) async fn hyperliquid_perp(
+        &mut self,
+        client: &reqwest::Client,
+        source: usize,
+        hour: u64,
+        instrument: Instrument,
+        existing: Option<FileSummary>,
+        pass: Option<&HistoryPass>,
+    ) -> Result<Option<FileSummary>> {
+        self.hyperliquid
+            .recover(
+                client,
+                pass,
+                &self.fallback_endpoint,
+                instrument,
+                source,
+                hour,
+                existing,
+            )
+            .await
+    }
+
     pub(super) async fn download(
         &mut self,
         client: &reqwest::Client,
@@ -132,6 +173,11 @@ impl Downloader {
         pass: Option<&HistoryPass>,
     ) -> Result<Option<FileSummary>> {
         let spec = sources()[source];
+        if spec.hyperliquid_perp() {
+            return self
+                .hyperliquid_perp(client, source, hour, config.instrument(), None, pass)
+                .await;
+        }
         if let Some(file) = self
             .preferred(client, source, hour, unit, config, pass)
             .await
@@ -149,7 +195,7 @@ impl Downloader {
         )
         .await;
         if matches!(result, Ok(Some(_))) {
-            metrics::counter!("history_provider_hours_total", "source" => spec.exchange(), "provider" => if spec.venue == 0 && spec.kind != Kind::Funding { "binance_rest" } else { "cryptohftdata" }).increment(1);
+            metrics::counter!("history_provider_hours_total", "source" => spec.exchange(), "provider" => match spec.venue { 0 if spec.kind != Kind::Funding => "binance_rest", 4 | 5 => "exchange_rest", _ => "cryptohftdata" }).increment(1);
         }
         result
     }
@@ -187,6 +233,37 @@ async fn download_from(
     let spec = sources()[source];
     if spec.kind == Kind::Retired {
         return Err("retired archive source".into());
+    }
+    // An hourly tick archive is much smaller than hundreds of public execution pages.
+    // Only use it when Kraken independently confirms the count in every UTC minute.
+    if spec.venue == Venue::Kraken as usize
+        && !spec.spot
+        && spec.kind == Kind::Trades
+        && binance.instrument() == Instrument::Bitcoin
+    {
+        let instrument = binance.instrument();
+        let date = DateTime::<Utc>::from_timestamp_millis(hour as i64).ok_or("invalid hour")?;
+        let file = format!(
+            "kraken_derivatives/{}/{}/{}_trades.parquet",
+            date.format("%Y-%m-%d"),
+            date.format("%H"),
+            instrument.kraken_perp()
+        );
+        if let Ok(Some(mut summary)) = download_archive(
+            client, endpoint, &file, instrument, source, hour, unit, pass,
+        )
+        .await
+        {
+            if public_history::check_kraken_counts(client, pass, instrument, &mut summary)
+                .await
+                .is_ok()
+            {
+                return Ok(Some(summary));
+            }
+        }
+    }
+    if spec.venue >= Venue::Coinbase as usize {
+        return public_history::download(client, source, hour, binance.instrument(), pass).await;
     }
     if spec.venue == 0 && spec.kind == Kind::Trades {
         return binance_klines(client, source, hour, binance, pass)
@@ -232,13 +309,28 @@ async fn download_archive(
     unit: f64,
     pass: Option<&HistoryPass>,
 ) -> Result<Option<FileSummary>> {
+    let Some(bytes) = archive_bytes(client, endpoint, file, pass).await? else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || decode(instrument, bytes, source, hour, unit))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(Some)
+}
+
+pub(super) async fn archive_bytes(
+    client: &reqwest::Client,
+    endpoint: &str,
+    file: &str,
+    pass: Option<&HistoryPass>,
+) -> Result<Option<Bytes>> {
     // Retry in the work queue after its 15-minute negative-cache interval. Never
     // sleep inside an hourly job or hold the selected-chart slot through backoff.
     {
         if in_backoff(endpoint) {
             return Err("archive provider retry deferred".into());
         }
-        let _slot = admit(pass, false).await;
+        let _slot = admit(pass, Provider::CryptoHftData).await;
         if in_backoff(endpoint) {
             return Err("archive provider retry deferred".into());
         }
@@ -272,12 +364,7 @@ async fn download_archive(
             }
             bytes.extend_from_slice(&chunk);
         }
-        tokio::task::spawn_blocking(move || {
-            decode(instrument, Bytes::from(bytes), source, hour, unit)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map(Some)
+        Ok(Some(Bytes::from(bytes)))
     }
 }
 
@@ -300,7 +387,7 @@ async fn binance_klines(
             config.api_base_url.trim_end_matches('/')
         )
     };
-    let _slot = admit(pass, true).await;
+    let _slot = admit(pass, Provider::BinanceRest).await;
     let rows: Vec<Vec<serde_json::Value>> = client
         .get(endpoint)
         .query(&[
@@ -394,7 +481,7 @@ async fn binance_open_interest(
     config: &crate::config::BinanceConfig,
     pass: Option<&HistoryPass>,
 ) -> Result<FileSummary> {
-    let _slot = admit(pass, true).await;
+    let _slot = admit(pass, Provider::BinanceRest).await;
     let rows: Vec<serde_json::Value> = client
         .get(format!(
             "{}/futures/data/openInterestHist",

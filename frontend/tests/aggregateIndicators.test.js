@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenInterestCvdRenderer } from '../src/lib/chart/renderers/OpenInterestCvdRenderer.js';
+import { HurstIndicator } from '../src/lib/chart/renderers/HurstIndicator.js';
+import { OpenInterestRenderer } from '../src/lib/chart/renderers/OpenInterestRenderer.js';
 import { TapeSpeedRenderer } from '../src/lib/chart/renderers/TapeSpeedRenderer.js';
 import { fundingMetricsToBar } from '../../packages/market-features/protocol.js';
 import { ChartRenderer } from '../src/lib/chart/core/ChartRenderer.js';
-test('open interest line scales to verified closing values rather than intrabar extrema', () => {
-	const indicator = new OpenInterestCvdRenderer();
+test('open interest scale is symmetric around zero and fits visible close-minus-open changes', () => {
+	const indicator = new OpenInterestRenderer();
 	const data = [
 		{
 			openInterest: 110_000,
@@ -20,30 +21,30 @@ test('open interest line scales to verified closing values rather than intrabar 
 	];
 	indicator.setTimeScale({ getVisibleData: () => ({ data }) });
 	indicator.updateRange();
-	assert.equal(indicator.currentMin, 109_989);
-	assert.equal(indicator.currentMax, 110_011);
-	assert.equal(indicator.getCursorReadout(50, 100).text, '110,000');
+	assert.equal(indicator.currentMin, -5_000);
+	assert.equal(indicator.currentMax, 5_000);
+	assert.equal(indicator.getCursorReadout(50, 100).text, '0');
 });
 
-test('CVD omits background guides', () => {
-	for (const indicator of [new OpenInterestCvdRenderer()]) {
-		const guides = [];
-		const ctx = {
-			save() {},
-			restore() {},
-			beginPath() {},
-			rect() {},
-			clip() {},
-			setLineDash() {},
-			lineTo() {},
-			stroke() {},
-			moveTo(x, y) {
-				guides.push(y);
-			}
-		};
-		indicator.renderGuides(ctx, 0, 0, 100, 100);
-		assert.ok(!guides.includes(50));
-	}
+test('only Hurst draws its reference guide', () => {
+	const guides = [];
+	const ctx = {
+		save() {},
+		restore() {},
+		beginPath() {},
+		setLineDash() {},
+		lineTo() {},
+		stroke() {},
+		moveTo(x, y) {
+			guides.push(y);
+		}
+	};
+	new OpenInterestRenderer().renderGuides(ctx, 0, 0, 100, 100);
+	assert.deepEqual(guides, []);
+	const hurst = new HurstIndicator();
+	hurst.updateRange([0.43, 0.6]);
+	hurst.renderGuides(ctx, 0, 0, 100, 100);
+	assert.deepEqual(guides, [hurst.valueToPaneY(0.5, 0, 100)]);
 });
 
 test('obsolete derivative fields are ignored while funding survives', () => {
@@ -59,10 +60,10 @@ test('obsolete derivative fields are ignored while funding survives', () => {
 	assert.deepEqual(fundingMetricsToBar(), { fundingRate: null, fundingVenues: 0 });
 });
 
-test('four panes cover the canvas without overlaps', () => {
-	const chart = { height: 701 };
+test('five-minute panes cover the canvas without overlaps', () => {
+	const chart = { height: 701, timeframe: '5m' };
 	ChartRenderer.prototype.updatePanelHeights.call(chart);
-	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'tapeSpeed', 'funding']);
+	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'tapeSpeed', 'funding', 'hurst']);
 	let bottom = 0;
 	for (const panel of Object.values(chart.panels)) {
 		assert.equal(panel.y, bottom);

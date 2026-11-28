@@ -44,7 +44,7 @@ test('chart rendering and headless replay use identical rolling features', () =>
   const shared = buildFeatureBars(minutes, '1m', 1601 * 60000).bars;
   const data = {...snapshot(), as_of_ms: 1601 * 60000, rows};
   assert.deepEqual(decisionFromSnapshot(data, '1m').bars, shared);
-  assert.deepEqual(chartFeatures(data,'1m').bars.map(({sequentialVwap,...bar})=>bar),shared);
+  assert.deepEqual(chartFeatures(data,'1m').bars,shared);
   assert.deepEqual(chartFeatures(data,'1m').decision,decisionVector(decisionFromSnapshot(data,'1m')));
 });
 

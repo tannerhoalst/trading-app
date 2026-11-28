@@ -31,16 +31,26 @@ export const WINDOW_POLICY = Object.freeze({
 	minutes: PRICE_HISTORY_MINUTES,
 	anchor: "input-cutoff-minute",
 });
+export const AGGREGATE_VENUES = Object.freeze([
+	"binance",
+	"bybit",
+	"okx",
+	"hyperliquid",
+	"coinbase",
+	"kraken",
+]);
+export const FULL_VENUE_MASK = (1 << AGGREGATE_VENUES.length) - 1;
+export const FULL_TRADE_MASK = (1 << (2 * AGGREGATE_VENUES.length)) - 1;
 export const ELIGIBILITY_POLICY = Object.freeze({
-	id: "complete-inputs-v1",
+	id: "complete-inputs-v2",
 	max_source_age_ms: 120000,
 	max_feed_age_ms: 120000,
 	max_publication_age_ms: 10000,
 	warmup_bars: 1440,
-	required_trade_mask: 255,
+	required_trade_mask: FULL_TRADE_MASK,
 });
 export const REQUIRED_FEEDS = Object.freeze(
-	["binance", "bybit", "okx", "hyperliquid"].flatMap((venue) =>
+	AGGREGATE_VENUES.flatMap((venue) =>
 		["spot", "perpetual", "open_interest", "funding"].map(
 			(leg) => `${venue}:${leg}`,
 		),

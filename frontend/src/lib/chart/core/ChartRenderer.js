@@ -1,3 +1,4 @@
+import { OrderBookRenderer } from '../renderers/OrderBookRenderer.js';
 import { AXIS_SEPARATOR_COLOR, CHART_FONT_FAMILY } from '../renderers/axisStyle.js';
 import { renderCandles } from '../renderers/Candles.js';
 import { PANEL_CONFIG, INDICATOR_LABELS } from './panels.js';
@@ -16,9 +17,9 @@ import { TimeScale } from './TimeScale.js';
 import { YAxis } from '../renderers/YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { RollingBandsRenderer } from '../renderers/RollingBandsRenderer.js';
-import { SequentialVwapRenderer } from '../renderers/SequentialVwap.js';
-import { OpenInterestCvdRenderer } from '../renderers/OpenInterestCvdRenderer.js';
+import { OpenInterestRenderer } from '../renderers/OpenInterestRenderer.js';
 import { TapeSpeedRenderer } from '../renderers/TapeSpeedRenderer.js';
+import { HurstIndicator } from '../renderers/HurstIndicator.js';
 import { FundingIndicator } from '../renderers/FundingIndicator.js';
 import { OpenInterestProfileRenderer } from '../renderers/OpenInterestProfileRenderer.js';
 import { UsSessionRangeRenderer } from '../renderers/UsSessionRangeRenderer.js';
@@ -58,6 +59,8 @@ export class ChartRenderer {
 		// Data management
 		this.dataSeries = new DataSeries();
 
+		this.timeframe = '5m';
+		this.orderBookEnabled = false;
 		// Panel heights (must be calculated first)
 		this.updatePanelHeights();
 
@@ -85,7 +88,6 @@ export class ChartRenderer {
 			currentPriceLineColor: config.lastPriceLineColor
 		});
 
-		this.sequentialVwapRenderer = new SequentialVwapRenderer();
 		this.rollingBandsRenderer = new RollingBandsRenderer({
 			lineColor: '#555',
 			lineDash: [4, 4]
@@ -103,9 +105,12 @@ export class ChartRenderer {
 			valueBoxColor: this.yAxis.currentPriceBoxColor
 		};
 		this.indicators = {
-			cvd: new OpenInterestCvdRenderer(indicatorOptions),
+			cvd: new OpenInterestRenderer(indicatorOptions),
 			tapeSpeed: new TapeSpeedRenderer(indicatorOptions),
-			funding: new FundingIndicator(indicatorOptions)
+			funding: new FundingIndicator(indicatorOptions),
+			hurst: new HurstIndicator(indicatorOptions),
+			obi: new OrderBookRenderer('obi', indicatorOptions),
+			ofi: new OrderBookRenderer('ofi', indicatorOptions)
 		};
 
 		// Rendering state
@@ -153,11 +158,43 @@ export class ChartRenderer {
 	updatePanelHeights() {
 		this.panels = {};
 		let offset = 0;
-		for (const [name, config] of Object.entries(PANEL_CONFIG)) {
+		const extra = {};
+		if (this.timeframe === '5m') extra.hurst = { ratio: 0.09 };
+		if (this.orderBookEnabled) {
+			extra.obi = { ratio: 0.09 };
+			extra.ofi = { ratio: 0.09 };
+		}
+		const layout = { ...PANEL_CONFIG, ...extra };
+		layout.price = {
+			ratio:
+				PANEL_CONFIG.price.ratio - Object.values(extra).reduce((sum, pane) => sum + pane.ratio, 0)
+		};
+		for (const [name, config] of Object.entries(layout)) {
 			const end = offset + this.height * config.ratio;
 			this.panels[name] = { y: Math.round(offset), height: Math.round(end) - Math.round(offset) };
 			offset = end;
 		}
+	}
+
+	setTimeframe(timeframe) {
+		this.timeframe = timeframe;
+		this.resize(this.width, this.height);
+	}
+
+	setOrderBookEnabled(enabled) {
+		this.orderBookEnabled = enabled;
+		this.resize(this.width, this.height);
+	}
+	setOrderBook(store, band = 0, normalized = true) {
+		for (const key of ['obi', 'ofi']) {
+			Object.assign(this.indicators[key], {
+				rows: store.rows,
+				status: store.status,
+				band,
+				normalized
+			});
+		}
+		this.render();
 	}
 
 	/**
@@ -181,9 +218,19 @@ export class ChartRenderer {
 	/**
 	 * Update existing candle (real-time updates)
 	 */
-	patchData(bars, removed) {
-		if (this.dataSeries.applyPatch(bars, removed)) this.timeScale.setData(this.dataSeries.bars);
-		this.updatePriceScale();
+	patchData(bars, removed, overlaysChanged = false) {
+		if (this.dataSeries.applyPatch(bars, removed)) {
+			this.timeScale.setData(this.dataSeries.bars);
+		} else if (!overlaysChanged) {
+			const visible = this.timeScale.getVisibleData();
+			// Blended backgrounds and VWAP paths use one neighbor. Axis labels can use the latest closed bar.
+			const affectsDrawing = this.dataSeries.lastPatch.indices.some(
+				(i) =>
+					(i >= visible.fromIndex - 1 && i <= visible.toIndex + 1) ||
+					i >= this.dataSeries.length - 2
+			);
+			if (!affectsDrawing) return;
+		}
 		this.render();
 	}
 
@@ -216,6 +263,17 @@ export class ChartRenderer {
 			this.dataSeries.updateIndicator(time, name, value);
 			this.render();
 		}
+	}
+
+	getBookTooltip(x, y) {
+		for (const name of ['obi', 'ofi']) {
+			const panel = this.panels[name];
+			if (panel && y >= panel.y && y < panel.y + panel.height) {
+				const index = Math.round(this.timeScale.xToIndex(x));
+				return this.indicators[name].tooltip(this.dataSeries.bars[index]?.time);
+			}
+		}
+		return '';
 	}
 
 	/** Resolve the numerical Y-axis value under a canvas cursor. */
@@ -273,7 +331,7 @@ export class ChartRenderer {
 
 	setOpenInterestProfile(profile) {
 		this.openInterestProfileRenderer.setProfile(profile);
-		this.render();
+		if (this.openInterestProfileEnabled) this.render();
 	}
 
 	setOpenInterestProfileEnabled(enabled) {
@@ -305,7 +363,7 @@ export class ChartRenderer {
 
 	clearData() {
 		debug('[ChartRenderer] Clearing all data');
-		this.setFeatureOverlays(null, []);
+		this.setFeatureOverlays([]);
 		this.dataSeries.clear();
 		this.timeScale.reset();
 		this.render();
@@ -335,8 +393,7 @@ export class ChartRenderer {
 		return () => this.renderListeners.delete(callback);
 	}
 
-	setFeatureOverlays(sequentialVwap, usSessionRanges) {
-		this.sequentialVwapRenderer.setSnapshot(sequentialVwap);
+	setFeatureOverlays(usSessionRanges) {
 		this.usSessionRangeRenderer.setRanges(usSessionRanges);
 	}
 
@@ -443,6 +500,9 @@ export class ChartRenderer {
 		this.renderIndicatorPanel(ctx, 'cvd');
 		this.renderIndicatorPanel(ctx, 'tapeSpeed');
 		this.renderIndicatorPanel(ctx, 'funding');
+		this.renderIndicatorPanel(ctx, 'hurst');
+		this.renderIndicatorPanel(ctx, 'obi');
+		this.renderIndicatorPanel(ctx, 'ofi');
 
 		// Copy to main canvas (atomic operation prevents flicker)
 		this.ctx.clearRect(0, 0, this.width, this.height);
@@ -494,14 +554,6 @@ export class ChartRenderer {
 
 			if (this.rollingBandsEnabled) {
 				this.renderRollingBands(ctx, visible, panel);
-				this.sequentialVwapRenderer.render(
-					ctx,
-					this.dataSeries.bars,
-					this.timeScale,
-					this.priceScale,
-					panel,
-					this.width - this.rightMargin
-				);
 			}
 
 			if (this.usSessionRangeEnabled) {
@@ -705,7 +757,6 @@ export class ChartRenderer {
 		this.timeScale = null;
 		this.priceScale = null;
 		this.yAxis = null;
-		this.sequentialVwapRenderer = null;
 		this.openInterestProfileRenderer = null;
 		this.usSessionRangeRenderer = null;
 

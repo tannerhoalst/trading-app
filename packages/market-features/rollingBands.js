@@ -9,15 +9,6 @@ const empty = () => ({
 	sampleCount: 0,
 });
 
-// Anchor records must never compete with scores calculated from a startup-sized window.
-export function isRollingBandReady(bands) {
-	return (
-		bands?.windowCount >= ROLLING_BAND_WINDOW &&
-		bands?.sampleCount >= ROLLING_BAND_WINDOW &&
-		bands?.partial === false
-	);
-}
-
 // Merge weighted Welford summaries without subtracting nearly equal price-squared sums.
 function merge(left, right) {
 	const weight = left.weight + right.weight;
@@ -52,7 +43,7 @@ export class RollingBands {
 		this.values = new Map();
 	}
 
-	update(bar) {
+	update(bar, input = bar) {
 		if (bar.time < this.lastTime)
 			throw new Error("Older band inputs require rebuilding rolling bands");
 		if (bar.time !== this.lastTime) {
@@ -60,20 +51,24 @@ export class RollingBands {
 			this.count = Math.min(this.windowSize, this.count + 1);
 		}
 		const valid =
-			[bar.high, bar.low, bar.close].every(
+			input != null &&
+			[input.high, input.low, input.close].every(
 				(v) => Number.isFinite(v) && v > 0,
 			) &&
-			bar.high >= Math.max(bar.low, bar.close) &&
-			bar.low <= bar.close &&
-			Number.isFinite(bar.volume) &&
-			bar.volume >= 0;
+			input.high >= Math.max(input.low, input.close) &&
+			input.low <= input.close &&
+			Number.isFinite(input.volume) &&
+			input.volume >= 0;
 		let node = this.leafCount + this.cursor;
 		this.tree[node] = {
-			weight: valid ? bar.volume : 0,
-			mean: valid && bar.volume > 0 ? (bar.high + bar.low + bar.close) / 3 : 0,
+			weight: valid ? input.volume : 0,
+			mean:
+				valid && input.volume > 0
+					? (input.high + input.low + input.close) / 3
+					: 0,
 			m2: 0,
 			partialCount: !valid || bar.bandInputPartial === true ? 1 : 0,
-			sampleCount: valid && bar.volume > 0 ? 1 : 0,
+			sampleCount: valid && input.volume > 0 ? 1 : 0,
 		};
 		while (node > 1) {
 			node = Math.floor(node / 2);

@@ -92,6 +92,7 @@ fn create_indicator_builder(config: &Config) -> Result<EnhancedCandlestickBuilde
 pub(super) struct AppContext {
     pub(super) config: Config,
     pub(super) research: crate::research::Research,
+    pub(super) orderbook: crate::orderbook::Hub,
     pub(super) metrics: Arc<MetricsCollector>,
     pub(super) storage: Arc<Mutex<DataStorage>>,
     pub(super) futures_storage: Arc<Mutex<DataStorage>>,
@@ -121,6 +122,7 @@ impl AppContext {
 
         Arc::new(MarketContext::new(MarketContextArgs {
             research: self.research.clone(),
+            orderbook: self.orderbook.clone(),
             builder: self.builder.clone(),
             buffer: self.buffer.clone(),
             storage: self.storage.clone(),
@@ -150,12 +152,8 @@ impl AppContext {
     ) -> Result<Self> {
         let mut config = config.clone();
         config.binance.symbol = instrument.symbol().into();
+        config.storage.data_dir = config.storage.market_directory(instrument);
         if instrument != crate::domain::Instrument::Bitcoin {
-            config.storage.data_dir = config
-                .storage
-                .data_dir
-                .join("markets")
-                .join(instrument.symbol());
             config.trading.open_interest_profile_bin_size = instrument.profile_bin_size();
         }
         Self::new(config, Arc::new(MetricsCollector::new()))
@@ -229,9 +227,16 @@ impl AppContext {
         let research =
             crate::research::Research::open(&config.storage.data_dir, &config.binance.symbol)
                 .map_err(error::TradingError::SystemError)?;
+        let mut orderbook = crate::orderbook::Hub::new(
+            &config.storage.data_dir,
+            &config.binance.symbol,
+            config.orderbook.clone(),
+        );
+        orderbook.health = Some(health_manager.clone());
         Ok(Self {
             config,
             research,
+            orderbook,
             metrics,
             storage,
             futures_storage,

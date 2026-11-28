@@ -1,25 +1,25 @@
 # Backend
 
 Rust service for the Bitcoin Market Observatory. It owns public connectivity to Binance, Bybit,
-OKX, and Hyperliquid, plus normalization, aggregation, persistence, historical
+OKX, Hyperliquid, Coinbase, and Kraken, plus normalization, aggregation, persistence, historical
 enrichment, health reporting, and the versioned WebSocket contract consumed by the dashboard.
 
 ## Responsibilities
 
-- Aggregate each market’s spot/perpetual taker flow and base-asset-normalized perpetual open interest across all four
+- Aggregate each market’s spot/perpetual taker flow and base-asset-normalized perpetual open interest across all six
   venues; retain Binance price-candle trade inputs.
 - Weight perpetual prices and funding by fresh base-asset open interest;
   keep CVD and total OI as sums. Rolling deviation bands use candle OHLCV in the supervised server feature worker.
 - Build canonical one-minute candles and the Pecker-derived decision metrics.
 - Bootstrap paired spot/perpetual kline history and five-minute open-interest history.
 - Persist raw events, completed live metric rows, and cumulative metric checkpoints.
-- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v17.
+- Serve bounded REST queries, health and Prometheus endpoints, and WebSocket schema v19.
 
 The backend supplies aligned `trade_delta` minute totals. Weekly cumulative counters remain in
 storage/checkpoints only; the chart uses a dedicated DTO without legacy fields.
-The Open Interest background score is calculated in the server feature worker from those minute totals, using a
-1,440-candle population z-score and a transparent +/-1 region. Its opacity gradually approaches
-50%; neither z-scores nor background colors are persisted or sent by the backend. See the
+The server feature worker publishes a 1,440-candle population z-score of verified closing OI for
+Open Interest and of cumulative perp-minus-spot CVD for Tape Speed. The chart maps the scores
+to background colors with a transparent +/-1 region. See the
 [canonical CVD definition](../docs/indicators.md#aggregate-cvd) and
 [wire contract](docs/contracts.md#cvd-inputs-and-frontend-background).
 
@@ -152,12 +152,14 @@ All runtime files live below `storage.data_dir` and are ignored by Git:
 
 - Hourly JSONL trade partitions
 - `futures_trades/`, a separate BTCUSDT perpetual-print store used for reconciliation
-- `indicator_state.v4.json`, the aggregate CVD checkpoint
-- `minute_metrics.v7.<session>.jsonl`, append-only completed live indicator rows
+- `indicator_state.v5.json`, the aggregate CVD checkpoint
+- `minute_metrics.v8.<session>.jsonl`, append-only completed live indicator rows
 
 Historical rows carry field-level provenance. Exchange history remains authoritative for closed
 OHLCV; locally persisted live rows enrich aggregate indicator fields after
 restart. Missing history is represented as unavailable, never as fabricated zeroes.
+
+### Indicator backfill
 
 Indicator trade backfill reuses cached hours, then prefers Bybit/OKX official daily archives with
 CryptoHFTData as the hourly fallback. Binance retains its direct minute-klines and OI APIs;
@@ -166,6 +168,16 @@ archive sources. Daily downloads are bounded and decoded off the async runtime; 
 days contribute summaries. Cache schema 6 records provider, validation time, content fingerprint, revision, and reconciliation
 state. Compatible older caches remain readable and enter periodic revalidation.
 See [historical availability](../docs/indicators.md#historical-availability) for precedence and limits.
+
+To repair the perpetual inputs for every configured market, run this from the repository root.
+
+```bash
+cargo run --release --locked -p backend -- repair-perp-history
+```
+
+The optional argument limits recovery to a number of recently closed hours. The default covers the retained price window. The command reuses compatible inputs, prunes expired or retired hourly summaries, and reports missing venue-minutes. Successful repairs persist even if another exchange has a gap. Append `--local-journal` to check remaining Hyperliquid gaps against committed local executions, including recordings from before the six-venue upgrade. This pass validates journal integrity and verifies replacements against exchange counts.
+
+Coinbase perpetuals use Deribit’s historical execution API. Kraken BTC recovery compares hourly trade archives with the exchange’s minute trade counts and falls back to paginated executions. Hyperliquid recovery checks captured fills against exchange candle counts and includes late trades from the next receipt file where needed. Unresolved count differences leave gaps in the affected candles and mark rolling windows that include them partial.
 
 The opt-in overlap test downloads four official daily files and compares one hour of Bybit/OKX
 spot/perpetual trade counts, quote volumes, and signed deltas against CryptoHFTData:
@@ -207,7 +219,7 @@ process lifecycle.
 state and task ownership, and `MarketPublisher` supplies the broadcast capability. Persistence
 accepts only `MarketState`; live publishing accepts only `MarketPublisher`. `MinuteHistory` is
 the bounded minute buffer and `FundingMetrics` describes the remaining funding observations.
-The wire uses schema 18 and explicit `UnixMillis`; stored candle keys remain seconds. Backend and
+The wire uses schema 19 and explicit `UnixMillis`; stored candle keys remain seconds. Backend and
 frontend must be rebuilt together. Existing schema-7 minutes and schema-4 checkpoints are reusable.
 
 The API circuit breaker uses explicit closed/open/half-open phases. Each request owns an admission
@@ -246,7 +258,7 @@ archive provider's rate limit.
 
 See [the research contract](../docs/research-data-contract.md) for journal schema 2, dataset exports,
 as-of/revision APIs, and the shared feature package. Legacy compact `StoredTrade` files remain
-compatible display/recovery storage; `research/events` is the authoritative identified input journal.
+compatible display/recovery storage; `research/six-venues/events` is the authoritative identified input journal.
 
 The server feature publisher requires Node 22.13+ or 24+ at runtime. It supervises one worker per
 initialized market, publishes a headless 5m decision view, and serves revisioned chart features on

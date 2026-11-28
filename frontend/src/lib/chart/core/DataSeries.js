@@ -7,9 +7,11 @@ const INDICATOR_FIELDS = [
 	...FUNDING_FIELDS,
 	'openInterest',
 	'openInterestOhlc',
+	'openInterestZScore',
 	'rollingBands',
-	'rollingCvd',
-	'sequentialVwap'
+	'hurstExponent',
+	'closed',
+	'rollingCvd'
 ];
 
 function timeOf(bar) {

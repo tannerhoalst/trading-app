@@ -18,6 +18,7 @@ test("a complete shared-engine snapshot is admitted without a separate frontend 
 		return {
 			candle_open_time: START / 1000 - (7200 - i) * 60,
 			candle: { open: p, close: p, high: p + 1, low: p - 1, volume: 1 },
+			perp_bands: { certified: 63, venues: Array.from({length: 6}, () => ({high:p+1, low:p-1, close:p, volume:1})) },
 			open_interest: 100,
 			open_interest_ohlc: {
 				open: 100,
@@ -26,7 +27,7 @@ test("a complete shared-engine snapshot is admitted without a separate frontend 
 				close: 100,
 				coverage_complete: true,
 			},
-			derivatives: { funding_rate: 0.0001, funding_venues: 15 },
+			derivatives: { funding_rate: 0.0001, funding_venues: 63 },
 			trade_delta: {
 				perp: 10,
 				spot: 5,
@@ -34,7 +35,7 @@ test("a complete shared-engine snapshot is admitted without a separate frontend 
 				spot_volume: 10,
 				complete: true,
 				finalized: true,
-				coverage_mask: 255,
+				coverage_mask: 4095,
 				trade_count: 1,
 			},
 		};

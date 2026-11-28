@@ -18,7 +18,7 @@ struct Feed {
 }
 #[derive(Debug, Default)]
 pub struct TradeState {
-    feeds: [Feed; 8],
+    feeds: [Feed; Venue::ALL.len() * 2],
     seen: BTreeMap<u64, HashMap<(usize, String), Fingerprint>>,
     ids: usize,
     invalidated: BTreeSet<u64>,
@@ -75,7 +75,7 @@ impl TradeState {
             self.invalidated.insert(minute * 60);
         }
     }
-    pub fn mask(&self, start: u64, end: u64) -> u8 {
+    pub fn mask(&self, start: u64, end: u64) -> u16 {
         self.feeds.iter().enumerate().fold(0, |mask, (i, f)| {
             let observed = f.since.is_some_and(|s| s <= start && f.through >= end)
                 || f.intervals.iter().any(|&(s, e)| s <= start && e >= end);
@@ -139,7 +139,10 @@ impl TradeState {
                 .increment(1);
             return false;
         }
-        if trade.venue == Venue::Binance {
+        if trade.venue == Venue::Binance
+            || trade.venue == Venue::Kraken
+            || (trade.venue == Venue::Coinbase && trade.market == MarketKind::Spot)
+        {
             if let Ok(sequence) = id.parse::<u64>() {
                 let f = &mut self.feeds[index];
                 if let Some((last, time)) = f.last_sequence {
@@ -147,7 +150,7 @@ impl TradeState {
                         f.gaps.push_back((time, trade.timestamp_ms));
                         self.invalidated.insert(time / 60_000 * 60);
                         self.invalidated.insert(trade.timestamp_ms / 60_000 * 60);
-                        metrics::counter!("live_trade_gaps_total", "venue" => "binance")
+                        metrics::counter!("live_trade_gaps_total", "venue" => trade.venue.as_str())
                             .increment(1);
                     }
                 }
