@@ -1,5 +1,5 @@
 <script>
-	import { getWebSocketUrl } from '$lib/market/config.js';
+	import { getWebSocketUrl } from '#lib/market/config.js';
 
 	export let symbol = 'BTCUSDT';
 	export let status = 'disconnected';

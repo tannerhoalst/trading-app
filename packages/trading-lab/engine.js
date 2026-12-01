@@ -82,7 +82,8 @@ export function publicationEligibility(
 	maxAge = 3000,
 	profile = "legacy",
 ) {
-	if (publication.availability_mode) return { eligible: false, reasons: ["live_receipts_required"] };
+	if (publication.availability_mode)
+		return { eligible: false, reasons: ["live_receipts_required"] };
 	const priceOnly = profile === "ohlc";
 	if (priceOnly)
 		publication = {

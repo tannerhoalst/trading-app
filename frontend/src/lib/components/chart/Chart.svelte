@@ -1,12 +1,12 @@
 <script>
-	import { MARKETS } from '$lib/market/markets.js';
+	import { MARKETS } from '#lib/market/markets.js';
 	import { onMount } from 'svelte';
-	import { ChartRenderer } from '$lib/chart/core/ChartRenderer.js';
-	import { ChartController } from '$lib/chart/core/ChartController.js';
-	import { ChartInteraction } from '$lib/chart/interaction/ChartInteraction.js';
+	import { ChartRenderer } from '#lib/chart/core/ChartRenderer.js';
+	import { ChartController } from '#lib/chart/core/ChartController.js';
+	import { ChartInteraction } from '#lib/chart/interaction/ChartInteraction.js';
 	import ChartHeader from './ChartHeader.svelte';
-	import { getWebSocketUrl } from '$lib/market/config.js';
-	import { DEFAULT_TIMEFRAME } from '$lib/market/timeframes.js';
+	import { getWebSocketUrl } from '#lib/market/config.js';
+	import { DEFAULT_TIMEFRAME } from '#lib/market/timeframes.js';
 
 	/** @type {HTMLCanvasElement} */
 	let chartCanvas;

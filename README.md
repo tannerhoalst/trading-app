@@ -34,7 +34,7 @@ The demo runs six benchmark strategies against the same inputs, then repeats the
 
 ## Run the live dashboard
 
-On Linux, use the same Node.js version range, Rust 1.89+, npm, Bash, `setsid`, and network access to the public exchanges. Run these commands from the repository root.
+On Linux, use Node.js 22.17+ on the 22.x line or Node.js 24+, Rust 1.89+, npm, Bash, `setsid`, and network access to the public exchanges. Run these commands from the repository root.
 
 ```bash
 npm ci --prefix frontend

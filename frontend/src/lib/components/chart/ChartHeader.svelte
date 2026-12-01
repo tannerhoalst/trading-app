@@ -1,8 +1,8 @@
 <script>
-	import { MARKETS } from '$lib/market/markets.js';
+	import { MARKETS } from '#lib/market/markets.js';
 	import { onMount } from 'svelte';
-	import { DEFAULT_TIMEFRAME } from '$lib/market/timeframes.js';
-	import { getTradingSessionColorForUtcHour } from '$lib/shared/tradingSessions.js';
+	import { DEFAULT_TIMEFRAME } from '#lib/market/timeframes.js';
+	import { getTradingSessionColorForUtcHour } from '#lib/shared/tradingSessions.js';
 	import HeaderButton from './HeaderButton.svelte';
 	import ConnectionStatus from './ConnectionStatus.svelte';
 

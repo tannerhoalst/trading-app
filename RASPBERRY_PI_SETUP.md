@@ -155,7 +155,7 @@ or newer.
 
 Install NVM using its [official installation script](https://github.com/nvm-sh/nvm), then install
 the newest Node.js 22 release and the newest npm version that supports it. The frontend
-build requires Node.js 22.13+ (or 24+), and the backend requires Rust 1.88+:
+build requires Node.js 22.17+ (or 24+), and the backend requires Rust 1.88+:
 
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.7/install.sh | bash
@@ -374,7 +374,7 @@ and downloads history; a backend with no connected chart stays idle.
 
 Run these commands **on your computer** in a local terminal. The examples use
 `/mnt/vrdata/trading-app`; replace it if your checkout is elsewhere. You need Rust 1.88+,
-Node.js 22.13+ or 24+, and npm installed. The combined launcher requires Linux with Bash and
+Node.js 22.17+ or 24+, and npm installed. The combined launcher requires Linux with Bash and
 `setsid`. Connect your VPN before starting if needed for exchange access.
 
 Install frontend dependencies once, and again after dependency updates:

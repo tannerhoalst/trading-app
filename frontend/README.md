@@ -1,7 +1,7 @@
 # Dashboard
 
 SvelteKit client for the Bitcoin Market Observatory, with a custom canvas chart.
-Use Node.js 22.13+ or 24+.
+Use Node.js 22.17+ or 24+.
 
 ```bash
 npm ci

@@ -22,7 +22,7 @@ serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.151", features = ["float_roundtrip", "raw_value"] }
 bytes = "1.12.1"
 ring = "0.17" # Stable SHA-256 fingerprints for normalized historical inputs
-parquet = { version = "56.2", default-features = false, features = ["zstd"] }
+parquet = { version = "59.3.3", default-features = false, features = ["zstd"] }
 csv = "1.4"
 flate2 = "1.1"
 zip = { version = "9.4", default-features = false, features = ["deflate-flate2"] }
@@ -33,7 +33,7 @@ crossbeam-channel = "0.5.17"  # Lock-free channels
 
 # Web framework
 axum = { version = "0.8.9", features = ["ws", "macros"] }
-axum-server = { version = "0.7", features = ["tls-rustls"] }
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }  # Use the same ring provider as reqwest.
 tower = { version = "0.5.3", features = ["timeout", "limit", "buffer"] }
 tower-http = { version = "0.6", features = ["fs"] }
 
@@ -41,7 +41,7 @@ tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 metrics = "0.23"  # Metrics collection
-metrics-exporter-prometheus = "0.15"  # Prometheus exporter
+metrics-exporter-prometheus = { version = "0.15", default-features = false, features = ["http-listener"] }  # Prometheus exporter
 
 # Error handling
 thiserror = "2.0.21"
@@ -53,11 +53,11 @@ sysinfo = "0.30"  # Cross-platform system metrics
 toml = "0.8"  # Configuration files
 
 # HTTP client with circuit breaker
-reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
 
 # Memory mapping and caching
 memmap2 = "0.9.11"  # Memory-mapped files
-lru = "0.16.3"  # LRU cache for mmap files
+lru = "0.18.2"  # LRU cache for mmap files
 
 [dev-dependencies]
 proptest = "1.11.0"  # Property-based testing
