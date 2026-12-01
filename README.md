@@ -4,11 +4,18 @@ Bitcoin Market Observatory is a Rust **aggregate market-data collector** and liv
 
 ![Five-minute BTC dashboard with price and volatility bands above aggregate open interest, tape speed, and funding rate](docs/images/btc-dashboard.png)
 
-*The BTC five-minute view on December 1, 2026. Price comes from Binance perpetual futures. The indicator panels below it combine observations across exchanges.*
+*BTC on December 1, 2026. Each price candle represents five minutes on Binance perpetual futures.*
+
+## Reading the chart
+
+- **Rolling Deviation Bands.** The dashed gray lines widen as prices across the five perpetual markets vary more over time. They sit 1.25 and 2.5 weighted standard deviations above and below the volume-weighted average price over the last 1,440 candles (five days in this view).
+- **Open Interest.** The white line shows the total BTC in outstanding perpetual contracts across those five venues. Each venue’s contracts are converted to BTC before summing. The background turns red when that total is unusually high relative to its own recent history and cyan when it is unusually low.
+- **Tape Speed.** The orange line counts trades reported by six spot feeds and five perpetual feeds in each candle. The **background** shows the rolling z-score of **perpetual CVD minus spot CVD**. Cumulative volume delta (CVD) adds the dollar value of buyer-initiated trades and subtracts seller-initiated trades. Red means the difference is more than one standard deviation above its 1,440-candle mean, cyan means more than one below, and the range in between stays unshaded.
+- **Funding Rate.** The bottom line combines the perpetual venues’ estimated funding rates. The collector converts each rate to an eight-hour equivalent and weights it by that venue’s open interest. Green means longs pay shorts on average, and red means shorts pay longs.
 
 ## How it works
 
-- **Normalize exchange feeds.** Rust adapters convert quantities to common units and track freshness for each feed. Coinbase contributes spot trades. Aggregate open interest sums positions across the five perpetual venues and requires a fresh reading from each one. [Exchange adapters](backend/src/exchanges/) · [Indicator definitions](docs/indicators.md)
+- **Normalize exchange feeds.** Rust adapters convert quantities to common units and track freshness for each feed. Coinbase contributes spot trades. Binance, Bybit, OKX, Hyperliquid, and Kraken supply both spot and perpetual data. The collector publishes aggregate open interest only when all five perpetual venues have fresh readings. [Exchange adapters](backend/src/exchanges/) · [Indicator definitions](docs/indicators.md)
 - **Recover missing history.** The collector saves minute revisions locally and checks historical observations after a disconnect. For example, a Binance open-interest sample can arrive in the following hour’s archive. The backfill assigns it to its exchange timestamp and republishes the affected candles. [Historical backfill](backend/src/history/backfill/)
 - **Reconstruct the order book.** For BTC, the collector combines a Binance depth snapshot with sequenced updates to track bids and asks. A sequence gap triggers a fresh snapshot. Enable **Chart settings → Order book / order flow** to inspect depth and flow alongside price. [Order-book implementation](backend/src/orderbook/) · [Chart guide](docs/order-book.md)
 - **Publish chart updates.** A server-side worker computes indicators from committed minutes. WebSocket clients share the results for each timeframe, and the Svelte dashboard draws incremental updates on canvas. [Feature engine](packages/market-features/) · [Chart renderer](frontend/src/lib/chart/)
