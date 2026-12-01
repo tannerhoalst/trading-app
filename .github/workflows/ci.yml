@@ -75,4 +75,4 @@ jobs:
       - run: node --test ../packages/market-features/tests/*.test.js
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
+      - run: npm run test:browser -- --reporter=github
