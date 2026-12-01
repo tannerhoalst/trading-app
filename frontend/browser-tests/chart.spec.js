@@ -62,7 +62,7 @@ function historical(price = 100, minutes = 1000) {
 		}))
 	};
 }
-async function setup(page) {
+async function setup(page, initialHistory = historical()) {
 	const errors = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	const connections = [];
@@ -77,7 +77,7 @@ async function setup(page) {
 				symbol: new URL(socket.url()).searchParams.get('symbol')
 			})
 		);
-		socket.send(JSON.stringify(historical()));
+		socket.send(JSON.stringify(initialHistory));
 	});
 	await page.goto('/');
 	await expect(page.getByRole('button', { name: 'Connected', exact: true })).toBeVisible();
@@ -614,7 +614,16 @@ test('OI and Tape Speed shade independently from their own scores', async ({ pag
 });
 
 test('perpetual volume bands render independently of OI', async ({ page }) => {
-	const { connections, errors } = await setup(page);
+	await page.addInitScript(() => {
+		window.bandLabels = new Set();
+		const fillText = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...args) {
+			// Band guides draw two upper and two lower deviations on the price pane.
+			if (y < this.canvas.height / window.devicePixelRatio / 2 && /^-?\d+\.\d{2}%$/.test(text))
+				window.bandLabels.add(text);
+			return fillText.call(this, text, x, y, ...args);
+		};
+	});
 	const payload = historical();
 	for (const row of payload.data) {
 		delete row.open_interest;
@@ -622,26 +631,16 @@ test('perpetual volume bands render independently of OI', async ({ page }) => {
 		delete row.bands;
 		delete row.band_moment;
 	}
-	connections[0].send(JSON.stringify(payload));
+	const { errors } = await setup(page, payload);
 	await page.getByRole('button', { name: '5m', exact: true }).click();
 	await page.getByRole('button', { name: '15m', exact: true }).click();
-	const countBandPixels = () =>
-		page.locator('.chart-canvas').evaluate((canvas) => {
-			const dpr = window.devicePixelRatio;
-			const pixels = canvas
-				.getContext('2d')
-				.getImageData(0, 0, canvas.width - 90 * dpr, Math.floor(canvas.height * 0.7)).data;
-			let count = 0;
-			for (let i = 0; i < pixels.length; i += 4) {
-				if (pixels[i] === 85 && pixels[i + 1] === 85 && pixels[i + 2] === 85) count++;
-			}
-			return count;
-		});
-	const before = await countBandPixels();
+	const deviations = () => page.evaluate(() => Array.from(window.bandLabels, parseFloat));
+	expect(await deviations()).toEqual([]);
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
 	await page.getByRole('button', { name: 'Rolling Deviation Bands', exact: true }).click();
 	await page.getByRole('button', { name: 'Chart settings', exact: true }).click();
-	await expect.poll(countBandPixels).toBeGreaterThan(before + 30);
+	await expect.poll(async () => (await deviations()).filter((n) => n > 0)).toHaveLength(2);
+	await expect.poll(async () => (await deviations()).filter((n) => n < 0)).toHaveLength(2);
 	expect(errors).toEqual([]);
 	await page.screenshot({ path: test.info().outputPath('rolling-bands.png') });
 });
