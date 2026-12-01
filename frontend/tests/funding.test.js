@@ -96,7 +96,7 @@ test('server funding uses closing estimates and preserves missing observations',
 	assert.equal(buildFeatureBars(rows).bars[0].fundingRate, null);
 	assert.equal(fundingMetricsToBar({ funding_rate: 0, funding_venues: 1 }).fundingRate, 0);
 	assert.equal(fundingMetricsToBar({ funding_rate: 0.01, funding_venues: 0 }).fundingRate, null);
-	assert.equal(fundingMetricsToBar({ funding_rate: 0.01, funding_venues: 63 }).fundingRate, 0.01);
+	assert.equal(fundingMetricsToBar({ funding_rate: 0.01, funding_venues: 47 }).fundingRate, 0.01);
 	assert.equal(fundingMetricsToBar({ funding_rate: 0.01, funding_venues: 64 }).fundingRate, null);
 	assert.equal(fundingMetricsToBar().fundingRate, null);
 });

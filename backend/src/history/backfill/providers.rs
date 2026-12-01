@@ -50,12 +50,10 @@ pub(super) async fn admit(
     static BINANCE: LastRequest = LastRequest::const_new(None);
     static ARCHIVE: LastRequest = LastRequest::const_new(None);
     static COINBASE: LastRequest = LastRequest::const_new(None);
-    static DERIBIT: LastRequest = LastRequest::const_new(None);
     static KRAKEN: LastRequest = LastRequest::const_new(None);
     let (budget, delay_ms) = match provider {
         Provider::BinanceRest => (&BINANCE, 1200),
         Provider::CoinbaseRest => (&COINBASE, 250),
-        Provider::DeribitRest => (&DERIBIT, 500),
         Provider::KrakenRest => (&KRAKEN, 1200),
         _ => (&ARCHIVE, 1200),
     };
@@ -271,9 +269,11 @@ async fn download_from(
             .map(Some);
     }
     if spec.venue == 0 && spec.kind == Kind::Oi {
-        return binance_open_interest(client, source, hour, binance, pass)
-            .await
-            .map(Some);
+        // The public REST feed has limited retention. A historical study can
+        // also consume the timestamped OI observations in the hourly archive.
+        if let Ok(file) = binance_open_interest(client, source, hour, binance, pass).await {
+            return Ok(Some(file));
+        }
     }
     let date = DateTime::<Utc>::from_timestamp_millis(hour as i64).ok_or("invalid hour")?;
     let file = format!(

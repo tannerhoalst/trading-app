@@ -175,7 +175,7 @@ fn check_receipt(r: &Receipt) -> Result<()> {
     }
     Ok(())
 }
-fn read_frame(dir: &Path, r: &Receipt) -> Result<Vec<Input>> {
+pub(super) fn read_frame(dir: &Path, r: &Receipt) -> Result<Vec<Input>> {
     check_receipt(r)?;
     let mut file = File::open(dir.join(&r.segment)).map_err(|e| e.to_string())?;
     file.seek(SeekFrom::Start(r.offset))

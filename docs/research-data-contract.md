@@ -13,7 +13,7 @@ into the earlier chart-driven lifecycle and is unsuitable for autonomous consume
 
 Each market root has two append-only schema-2 journals (legacy records remain readable):
 
-- `research/six-venues/events`: normalized trades from Binance, Bybit, OKX, Hyperliquid, Coinbase, and Kraken; OI, perpetual
+- `research/six-venues/events`: normalized trades from Binance, Bybit, OKX, Hyperliquid, Coinbase (spot only), and Kraken; OI, perpetual
   prices, funding observations, and explicit gap/disconnect events. Records retain instrument,
   venue/market, trade identity, exchange and receive timestamps, sequence, and chained SHA-256
   checksums. Duplicate deliveries remain visible; the builder deduplicates them. Quantities are
@@ -136,7 +136,7 @@ Metrics include `feature_publish_seconds` and `feature_worker_restarts_total`.
 `GET /api/markets/BTCUSDT/research/features?timeframe=5m` requires decision eligibility by default.
 It returns 503 with diagnostic reasons for stale or incomplete inputs. `require_eligible=false`
 explicitly requests diagnostic/chart output; it does not authorize trading. `complete-inputs-v2`
-requires current source candles, fresh evidence for all six venues' spot/perpetual/OI/funding feeds,
+requires current source candles, fresh evidence for all six spot feeds and five perpetual/OI/funding feeds,
 complete price/trade/OI/funding coverage, finalized trades, and 1,440 complete contiguous feature
 observations. Long timeframes without sufficient retained warmup remain ineligible. Eligibility is
 checked again at API delivery and by `bindDecision` at actual decision time. Feed evidence is durable

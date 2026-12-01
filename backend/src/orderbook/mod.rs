@@ -31,8 +31,17 @@ impl Default for Config {
 }
 pub fn artifact() -> &'static str {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| journal::hash(include_bytes!("engine.rs")))
-        .as_str()
+    // Receipts pin the transition implementation. The read-only execution projection
+    // is independently pinned in replay bundles and does not change captured state.
+    HASH.get_or_init(|| {
+        journal::hash(
+            include_str!("engine.rs")
+                .strip_suffix("\npub mod execution;\n")
+                .expect("execution module declaration")
+                .as_bytes(),
+        )
+    })
+    .as_str()
 }
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -47,6 +56,7 @@ pub fn now_ns() -> u64 {
         .as_nanos() as u64
 }
 struct State {
+    scheduled: engine::execution::ScheduledBook,
     engine: Engine,
     revision: u64,
     epoch: String,
@@ -76,6 +86,7 @@ impl Hub {
         };
         Self {
             state: Arc::new(Mutex::new(State {
+                scheduled: Default::default(),
                 engine: Engine::default(),
                 revision: 0,
                 epoch: format!("{}-{}", std::process::id(), now_ns()),
@@ -91,6 +102,10 @@ impl Hub {
             symbol: symbol.into(),
             health: None,
         }
+    }
+    pub(crate) fn scheduled(&self, cutoff: u64) -> Option<Option<serde_json::Value>> {
+        let state = self.state.lock().unwrap();
+        (state.scheduled.cutoff == Some(cutoff)).then(|| state.scheduled.observation.clone())
     }
     fn error(&self, error: String) {
         if let Some(health) = &self.health {
@@ -108,8 +123,33 @@ impl Hub {
     pub fn router(self) -> axum::Router {
         axum::Router::new()
             .route("/orderbook", axum::routing::get(query))
+            .route("/orderbook/quote", axum::routing::get(quote))
             .with_state(self)
     }
+}
+async fn quote(
+    axum::extract::State(hub): axum::extract::State<Hub>,
+) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
+    let s = hub.state.lock().unwrap();
+    let unavailable = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+    if !hub.config.enabled
+        || hub.symbol != "BTCUSDT"
+        || s.error.is_some()
+        || s.transport_error.is_some()
+    {
+        return Err(unavailable);
+    }
+    let receipt = s.receipt.as_ref().ok_or(unavailable)?;
+    let mut event = engine::execution::quote(
+        &s.engine,
+        receipt,
+        s.published_at_ms.max(receipt.durable_available_at_ms),
+        now_ms(),
+    )
+    .ok_or(unavailable)?;
+    event["capture_id"] = serde_json::json!(receipt.capture_id);
+    event["gap_count"] = serde_json::json!(s.engine.gaps);
+    Ok(axum::Json(event))
 }
 #[derive(Deserialize)]
 pub(crate) struct Query {

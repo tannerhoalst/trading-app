@@ -1,0 +1,21 @@
+{
+	"study_version": 2,
+	"decision_schedule": { "interval_ms": 300000, "offset_ms": 121000 },
+	"feature_profile": "aggregate",
+	"entry_rule": "round-trip-spread-fees-impact-v1",
+	"comparison_rule": "paired-complete-weeks-v1",
+	"study_start_ms": 1796083200000,
+	"train_ms": 2592000000,
+	"test_ms": 604800000,
+	"embargo_ms": 900000,
+	"horizon_ms": 300000,
+	"holdout_start_ms": 1801008000000,
+	"evidence": {
+		"min_train_rows": 1440,
+		"min_test_rows": 288,
+		"min_train_days": 5,
+		"min_test_days": 7,
+		"min_leaf_rows": 64,
+		"min_test_segment_percent": 80
+	}
+}

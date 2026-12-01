@@ -279,6 +279,8 @@ async fn writer(
                 let receipt = journal.append(&inputs)?;
                 let rows = {
                     let mut state = h.state.lock().unwrap();
+                    let super::State { scheduled, engine, receipt: previous, .. } = &mut *state;
+                    scheduled.before(receipt.durable_available_at_ms, engine, previous.as_ref());
                     for input in &inputs {
                         if let Err(error) = state.engine.apply(input) {
                             let _ = resync.try_send(error.clone());

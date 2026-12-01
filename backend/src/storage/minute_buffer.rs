@@ -19,6 +19,18 @@ pub struct MinuteHistory {
     capacity: usize,
 }
 
+fn certified_trade_flow(row: &TotalData) -> bool {
+    matches!(
+        row.provenance.perp_cvd,
+        MetricSource::LiveStream | MetricSource::PersistedLive
+    ) && row.trade_delta.is_some_and(|d| {
+        d.complete
+            && d.finalized
+            && d.universe_mask == crate::domain::Venue::TRADE_MASK
+            && d.coverage_mask == crate::domain::Venue::TRADE_MASK
+    })
+}
+
 impl Default for MinuteHistory {
     fn default() -> Self {
         Self::new()
@@ -59,10 +71,13 @@ impl MinuteHistory {
             item.funding = metrics;
             item.provenance.funding = MetricSource::LiveStream;
         }
+        let position = self
+            .data
+            .partition_point(|row| row.candle_open_time_secs < item.candle_open_time_secs);
         if let Some(existing) = self
             .data
-            .iter_mut()
-            .find(|row| row.candle_open_time_secs == item.candle_open_time_secs)
+            .get_mut(position)
+            .filter(|row| row.candle_open_time_secs == item.candle_open_time_secs)
         {
             // Price-builder updates must not erase independently collected funding.
             if item.funding == FundingMetrics::default() {
@@ -75,10 +90,9 @@ impl MinuteHistory {
                 item.candle_checked_at_ms = existing.candle_checked_at_ms;
                 item.provenance.candle = existing.provenance.candle;
             }
-            if existing.provenance.perp_cvd == MetricSource::HistoricalArchive
-                || (existing.trade_delta.is_some_and(|d| {
-                    d.complete && d.finalized && d.coverage_mask == crate::domain::Venue::TRADE_MASK
-                }) && item.trade_delta.is_none_or(|d| !d.complete))
+            if !certified_trade_flow(&item)
+                && (existing.provenance.perp_cvd == MetricSource::HistoricalArchive
+                    || certified_trade_flow(existing))
             {
                 item.trade_delta = existing.trade_delta;
                 item.provenance.perp_cvd = existing.provenance.perp_cvd;
@@ -100,7 +114,12 @@ impl MinuteHistory {
             *existing = item;
             return false;
         }
+        let mut insert_at = position;
         if self.data.len() == self.capacity {
+            if insert_at == 0 {
+                return false;
+            }
+            insert_at -= 1;
             if let Some(evicted) = self.data.pop_front() {
                 self.dirty_funding.remove(&evicted.candle_open_time_secs);
                 self.dirty_rows.remove(&evicted.candle_open_time_secs);
@@ -109,10 +128,7 @@ impl MinuteHistory {
         item.revisions.candle = item.revisions.candle.max(1);
         item.revisions.trades = item.revisions.trades.max(1);
         self.dirty_rows.insert(item.candle_open_time_secs);
-        self.data.push_back(item);
-        self.data
-            .make_contiguous()
-            .sort_by_key(|row| row.candle_open_time_secs);
+        self.data.insert(insert_at, item);
         true
     }
 
@@ -150,13 +166,12 @@ impl MinuteHistory {
 
     /// Price bootstrap has no authority over the independently reconstructed indicators.
     pub fn merge_prices(&mut self, mut rows: Vec<TotalData>) {
-        let existing: BTreeMap<_, _> = self
-            .data
-            .iter()
-            .map(|row| (row.candle_open_time_secs, row))
-            .collect();
         for row in &mut rows {
-            if let Some(previous) = existing.get(&row.candle_open_time_secs) {
+            if let Ok(index) = self
+                .data
+                .binary_search_by_key(&row.candle_open_time_secs, |r| r.candle_open_time_secs)
+            {
+                let previous = &self.data[index];
                 row.perp_bands = previous.perp_bands.clone();
                 row.trade_delta = previous.trade_delta;
                 row.provenance.perp_cvd = previous.provenance.perp_cvd;
@@ -206,14 +221,7 @@ impl MinuteHistory {
             // Legacy persisted rows can have live weekly-CVD provenance without
             // the candle deltas required by rolling CVD. Protect observations,
             // not that legacy marker. Never erase a valid delta with a gap.
-            if source.trade_delta.is_some()
-                && (target.trade_delta.is_none_or(|d| {
-                    !d.complete
-                        || !d.finalized
-                        || d.coverage_mask != crate::domain::Venue::TRADE_MASK
-                }) || (replace(target.provenance.perp_cvd)
-                    && replace(target.provenance.spot_cvd)))
-            {
+            if source.trade_delta.is_some() && !certified_trade_flow(target) {
                 target.trade_delta = source.trade_delta;
                 target.provenance.perp_cvd = source.provenance.perp_cvd;
                 target.provenance.spot_cvd = source.provenance.spot_cvd;
@@ -405,7 +413,7 @@ impl MinuteHistory {
 
     /// A newly discovered gap can invalidate an already published live minute.
     /// Its archive replacement remains authoritative and does not inherit the live gap.
-    pub fn invalidate_trade_coverage(&mut self, time: u64) -> bool {
+    pub fn invalidate_trade_coverage(&mut self, time: u64, trade_mask: u16) -> bool {
         let Some(row) = self
             .data
             .iter_mut()
@@ -415,14 +423,19 @@ impl MinuteHistory {
         };
         let mut changed = false;
         if let Some(bands) = row.perp_bands.as_mut() {
-            changed |= bands.certified & !bands.archived != 0;
-            bands.certified &= bands.archived;
+            for venue in crate::domain::Venue::PERP_VENUES {
+                let bit = 1 << venue as usize;
+                if trade_mask & (1 << (2 * venue as usize)) != 0 && bands.archived & bit == 0 {
+                    changed |= bands.certified & bit != 0;
+                    bands.certified &= !bit;
+                }
+            }
         }
         if row.provenance.perp_cvd != MetricSource::HistoricalArchive {
             if let Some(delta) = &mut row.trade_delta {
-                changed |= delta.complete || delta.coverage_mask != 0;
+                changed |= delta.complete || delta.coverage_mask & trade_mask != 0;
                 delta.complete = false;
-                delta.coverage_mask = 0;
+                delta.coverage_mask &= !trade_mask;
             }
         }
         if !changed {
@@ -454,7 +467,7 @@ fn revise(before: &TotalData, after: &mut TotalData) -> bool {
         .max(after.revisions.trades)
         .saturating_add(u64::from(trades))
         .max(1);
-    candle || trades
+    candle || trades || before.open_interest_ohlc != after.open_interest_ohlc
 }
 
 #[cfg(test)]
@@ -464,6 +477,7 @@ mod tests {
 
     fn row(time: u64) -> TotalData {
         TotalData {
+            oi_five_minute: None,
             perp_bands: None,
             candle_checked_at_ms: 0,
             revisions: Default::default(),
@@ -510,6 +524,7 @@ mod tests {
         replacement.candle.close = 105.0;
         assert!(!buffer.push(replacement));
         assert!(buffer.push(row(3)));
+        assert!(!buffer.push(row(1)));
         let rows = buffer.get_all_data();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].candle_open_time_secs, 2);
@@ -604,6 +619,7 @@ mod tests {
         live.provenance.perp_cvd = MetricSource::LiveStream;
         live.provenance.spot_cvd = MetricSource::LiveStream;
         live.trade_delta = Some(crate::domain::TradeDelta {
+            universe_mask: crate::domain::Venue::TRADE_MASK,
             perp: 100.0,
             ..Default::default()
         });
@@ -640,12 +656,41 @@ mod tests {
     }
 
     #[test]
+    fn finalized_live_flow_supersedes_an_archive_estimate_in_either_arrival_order() {
+        let mut archive = row(120);
+        archive.provenance.perp_cvd = MetricSource::HistoricalArchive;
+        archive.trade_delta = Some(crate::domain::TradeDelta {
+            universe_mask: crate::domain::Venue::TRADE_MASK,
+            coverage_mask: crate::domain::Venue::TRADE_MASK,
+            perp_volume: Some(20.0),
+            spot_volume: Some(10.0),
+            finalized: true,
+            ..Default::default()
+        });
+        let mut live = archive.clone();
+        live.provenance.perp_cvd = MetricSource::PersistedLive;
+        let delta = live.trade_delta.as_mut().unwrap();
+        delta.complete = true;
+        delta.perp = 7.0;
+        delta.perp_volume = Some(15.0);
+        for archive_first in [true, false] {
+            let mut buffer = MinuteHistory::new();
+            if archive_first {
+                buffer.merge_archive(vec![archive.clone()]);
+            }
+            buffer.push(live.clone());
+            buffer.merge_archive(vec![archive.clone()]);
+            assert_eq!(buffer.get_all_data()[0].trade_delta, live.trade_delta);
+        }
+    }
+    #[test]
     fn discovered_gap_revokes_complete_live_and_allows_recovery_with_a_new_revision() {
         let mut buffer = MinuteHistory::new();
         let mut live = row(120);
         live.provenance.perp_cvd = MetricSource::PersistedLive;
         live.provenance.spot_cvd = MetricSource::PersistedLive;
         live.trade_delta = Some(crate::domain::TradeDelta {
+            universe_mask: crate::domain::Venue::TRADE_MASK,
             perp: 100.0,
             complete: true,
             coverage_mask: crate::domain::Venue::TRADE_MASK,
@@ -660,12 +705,16 @@ mod tests {
         archive.provenance.spot_cvd = MetricSource::HistoricalArchive;
         buffer.merge_archive(vec![archive.clone()]);
         assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 100.0);
-        assert!(buffer.invalidate_trade_coverage(120));
+        assert!(buffer.invalidate_trade_coverage(120, 1 << 3));
         assert!(!buffer.get_all_data()[0].trade_delta.unwrap().complete);
+        assert_eq!(
+            buffer.get_all_data()[0].trade_delta.unwrap().coverage_mask,
+            crate::domain::Venue::TRADE_MASK & !(1 << 3)
+        );
         assert!(buffer.get_all_data()[0].revisions.trades > revision);
         buffer.merge_archive(vec![archive]);
         assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 1_000.0);
-        assert!(!buffer.invalidate_trade_coverage(120));
+        assert!(!buffer.invalidate_trade_coverage(120, 1 << 3));
     }
     #[test]
     fn price_only_refresh_preserves_indicators_and_rejects_older_cached_prices() {
@@ -677,6 +726,7 @@ mod tests {
         enriched.open_interest = 50.0;
         enriched.open_interest_ohlc = Some(OpenInterestOhlc::new(50.0));
         enriched.trade_delta = Some(crate::domain::TradeDelta {
+            universe_mask: crate::domain::Venue::TRADE_MASK,
             perp: 1_000.0,
             ..Default::default()
         });

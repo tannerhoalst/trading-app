@@ -231,8 +231,47 @@ pub fn read_parquet(path: &Path, mut visit: impl FnMut(Input) -> Result<()>) -> 
     }
     Ok(messages)
 }
+fn study_hour(args: &[String]) -> Result<()> {
+    let start = args[1].parse::<u64>().map_err(|_| "invalid UTC hour")?;
+    if start % 3_600_000 != 0 {
+        return Err("unaligned UTC hour".into());
+    }
+    let path = Path::new(&args[2]);
+    let meta: serde_json::Value = serde_json::from_reader(
+        File::open(path.with_extension("source.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let date = chrono::DateTime::from_timestamp_millis(
+        i64::try_from(start).map_err(|_| "invalid UTC hour")?,
+    )
+    .ok_or("invalid UTC hour")?;
+    let key = format!(
+        "binance_futures/{}/BTCUSDT_orderbook.parquet",
+        date.format("%Y-%m-%d/%H")
+    );
+    let file = fingerprint(path)?;
+    if meta["provider"] != "CryptoHFTData"
+        || meta["key"] != key
+        || meta["sha256"] != file.sha256
+        || meta["bytes"] != file.bytes
+    {
+        return Err("archive source identity or checksum mismatch".into());
+    }
+    let clock_regressions = super::engine::execution::archive_hour(
+        path,
+        &file.sha256,
+        start,
+        Path::new(&args[3]),
+        Path::new(&args[5]),
+    )?;
+    atomic_json(
+        Path::new(&args[4]),
+        &serde_json::json!({"hour_ms":start,"dropped_clock_regressions":clock_regressions,"key":key,"sha256":file.sha256,"book_artifact_sha256":super::artifact(),"projection_sha256":journal::hash(include_bytes!("engine/execution.rs"))}),
+    )
+}
 pub fn cli(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
+        Some("study-hour") if args.len() == 6 => study_hour(args),
         Some("import") if args.len() >= 3 => import(Path::new(&args[1]), &args[2..]),
         Some("replay") if args.len() == 3 => replay_live(Path::new(&args[1]), Path::new(&args[2])),
         Some("replay-at") if args.len() == 5 => replay_at(Path::new(&args[1]), &args[2], args[3].parse().map_err(|_| "invalid decision time")?, Path::new(&args[4])),

@@ -1,7 +1,7 @@
 // One cache per subscribed market/timeframe in the supervised publisher. Replay remains stateless.
 import { aggregateCandles, getIntervalStart } from "./timeframes.js";
 import { TIMEFRAMES, CHART_HISTORY_MINUTES } from "./contract.js";
-import { openInterestCandle } from "./openInterest.js";
+import { openInterestClose } from "./openInterest.js";
 import { decisionFromBars, decisionVector } from "./index.js";
 import { cvdSeries, CVD_WINDOW_BARS } from "./rollingCvd.js";
 import { rollingDistribution } from "./rollingDistribution.js";
@@ -14,8 +14,6 @@ function affected(ranges, start, end) {
 	if (last && last.end >= start) last.end = Math.max(last.end, end);
 	else ranges.push({ start, end });
 }
-
-const oiLevel = (bar) => openInterestCandle(bar)?.close ?? null;
 
 export class IncrementalChart {
 	constructor(timeframe) {
@@ -96,6 +94,7 @@ export class IncrementalChart {
 				rollingBands: old?.rollingBands,
 				rollingCvd: old?.rollingCvd,
 				openInterestZScore: old?.openInterestZScore,
+                openInterestSampleCount: old?.openInterestSampleCount,
 				hurstExponent:
 					(previousIndex ? previous[previousIndex.get(time)] : old)
 						?.hurstExponent ?? null,
@@ -134,7 +133,7 @@ export class IncrementalChart {
 				bar.volume !== old.volume
 			)
 				firstPrice = Math.min(firstPrice, i);
-			if (moved || oiLevel(bar) !== oiLevel(old)) {
+			if (moved || openInterestClose(bar) !== openInterestClose(old)) {
 				// At the next scheduled moment rebuild after expiration the unchanged suffix is exact again.
 				const end =
 					Math.ceil((i + CVD_WINDOW_BARS) / CVD_WINDOW_BARS) * CVD_WINDOW_BARS;
@@ -169,7 +168,10 @@ export class IncrementalChart {
 		};
 		for (const { start, end } of oi)
 			for (let i = start; i < end; i++) {
-				writable(i).openInterestZScore = this.oi(oiLevel(bars[i]), i).zScore;
+				const stats = this.oi(openInterestClose(bars[i]), i);
+                const bar = writable(i);
+                bar.openInterestZScore = stats.zScore;
+                bar.openInterestSampleCount = stats.sampleCount;
 				this.work.oi++;
 			}
 		for (const { start, end } of flow)

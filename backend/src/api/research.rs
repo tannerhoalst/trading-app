@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 #[derive(Clone)]
 struct ResearchState {
+    orderbook: crate::orderbook::Hub,
     research: Research,
     symbol: String,
 }
@@ -30,12 +31,16 @@ fn internal(error: impl ToString) -> Error {
     (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
-pub fn router(research: Research, symbol: String) -> Router {
+pub fn router(research: Research, symbol: String, orderbook: crate::orderbook::Hub) -> Router {
     Router::new()
         .route("/research/as-of", get(snapshot))
         .route("/research/revisions", get(revisions))
         .route("/research/features", get(features))
-        .with_state(ResearchState { research, symbol })
+        .with_state(ResearchState {
+            research,
+            symbol,
+            orderbook,
+        })
 }
 async fn snapshot(
     State(state): State<ResearchState>,
@@ -121,8 +126,11 @@ async fn revisions(
 
 #[derive(Deserialize)]
 struct FeatureQuery {
+    #[serde(default)]
+    include_orderbook: bool,
     timeframe: Option<String>,
     require_eligible: Option<bool>,
+    scheduled_at_ms: Option<u64>,
 }
 async fn features(
     State(state): State<ResearchState>,
@@ -134,6 +142,45 @@ async fn features(
             StatusCode::BAD_REQUEST,
             "unsupported feature timeframe".into(),
         ));
+    }
+    if query.include_orderbook && query.scheduled_at_ms.is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "decision book requires a scheduled cutoff".into(),
+        ));
+    }
+    if let Some(cutoff) = query.scheduled_at_ms {
+        if timeframe != "5m" || !crate::features::is_decision_slot(cutoff) {
+            return Err((StatusCode::BAD_REQUEST, "unsupported decision slot".into()));
+        }
+        let mut envelope = state.research.features.scheduled(cutoff).ok_or((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "scheduled publication unavailable".into(),
+        ))?;
+        if query.include_orderbook {
+            let book = state.orderbook.scheduled(cutoff);
+            // Let the first strictly later durable batch close the book prefix.
+            if book.is_none() && crate::orderbook::now_ms() < cutoff + 750 {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "scheduled book pending".into(),
+                ));
+            }
+            envelope["decision_book"] = book.flatten().unwrap_or(serde_json::Value::Null);
+        }
+        if query.require_eligible.unwrap_or(true)
+            && ((query.include_orderbook
+                && !envelope["decision_book"]["normalized_ofi_30s"].is_number())
+                || envelope["eligibility"]["eligible_for_decision"] != true
+                || envelope["served_at_ms"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    .saturating_sub(cutoff)
+                    > 3000)
+        {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, envelope.to_string()));
+        }
+        return Ok(Json(envelope));
     }
     // Default 5m is published continuously without a browser. Other views are requested
     // explicitly; keep the subscription alive while waiting for a fresh publication.

@@ -101,7 +101,11 @@ impl MarketAggregator {
         open_interest_base: f64,
         timestamp_ms: u64,
     ) -> bool {
-        if !open_interest_base.is_finite() || open_interest_base <= 0.0 || timestamp_ms == 0 {
+        if venue.bit() & Venue::PERP_MASK == 0
+            || !open_interest_base.is_finite()
+            || open_interest_base <= 0.0
+            || timestamp_ms == 0
+        {
             return false;
         }
         let Some(state) = self.states.get_mut(&venue) else {
@@ -137,8 +141,9 @@ impl MarketAggregator {
     pub fn snapshot(&mut self, now_ms: u64) -> Option<AggregateSnapshot> {
         let mut fresh_perpetual_prices = self
             .states
-            .values()
-            .filter_map(|state| {
+            .iter()
+            .filter(|(venue, _)| venue.bit() & Venue::PERP_MASK != 0)
+            .filter_map(|(_, state)| {
                 is_fresh(state.perpetual, now_ms, self.stale_after_ms)
                     .then_some(state.perpetual.value)
             })
@@ -290,17 +295,17 @@ mod tests {
             .update_open_interest(
                 full.open_interest_base,
                 now,
-                full.open_interest_venue_count == Venue::ALL.len(),
+                full.open_interest_venue_mask == Venue::PERP_MASK,
             )
             .unwrap();
-        assert_eq!(candle.low, 300_000.0);
+        assert_eq!(candle.low, 250_000.0);
         let partial = aggregate.snapshot(now + 1).unwrap();
-        assert_eq!(partial.open_interest_base, 250_000.0); // Previous implementation recorded this as the low.
+        assert_eq!(partial.open_interest_base, 200_000.0); // Previous implementation recorded this as the low.
         assert!(builder
             .update_open_interest(
                 partial.open_interest_base,
                 now + 1,
-                partial.open_interest_venue_count == Venue::ALL.len()
+                partial.open_interest_venue_mask == Venue::PERP_MASK
             )
             .is_none());
         aggregate.update_open_interest(Venue::Bybit, 50_010.0, now + 2);
@@ -309,13 +314,13 @@ mod tests {
             .update_open_interest(
                 recovered.open_interest_base,
                 now + 2,
-                recovered.open_interest_venue_count == Venue::ALL.len(),
+                recovered.open_interest_venue_mask == Venue::PERP_MASK,
             )
             .unwrap();
-        assert_eq!(candle.open, 300_000.0);
-        assert_eq!(candle.low, 300_000.0);
-        assert_eq!(candle.high, 300_010.0);
-        assert_eq!(candle.close, 300_010.0);
+        assert_eq!(candle.open, 250_000.0);
+        assert_eq!(candle.low, 250_000.0);
+        assert_eq!(candle.high, 250_010.0);
+        assert_eq!(candle.close, 250_010.0);
         assert!(candle.coverage_complete);
         // A minute with no complete sample must not inherit the preceding OI close.
         assert!(builder
@@ -352,14 +357,17 @@ mod tests {
         for venue in Venue::ALL {
             assert!(aggregate.record_trade(&trade(venue, MarketKind::Spot, 100.0, 1.0, now)));
             assert!(aggregate.update_perpetual_price(venue, 101.0, now));
-            assert!(aggregate.update_open_interest(venue, 10.0, now));
+            assert_eq!(
+                aggregate.update_open_interest(venue, 10.0, now),
+                venue != Venue::Coinbase
+            );
         }
         let snapshot = aggregate.snapshot(now).unwrap();
-        assert_eq!(snapshot.perp_venue_count, 6);
-        assert_eq!(snapshot.open_interest_venue_count, 6);
-        assert_eq!(snapshot.open_interest_base, 60.0);
-        assert_eq!(snapshot.open_interest_venue_mask, 63);
-        assert_eq!(snapshot.profile_venue_mask, 63);
+        assert_eq!(snapshot.perp_venue_count, 5);
+        assert_eq!(snapshot.open_interest_venue_count, 5);
+        assert_eq!(snapshot.open_interest_base, 50.0);
+        assert_eq!(snapshot.open_interest_venue_mask, Venue::PERP_MASK);
+        assert_eq!(snapshot.profile_venue_mask, Venue::PERP_MASK);
     }
 
     #[test]

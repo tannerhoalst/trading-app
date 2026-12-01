@@ -9,7 +9,7 @@ Hyperliquid, Coinbase, and Kraken when fresh data is available. Price-chart over
 | Bybit | BTCUSDT | BTCUSDT linear |
 | OKX | BTC-USDT | BTC-USDT-SWAP |
 | Hyperliquid | UBTC/USDC, discovered from spot metadata | BTC |
-| Coinbase | BTC-USD | BTC_USDC-PERPETUAL on Deribit |
+| Coinbase | BTC-USD | Spot only |
 | Kraken | BTC/USD | PF_XBTUSD |
 
 Premium Index and liquidation collection have been removed, including their dedicated live feeds,
@@ -35,9 +35,8 @@ The off-session segment is transparent; its white baseline, boundary markers, an
 ## Aggregate open interest
 
 Open interest is normalized to the selected base asset (BTC or ENA). OI observations are accepted only when Binance, Bybit, OKX,
-Hyperliquid, Coinbase, and Kraken all have fresh, valid OI. A venue timeout is missing coverage, not a contraction in
-open interest. Partial-venue totals remain available internally for diagnostics and other independently
-weighted indicators, but never enter OI candle highs/lows. OI uses a longer freshness window than prices.
+Hyperliquid and Kraken all have fresh, valid OI. The same five venues supply historical and live candles.
+Verified minutes carry venue mask 47. Earlier aggregate OI is rebuilt from exchange observations.
 
 Each displayed candle starts at zero and extends to verified closing OI
 minus opening OI in units of the selected base asset. Increases are green, decreases are red,
@@ -47,7 +46,9 @@ uses its own aggregated open and close.
 
 A one-physical-pixel white line plots verified aggregate closing OI above the z-score shading
 and behind the candle bodies. Its range fits the visible OI closes independently of the change
-axis.
+axis. If an earlier minute in a five-minute candle is missing but the final minute has verified
+five-venue OI, the white line and background use that close. The change body requires verified OI in every minute.
+A missing close leaves a gap. Historical candle extrema span the observed aggregate samples.
 
 The background measures the **level** of closing OI. The server publishes `openInterestZScore`
 using the population mean and standard deviation of verified closes in the trailing 1,440 chart
@@ -68,7 +69,7 @@ Each trade contributes signed quote notional:
 `signed_notional = price × base quantity × (buyer initiated ? +1 : -1)`
 
 The Tape Speed background uses cumulative perpetual CVD minus cumulative spot CVD.
-The sources remain the six-venue aggregate; quote currencies are treated at parity.
+The aggregate uses six spot and five perpetual feeds; quote currencies are treated at parity.
 This keeps the underlying imbalance from **Perp Imbalance Meter** on page 4 of
 [`pecker_dashboard.pdf`](../backend/pecker_dashboard.pdf), but replaces its min/max-midpoint
 normalization with a rolling distribution centered on the mean:
@@ -153,12 +154,14 @@ limit (120 seconds by default). Missing, stale, nonpositive, or future OI is exc
 negative funding rates are valid. If no venue qualifies, the rate is unavailable.
 
 Binance, Bybit, and OKX intervals come from funding metadata; Hyperliquid rates are hourly.
-Kraken's currently applicable relative hourly funding rate is multiplied by eight. Deribit supplies the current eight-hour-equivalent rate for its linear USDC perpetual.
+Kraken's currently applicable relative hourly funding rate is multiplied by eight.
 Binance's default is eight hours when its successful funding-info response contains no adjustment.
 
-Each minute retains its last observed OI-weighted estimate. Later OI updates affect the current
-minute, never previously completed minutes. Larger chart candles use their closing minute's
-estimate, so historical candles are not reweighted using today's OI. Historical estimates use archived funding rates and contemporaneous OI when available.
+Each minute retains its last observed OI-weighted estimate. The five-minute chart and model use
+the estimate from the candle’s closing minute. Successive candles can show different values
+as venue rates or OI weights change, even between settlements. The eight-hour unit applies to
+every observation. Other multi-minute chart candles also use their closing minute’s estimate.
+Historical estimates use archived funding rates and contemporaneous OI when available.
 
 The bottom pane shows Funding Rate as a one-physical-pixel line: positive values are green
 (`#00cc00`), negative values red (`#ff3333`), and flat zero segments white (`#ffffff`).
@@ -184,7 +187,7 @@ remain unavailable and break the line. Startup and feed gaps can produce partial
 Historical Binance counts come from the number-of-trades field in official minute klines;
 other venues count validated, deduplicated archive trade records. Counts reflect each source's
 reporting granularity, which may group executions, rather than a universal count of individual
-matches. The existing archive validation and full twelve-feed requirement apply to backfilled counts.
+matches. The existing archive validation and full eleven-feed requirement apply to backfilled counts.
 Legacy saved rows without counts are enriched without replacing live CVD. Version-1 trade caches
 refresh automatically; OI and funding caches remain reusable.
 
@@ -194,9 +197,8 @@ Chart settings offers **Rolling Deviation Bands**, calculated by the server feat
 **1,440 candles on the selected timeframe**, including the forming candle.
 
 The server builds a perpetual high, low, close and quote-volume total for each venue on the
-selected timeframe. The six inputs are Binance, Bybit, OKX, Hyperliquid, Coinbase and Kraken.
-Coinbase's input is its linear USDC perpetual traded on Deribit by Coinbase. It gets the same
-volume weighting as every other venue and counts once. The main candlesticks show Binance prices.
+selected timeframe. Binance, Bybit, OKX, Hyperliquid and Kraken supply the perpetual inputs.
+The main candlesticks show Binance prices.
 
 For each candle, combine the venue highs, lows and closes separately using each venue's share
 of total traded quote volume (USD, USDT and USDC at face value). Let `P = (weighted_high + weighted_low +
@@ -214,8 +216,7 @@ bands use the valid observations in the window and carry partial status until co
 Older minute records may contain only the Binance candle and aggregate trade totals. The archive
 worker can restore band inputs from per-venue trade summaries with recorded ranges, closes and
 volume, or from the Binance perpetual kline. Aggregate totals alone cannot recover historical
-venue highs or lows. For historical recovery, the backend reads Coinbase perpetual executions
-from Deribit's historical endpoint. It checks Kraken BTC trade files against Kraken's minute
+venue highs or lows. For historical recovery, the backend checks Kraken BTC trade files against Kraken's minute
 trade counts and fetches missing executions. For Hyperliquid it also checks the next hourly file
 for late fills and validates counts against exchange candles. Unresolved differences leave the
 affected five-minute candles unavailable. See the [repair command](../backend/README.md#indicator-backfill)
@@ -277,9 +278,9 @@ configuration omits the setting. Set it to `false` to collect locally only.
 | Indicator | Historical input |
 | --- | --- |
 | Price / candle-volume overlays | Binance closed perpetual candles |
-| Rolling deviation bands | Per-venue perpetual highs, lows, closes and quote volumes from all six venues |
-| CVD background | Binance spot/perp candle taker-buy quote volume (`2 × buy − total`); individual Bybit, OKX, Hyperliquid, Coinbase and Kraken spot/perp trades |
-| OI change candles and OI background | Local six-venue OI observations, normalized to the selected base asset. The historical sources lack verified minute-level Coinbase perpetual OI. |
+| Rolling deviation bands | Per-venue perpetual highs, lows, closes and quote volumes from all five perpetual venues |
+| CVD background | Binance spot/perp candle taker-buy quote volume (`2 × buy − total`); Bybit, OKX, Hyperliquid and Kraken spot/perp trades, plus Coinbase spot trades |
+| OI change candles and OI background | Fresh base-asset levels from the five perpetual venues, live or reconstructed from exchange archives. |
 | Funding Rate | Archived funding estimates normalized to eight hours and weighted by historical base OI |
 | OI profile | Changes between consecutive valid closing-minute aggregate OI observations, placed at the contemporaneous OI-weighted price |
 
@@ -361,9 +362,9 @@ with CVD but no trade counts remain eligible for backfill; a recorded count of z
 
 Each metric is merged separately. Exchange candle corrections replace local closed candles;
 a candle's validation time prevents an older cache entry from undoing a newer exchange response.
-Archived trade flow replaces incomplete live values. Finalized live flow with all twelve feeds
-observed and no known gaps remains authoritative; late live patches cannot undo an archive
-replacement. Live OI and funding observations retain their own provenance. A price-only bootstrap
+Archived trade flow replaces incomplete live values. Finalized live flow with all eleven feeds
+observed and no known gaps remains authoritative; a finalized, verified live minute can supersede an archive estimate. Gaps revoke only the
+affected trade feeds and live perpetual-band contributions. Live OI and funding observations retain their own provenance. A price-only bootstrap
 does not alter indicator inputs. Repeated imports replace previous contributions rather than add. Rolling bands are recalculated from per-venue perpetual candles in the server feature worker;
 legacy calendar-band moments are not active indicator inputs. Historical
 profile bins are separate from live bins and are replaced on refresh.
@@ -377,7 +378,7 @@ bounded to 500,000 entries and approximately four minutes; exhaustion fails clos
 A bounded 120-second event-lateness allowance updates the correct minute, including event-time
 open/close ordering. Finalization waits until minute end plus 120 seconds and runs even in quiet
 markets. `coverage_mask` assigns two bits per venue (perpetual then spot), in Binance, Bybit, OKX,
-Hyperliquid, Coinbase, Kraken order. `complete` requires all twelve feeds to cover the entire minute without a known
+Hyperliquid, Coinbase, Kraken order. `complete` requires all eleven feeds to cover the entire minute without a known
 gap and `finalized=true`. Consecutive minute buckets alone never establish completeness. A later
 gap discovery revokes published live completeness and permits historical repair. Feeds without
 sequence guarantees still rely on observed socket continuity; this cannot prove every exchange
@@ -393,11 +394,11 @@ publications with a separate publisher epoch and revision, including all depende
 Each new connection receives a full feature snapshot before accepting patches.
 
 These checks detect common corruption and coverage problems; they cannot prove an archive has
-every trade. CVD requires all twelve trade sources for a reconstructed minute and uses available paired history
+every trade. CVD requires all eleven trade sources for a reconstructed minute and uses available paired history
 immediately, with no warm-up label. Archive deltas retain `complete=false` because collector
 continuity is unverified. OI is a closing-minute, as-of sample: Binance values can be up to five
-minutes old, other venues up to two minutes old, and all six must qualify. Its historical OHLC is
-a single sampled level, not true intraminute extrema. The sampled historical OI profile cannot
+minutes old, other venues up to two minutes old, and all five perpetual venues must qualify. Its historical OHLC is
+based on observed levels at the minute boundaries. The sampled historical OI profile cannot
 reproduce every change captured by the live feed; gaps rebase it instead of creating false activity.
 
 
@@ -444,11 +445,11 @@ remain unresolved. Routine due revalidation alone does not degrade health. Prome
 cargo test -p backend live_archive_smoke -- --ignored --nocapture
 ```
 
-Coinbase Exchange supplies USD spot trades. Coinbase migrated its international perpetuals to Deribit on October 1, 2026. The collector uses Deribit’s linear USDC perpetual for each supported asset. Quote notionals follow the existing USD/USDC/USDT parity convention. [Coinbase migration FAQ](https://help.coinbase.com/en/international-exchange/deribit/institutional-faqs)
+Coinbase Exchange supplies USD spot trades only. Its trade-coverage bit is 9. Bit 8 is reserved. The complete trade mask is 3839.
 
-The backfill worker pages the four new trade histories and fetches Kraken’s one-minute OI and relative funding history. A reconstructed CVD or tape minute requires trade data from all twelve feeds. Archive gaps can delay or prevent reconstruction. The worker has no verified minute-level Deribit OI archive. Six-venue OI and its z-score therefore build from locally recorded observations. Historical funding uses the venues with contemporaneous rates and OI, with the contributor set in `funding_venues`. A full 1,440-bar window on a five-minute chart spans five days.
+The backfill worker pages Coinbase spot and both Kraken trade histories and fetches Kraken’s one-minute OI and relative funding history. A reconstructed CVD or tape minute requires trade data from all eleven feeds. Five-venue OI history uses fresh observations from each perpetual exchange. Gaps can persist for periods without recordings. Historical funding uses the venues with available rates and published OI, with the contributor set in `funding_venues`. A full 1,440-bar window on a five-minute chart spans five days.
 
-This release writes `indicator_state.v5.json`, `minute_metrics.v8.<session>.jsonl`, and research journals under `research/six-venues/`. Earlier four-venue records stay on disk. Binance price history and existing per-source archive caches remain reusable. WebSocket schema 19 uses venue bits 0–5 in Binance, Bybit, OKX, Hyperliquid, Coinbase, Kraken order. Deploy the frontend and backend together and reload open browser tabs.
+This release writes `indicator_state.v6.json`, `minute_metrics.v8.<session>.jsonl`, and research journals under `research/six-venues/`. Earlier four-venue records stay on disk. Binance price history and existing per-source archive caches remain reusable. WebSocket schema 19 uses venue bits 0–5 in Binance, Bybit, OKX, Hyperliquid, Coinbase, Kraken order. Deploy the frontend and backend together and reload open browser tabs.
 
 The current minute and checkpoint schemas omit retired band fields. The server feature worker computes bands from candle OHLCV. Remove `trading.deviation_band_multiplier` from custom configuration files;
 all shipped configurations have been updated. Rolling bands retain their 2.5 multiplier.
@@ -470,7 +471,7 @@ other's saved files. Both collect while the browser views either coin.
 | Bybit | BTCUSDT / BTCUSDT | ENAUSDT / ENAUSDT |
 | OKX | BTC-USDT / BTC-USDT-SWAP | ENA-USDT / ENA-USDT-SWAP |
 | Hyperliquid | UBTC/USDC / BTC | UENA/USDC / ENA |
-| Coinbase | BTC-USD / BTC_USDC-PERPETUAL | ENA-USD / ENA_USDC-PERPETUAL |
+| Coinbase | BTC-USD (spot only) | ENA-USD (spot only) |
 | Kraken | BTC/USD / PF_XBTUSD | ENA/USD / PF_ENAUSD |
 
 The displayed ENA/USDT perpetual candles come from Binance. UENA is Hyperliquid's Unit Ethena

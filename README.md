@@ -1,8 +1,7 @@
 # Bitcoin Market Observatory
 
 A local Bitcoin and Ethena market-data dashboard built with Rust and Svelte. Binance remains the authoritative
-price-candle feed, while live spot trades, perpetual trades, perpetual prices, and open interest are
-aggregated across Binance, Bybit, OKX, Hyperliquid, Coinbase, and Kraken.
+price-candle feed. Binance, Bybit, OKX, Hyperliquid and Kraken supply spot and perpetual data. Coinbase supplies spot trades.
 
 The application is read-only. It does not place trades.
 
@@ -95,7 +94,7 @@ against window extremes. Each candle retains its own historical score; gradients
 centers preserve the neutral region and add no EMA or score delay. Partial history remains
 usable immediately; flat windows are transparent. Fourteen displayed days have five additional
 days of hidden warmup context.
-OI accepts only samples with fresh values from all six venues.
+OI accepts only samples with fresh values from all five perpetual venues.
 The lower panes are Open Interest, Tape Speed, and Funding Rate, with equal heights.
 Funding uses fresh base-asset open-interest weights and an eight-hour rate equivalent. Its thin line
 is green above zero and red below zero, with no shaded fill; each candle retains its closing estimate.

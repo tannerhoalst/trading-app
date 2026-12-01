@@ -14,6 +14,7 @@ struct ExchangeCandle {
 
 #[derive(Default)]
 pub(super) struct History {
+    pub(super) study_day: Option<u64>,
     snapshot: Option<(Instrument, u64)>,
     counts: BTreeMap<(u64, u64), u64>,
     // The next iteration scans backwards, so today's primary is its adjacent file.
@@ -28,13 +29,30 @@ impl History {
         instrument: Instrument,
     ) -> Result<()> {
         let now = Utc::now().timestamp_millis() as u64;
-        let end = queue::end(now);
+        let end = self.study_day.map_or_else(
+            || queue::end(now),
+            |start| (start + 24 * HOUR).min(queue::end(now)),
+        );
         if self.snapshot == Some((instrument, end)) {
             return Ok(());
         }
         let mut counts = BTreeMap::new();
-        for (interval, span) in [("15m", 15 * MINUTE), ("5m", 5 * MINUTE), ("1m", MINUTE)] {
-            let start = source_start(now, Kind::Trades).max(end.saturating_sub(4995 * span));
+        for (interval, span) in [
+            ("1h", HOUR),
+            ("15m", 15 * MINUTE),
+            ("5m", 5 * MINUTE),
+            ("1m", MINUTE),
+        ] {
+            if span == HOUR && self.study_day.is_none() {
+                continue;
+            }
+            let start = self
+                .study_day
+                .unwrap_or_else(|| source_start(now, Kind::Trades))
+                .max(queue::end(now).saturating_sub(4995 * span));
+            if start >= end {
+                continue;
+            }
             let _slot = providers::admit(pass, Provider::CryptoHftData).await;
             let url = "https://api.hyperliquid.xyz/info";
             if providers::in_backoff(url) {
@@ -57,7 +75,7 @@ impl History {
                 .json()
                 .await
                 .map_err(|e| e.to_string())?;
-            if rows.is_empty() || rows.len() > 5000 {
+            if (self.study_day.is_none() && rows.is_empty()) || rows.len() > 5000 {
                 return Err("invalid Hyperliquid candle window".into());
             }
             for row in rows {
@@ -80,7 +98,7 @@ impl History {
 
     fn matched(&self, file: &FileSummary) -> u64 {
         let mut mask = 0;
-        for span in [15 * MINUTE, 5 * MINUTE, MINUTE] {
+        for span in [HOUR, 15 * MINUTE, 5 * MINUTE, MINUTE] {
             for start in (file.hour..file.hour + HOUR).step_by(span as usize) {
                 let Some(&expected) = self.counts.get(&(span, start)) else {
                     continue;

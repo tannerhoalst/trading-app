@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 5;
+pub const INDICATOR_CHECKPOINT_SCHEMA_VERSION: u16 = 6;
 
 #[derive(Debug, Clone)]
 pub struct IndicatorConfig {
@@ -138,7 +138,7 @@ impl EnhancedCandlestickBuilder {
 
     pub fn restore_recent_open_interest(&mut self, rows: &[TotalData]) {
         for row in rows.iter().rev().take(3) {
-            if let Some(ohlc) = row.open_interest_ohlc.filter(|c| c.coverage_complete) {
+            if let Some(ohlc) = row.open_interest_ohlc.filter(|c| c.verified()) {
                 self.open_interest_candles
                     .insert(row.candle_open_time_secs, ohlc);
             }
@@ -150,10 +150,7 @@ impl EnhancedCandlestickBuilder {
             return;
         };
         if latest.provenance.open_interest.is_available() {
-            if let Some(ohlc) = latest
-                .open_interest_ohlc
-                .filter(|candle| candle.coverage_complete)
-            {
+            if let Some(ohlc) = latest.open_interest_ohlc.filter(|c| c.verified()) {
                 self.open_interest_candles
                     .entry(latest.candle_open_time_secs)
                     .or_insert(ohlc);
@@ -229,6 +226,7 @@ impl EnhancedCandlestickBuilder {
         let signed = if is_buy { 1.0 } else { -1.0 } * price * quantity_base;
         let time = event_time / 1_000 / self.interval.as_secs() * self.interval.as_secs();
         let delta = self.trade_deltas.entry(time).or_insert(TradeDelta {
+            universe_mask: crate::domain::Venue::TRADE_MASK,
             perp_volume: Some(0.0),
             spot_volume: Some(0.0),
             ..Default::default()
@@ -315,6 +313,19 @@ impl EnhancedCandlestickBuilder {
             trade.count,
         );
         true
+    }
+
+    /// Keep the retained builder and already published minutes consistent after a late gap.
+    pub fn take_trade_gaps(&mut self) -> std::collections::BTreeMap<u64, u16> {
+        let gaps = self.feeds.take_invalidated();
+        for (&time, &mask) in &gaps {
+            if let Some(delta) = self.trade_deltas.get_mut(&time) {
+                delta.coverage_mask &= !mask;
+                delta.complete = false;
+                self.pending.insert(time);
+            }
+        }
+        gaps
     }
 
     /// Finalize only after the lateness budget; publish changes before retiring buckets.
@@ -497,6 +508,7 @@ impl EnhancedCandlestickBuilder {
     fn row(&self, candle_open_time_secs: u64, candle: Candle) -> TotalData {
         let (perp_cvd, spot_cvd) = self.cvd_at_close(candle_open_time_secs);
         TotalData {
+            oi_five_minute: None,
             perp_bands: self.perp_prices.get(&candle_open_time_secs).map(|slots| {
                 let delta = self.trade_deltas.get(&candle_open_time_secs);
                 let mut minute = crate::domain::PerpBandMinute::default();
@@ -654,6 +666,7 @@ mod tests {
         assert_eq!(
             first,
             OpenInterestOhlc {
+                venue_mask: crate::domain::Venue::PERP_MASK,
                 coverage_complete: true,
                 open: 100.0,
                 high: 120.0,

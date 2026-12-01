@@ -22,9 +22,9 @@ test('OI OHLC survives history, chart storage, live corrections and larger timef
 		candle_open_time: 0,
 		candle: { open: 10, high: 11, low: 9, close: 10 },
 		open_interest: 110,
-		open_interest_ohlc: first
+		open_interest_ohlc: { ...first, venue_mask: 47 }
 	});
-	assert.deepEqual(history.openInterestOhlc, first);
+	assert.deepEqual(history.openInterestOhlc, { ...first, venue_mask: 47 });
 	const data = new DataSeries();
 	data.loadBars([history, bar(60000, { open: 110, high: 130, low: 80, close: 95 })]);
 	let aggregate = aggregateCandles(data.bars, '5m')[0];
@@ -143,12 +143,13 @@ test('raw OI trace scales independently, breaks at unavailable closes, and sits 
 	indicator.renderValues(ctx, 0, 50, 200, 100, visible);
 	assert.deepEqual(layers, ['shading', 'trace', 'candle', 'candle', 'candle', 'candle']);
 	assert.deepEqual(trace, [
-		['move', 9.75, 55],
-		['line', 10.25, 55],
+		['move', 9.75, 91],
+		['line', 10.25, 91],
 		['line', 30, 145],
-		['line', 50, 115],
-		['move', 109.75, 55],
-		['line', 110.25, 55]
+		['line', 50, 127],
+		['move', 89.75, 55],
+		['line', 90.25, 55],
+		['line', 110, 91]
 	]);
 	assert.deepEqual(bodies, [
 		['#00cc00', 2, 55, 16, 45],

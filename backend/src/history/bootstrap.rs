@@ -153,15 +153,102 @@ pub(crate) async fn fetch_remote(ctx: Arc<MarketContext>, pass: &super::schedule
     }
 }
 
+/// Reconcile just the five closed price minutes used by the next research decision.
+pub(super) async fn verify_recent_prices(
+    ctx: Arc<MarketContext>,
+    pass: super::scheduler::HistoryPass,
+) {
+    const BAR: u64 = 5 * MINUTE;
+    loop {
+        drop(pass.acquire().await);
+        let end = current_unix_time().saturating_sub(2_000) / BAR * BAR;
+        let complete = match verify_closed_bar(&ctx, &pass, end).await {
+            Ok(complete) => complete,
+            Err(error) => {
+                tracing::warn!(%error, symbol=%ctx.binance.symbol, "closed price verification deferred");
+                false
+            }
+        };
+        let remaining = (end + BAR + 2_000).saturating_sub(current_unix_time());
+        tokio::time::sleep(std::time::Duration::from_millis(if complete {
+            remaining
+        } else {
+            remaining.min(30_000)
+        }))
+        .await;
+    }
+}
+
+pub(crate) async fn verify_closed_bar(
+    ctx: &MarketContext,
+    pass: &super::scheduler::HistoryPass,
+    end: u64,
+) -> Result<bool> {
+    let start = end - 5 * MINUTE;
+    let range = start / 1000..end / 1000;
+    let verified = |r: &TotalData| {
+        r.provenance.candle == MetricSource::FuturesKline
+            && r.candle_checked_at_ms >= r.candle_open_time_secs * 1000 + MINUTE
+    };
+    let complete = |rows: &[TotalData]| rows.len() == 5 && rows.iter().all(verified);
+    if complete(&ctx.state.buffer.lock().await.range(range.clone())) {
+        return Ok(true);
+    }
+    let candles =
+        crate::exchanges::binance::rest::fetch_futures_price_klines(ctx, start, end - 1, pass)
+            .await?;
+    if candles.is_empty() {
+        return Ok(false);
+    }
+    let _publication = ctx.state.research.publication.lock().await;
+    let (updates, ready) = {
+        let mut buffer = ctx.state.buffer.lock().await;
+        let current = buffer.range(range.clone());
+        let mut prices = price_rows(&candles, start);
+        prices.retain(|p| {
+            !current.iter().any(|r| {
+                r.candle_open_time_secs == p.candle_open_time_secs
+                    && verified(r)
+                    && r.candle == p.candle
+            })
+        });
+        let times: std::collections::BTreeSet<_> =
+            prices.iter().map(|p| p.candle_open_time_secs).collect();
+        buffer.merge_prices(prices);
+        let current = buffer.range(range);
+        let ready = complete(&current);
+        (
+            current
+                .into_iter()
+                .filter(|r| times.contains(&r.candle_open_time_secs))
+                .collect::<Vec<_>>(),
+            ready,
+        )
+    };
+    if crate::research::commit(ctx, &updates, "closed_price_verification")
+        .await
+        .is_none()
+    {
+        return Err(crate::error::TradingError::SystemError(
+            "closed price journal commit failed".into(),
+        ));
+    }
+    for row in updates {
+        crate::api::publish::broadcast_all_updates(&ctx.publisher, &row).await;
+    }
+    Ok(ready)
+}
+
 fn price_history_start(now: u64) -> u64 {
     (now / MINUTE * MINUTE).saturating_sub(PRICE_HISTORY_MINUTES as u64 * MINUTE)
 }
 
-fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalData> {
+pub(super) fn price_rows(futures: &[HistoricalMinute], output_start_ms: u64) -> Vec<TotalData> {
     futures
         .iter()
         .filter(|minute| minute.open_time_ms >= output_start_ms)
         .map(|minute| TotalData {
+            oi_five_minute: None,
             perp_bands: None,
             candle_checked_at_ms: current_unix_time(),
             revisions: Default::default(),

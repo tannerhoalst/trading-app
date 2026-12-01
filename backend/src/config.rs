@@ -90,10 +90,13 @@ pub struct AggregationConfig {
     pub bybit_spot_ws_url: String,
     pub bybit_perp_ws_url: String,
     pub coinbase_spot_ws_url: String,
-    pub deribit_ws_url: String,
+    // Accept obsolete keys in existing deployments without connecting to their endpoints.
+    #[serde(rename = "deribit_ws_url", skip_serializing)]
+    _obsolete_ws: Option<String>,
     pub kraken_spot_ws_url: String,
     pub kraken_perp_ws_url: String,
-    pub deribit_ticker_url: String,
+    #[serde(rename = "deribit_ticker_url", skip_serializing)]
+    _obsolete_ticker: Option<String>,
     pub kraken_ticker_url: String,
     pub okx_ws_url: String,
     pub hyperliquid_ws_url: String,
@@ -115,10 +118,10 @@ impl Default for AggregationConfig {
             bybit_spot_ws_url: "wss://stream.bybit.com/v5/public/spot".to_string(),
             bybit_perp_ws_url: "wss://stream.bybit.com/v5/public/linear".to_string(),
             coinbase_spot_ws_url: "wss://ws-feed.exchange.coinbase.com".into(),
-            deribit_ws_url: "wss://www.deribit.com/ws/api/v2".into(),
+            _obsolete_ws: None,
             kraken_spot_ws_url: "wss://ws.kraken.com/v2".into(),
             kraken_perp_ws_url: "wss://uws.kraken.com/v2/public".into(),
-            deribit_ticker_url: "https://www.deribit.com/api/v2/public/ticker".into(),
+            _obsolete_ticker: None,
             kraken_ticker_url: "https://futures.kraken.com/derivatives/api/v3/tickers".into(),
             okx_ws_url: "wss://ws.okx.com/ws/v5/public".to_string(),
             hyperliquid_ws_url: "wss://api.hyperliquid.xyz/ws".to_string(),
@@ -636,10 +639,6 @@ impl Config {
                 &self.aggregation.coinbase_spot_ws_url,
             ),
             (
-                "aggregation.deribit_ws_url",
-                &self.aggregation.deribit_ws_url,
-            ),
-            (
                 "aggregation.kraken_spot_ws_url",
                 &self.aggregation.kraken_spot_ws_url,
             ),
@@ -662,7 +661,6 @@ impl Config {
         for (name, url) in [
             ("hyperliquid_api_url", &self.aggregation.hyperliquid_api_url),
             ("kraken_ticker_url", &self.aggregation.kraken_ticker_url),
-            ("deribit_ticker_url", &self.aggregation.deribit_ticker_url),
         ] {
             if !url.starts_with("https://") && !url.starts_with("http://") {
                 return Err(TradingError::ConfigError(format!(

@@ -6,8 +6,7 @@ enrichment, health reporting, and the versioned WebSocket contract consumed by t
 
 ## Responsibilities
 
-- Aggregate each market’s spot/perpetual taker flow and base-asset-normalized perpetual open interest across all six
-  venues; retain Binance price-candle trade inputs.
+- Aggregate each market’s taker flow across six spot and five perpetual feeds. Normalize perpetual open interest to the base asset and retain Binance price-candle inputs.
 - Weight perpetual prices and funding by fresh base-asset open interest;
   keep CVD and total OI as sums. Rolling deviation bands use candle OHLCV in the supervised server feature worker.
 - Build canonical one-minute candles and the Pecker-derived decision metrics.
@@ -152,7 +151,7 @@ All runtime files live below `storage.data_dir` and are ignored by Git:
 
 - Hourly JSONL trade partitions
 - `futures_trades/`, a separate BTCUSDT perpetual-print store used for reconciliation
-- `indicator_state.v5.json`, the aggregate CVD checkpoint
+- `indicator_state.v6.json`, the aggregate CVD checkpoint
 - `minute_metrics.v8.<session>.jsonl`, append-only completed live indicator rows
 
 Historical rows carry field-level provenance. Exchange history remains authoritative for closed
@@ -177,7 +176,9 @@ cargo run --release --locked -p backend -- repair-perp-history
 
 The optional argument limits recovery to a number of recently closed hours. The default covers the retained price window. The command reuses compatible inputs, prunes expired or retired hourly summaries, and reports missing venue-minutes. Successful repairs persist even if another exchange has a gap. Append `--local-journal` to check remaining Hyperliquid gaps against committed local executions, including recordings from before the six-venue upgrade. This pass validates journal integrity and verifies replacements against exchange counts.
 
-Coinbase perpetuals use Deribit’s historical execution API. Kraken BTC recovery compares hourly trade archives with the exchange’s minute trade counts and falls back to paginated executions. Hyperliquid recovery checks captured fills against exchange candle counts and includes late trades from the next receipt file where needed. Unresolved count differences leave gaps in the affected candles and mark rolling windows that include them partial.
+Kraken BTC recovery compares hourly trade archives with the exchange’s minute trade counts and falls back to paginated executions. Hyperliquid recovery checks captured fills against exchange candle counts and includes late trades from the next receipt file where needed. Unresolved count differences leave gaps in the affected candles and mark rolling windows that include them partial.
+
+The backfill worker reconstructs OI and OI-weighted funding from Binance, Bybit, OKX, Hyperliquid and Kraken using their five perpetual feeds. Coinbase contributes USD spot trades to CVD and tape speed. Exchange cache IDs are stable across this change. Previous mixed totals are rebuilt from per-exchange inputs.
 
 The opt-in overlap test downloads four official daily files and compares one hour of Bybit/OKX
 spot/perpetual trade counts, quote volumes, and signed deltas against CryptoHFTData:

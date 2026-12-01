@@ -1,4 +1,4 @@
-/** Only compare totals sampled with complete coverage of the same six venues. */
+/** Only compare totals sampled with complete coverage of the same five perpetual venues. */
 export function openInterestCandle(bar) {
 	const close = bar?.openInterest;
 	if (!Number.isFinite(close) || close <= 0) return null;
@@ -14,4 +14,13 @@ export function openInterestCandle(bar) {
 	)
 		return { ...candle };
 	return null;
+}
+
+/** Timeframe aggregation sets openInterest only from a verified closing minute. */
+export function openInterestClose(bar) {
+	const close = bar?.openInterest;
+	const candle = bar?.openInterestOhlc;
+	if (!Number.isFinite(close) || close <= 0 || close !== candle?.close)
+		return null;
+	return typeof candle.coverage_complete === "boolean" ? close : null;
 }

@@ -21,11 +21,35 @@ pub const TIMEFRAMES: [&str; 7] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
 const MAX_MESSAGE: u64 = 64 * 1024 * 1024;
 const MAX_STALE_MS: u64 = 10_000;
 
+#[derive(Deserialize)]
+struct Schedule {
+    interval_ms: u64,
+    offset_ms: u64,
+}
+pub(crate) fn last_slot(at: u64) -> Option<u64> {
+    static SCHEDULE: OnceLock<Schedule> = OnceLock::new();
+    let schedule = SCHEDULE.get_or_init(|| {
+        serde_json::from_str(include_str!("../../packages/trading-lab/schedule.json")).unwrap()
+    });
+    Some(
+        at.checked_sub(schedule.offset_ms)? / schedule.interval_ms * schedule.interval_ms
+            + schedule.offset_ms,
+    )
+}
+pub fn is_decision_slot(at: u64) -> bool {
+    last_slot(at) == Some(at)
+}
+struct ScheduledInput {
+    cutoff: u64,
+    head: CommitHead,
+    rows: Vec<TotalData>,
+}
 #[derive(Default)]
 struct Input {
     rows: BTreeMap<u64, TotalData>,
     dirty: BTreeSet<u64>,
     head: CommitHead,
+    scheduled: Option<ScheduledInput>,
 }
 struct View {
     sender: watch::Sender<Option<Arc<Publication>>>,
@@ -35,6 +59,7 @@ struct Inner {
     symbol: String,
     epoch: String,
     input: Mutex<Input>,
+    scheduled: Mutex<Option<Value>>,
     views: Mutex<BTreeMap<&'static str, View>>,
 }
 #[derive(Clone)]
@@ -180,6 +205,8 @@ fn encode_publication(header: &Value, bars: &impl Serialize) -> Result<Arc<str>,
 
 #[derive(Serialize)]
 struct Request {
+    #[serde(skip)]
+    scheduled: bool,
     schema_version: u16,
     feature_artifact_sha256: String,
     request_id: u64,
@@ -219,6 +246,7 @@ impl FeatureHub {
             symbol: symbol.into(),
             epoch,
             input: Mutex::new(Input::default()),
+            scheduled: Mutex::new(None),
             views: Mutex::new(views),
         }))
     }
@@ -228,6 +256,23 @@ impl FeatureHub {
             head.sequence >= input.head.sequence,
             "feature publication order"
         );
+        // A strictly later durable commit seals the slot, including all revisions tied at the cutoff.
+        if let Some(cutoff) = last_slot(head.available_at_ms.saturating_sub(1)) {
+            if input.head.sequence > 0
+                && input.head.available_at_ms <= cutoff
+                && head.available_at_ms - cutoff <= MAX_STALE_MS
+            {
+                input.scheduled = Some(ScheduledInput {
+                    cutoff,
+                    head: input.head.clone(),
+                    rows: input
+                        .dirty
+                        .iter()
+                        .filter_map(|key| input.rows.get(key).cloned())
+                        .collect(),
+                });
+            }
+        }
         for row in rows {
             input.dirty.insert(row.candle_open_time_secs);
             input.rows.insert(row.candle_open_time_secs, row);
@@ -263,6 +308,15 @@ impl FeatureHub {
             .clone()
             .filter(|p| p.is_fresh())
     }
+    pub fn scheduled(&self, cutoff: u64) -> Option<Value> {
+        let cached = self.0.scheduled.lock().unwrap();
+        let mut envelope = cached
+            .as_ref()
+            .filter(|p| p["input_cutoff_ms"] == cutoff)?
+            .clone();
+        envelope["served_at_ms"] = json!(current_unix_time());
+        Some(envelope)
+    }
     fn request(&self, reset: bool, request_id: u64) -> Request {
         let timeframes = {
             let mut views = self.0.views.lock().unwrap();
@@ -278,31 +332,43 @@ impl FeatureHub {
             requested
         };
         let mut input = self.0.input.lock().unwrap();
-        let now_ms = current_unix_time().max(input.head.available_at_ms);
+        let pending = input.scheduled.take().filter(|_| !reset);
+        let scheduled = pending.is_some();
+        let now_ms = pending.as_ref().map_or_else(
+            || current_unix_time().max(input.head.available_at_ms),
+            |p| p.cutoff,
+        );
         let from_secs =
             (now_ms / 60_000 * 60).saturating_sub((PRICE_HISTORY_MINUTES as u64 - 1) * 60);
-        input.rows.retain(|&time, _| time >= from_secs);
-        input.dirty.retain(|&time| time >= from_secs);
-        let rows = if reset {
-            input.rows.values().cloned().collect()
+        let (rows, head) = if let Some(slot) = pending {
+            // Preserve the dirty set for the ordinary refresh that follows this barrier.
+            (slot.rows, slot.head)
         } else {
-            input
-                .dirty
-                .iter()
-                .filter_map(|time| input.rows.get(time).cloned())
-                .collect()
+            input.rows.retain(|&time, _| time >= from_secs);
+            input.dirty.retain(|&time| time >= from_secs);
+            let rows = if reset {
+                input.rows.values().cloned().collect()
+            } else {
+                input
+                    .dirty
+                    .iter()
+                    .filter_map(|time| input.rows.get(time).cloned())
+                    .collect()
+            };
+            input.dirty.clear();
+            (rows, input.head.clone())
         };
-        input.dirty.clear();
         Request {
+            scheduled,
             schema_version: 2,
             feature_artifact_sha256: crate::research::feature_hash(),
             request_id,
             symbol: self.0.symbol.clone(),
             now_ms,
-            through_sequence: input.head.sequence,
-            journal_hash: input.head.checksum.clone(),
-            available_at_ms: input.head.available_at_ms,
-            feed_health: input.head.feed_health.clone(),
+            through_sequence: head.sequence,
+            journal_hash: head.checksum,
+            available_at_ms: head.available_at_ms,
+            feed_health: head.feed_health,
             reset,
             from_secs,
             rows,
@@ -310,11 +376,12 @@ impl FeatureHub {
         }
     }
     fn invalidate(&self) {
+        self.0.scheduled.lock().unwrap().take();
         for view in self.0.views.lock().unwrap().values() {
             view.sender.send_replace(None);
         }
     }
-    fn publish(&self, mut frame: Frame) -> Result<(), String> {
+    fn publish(&self, mut frame: Frame, scheduled: bool) -> Result<(), String> {
         let mut views = self.0.views.lock().unwrap();
         let view = views
             .get_mut(frame.timeframe.as_str())
@@ -388,6 +455,13 @@ impl FeatureHub {
             decision: frame.decision.clone(),
             frame,
         };
+        if scheduled && publication.frame.timeframe == "5m" {
+            self.0
+                .scheduled
+                .lock()
+                .unwrap()
+                .replace(publication.decision_envelope());
+        }
         view.sender.send_replace(Some(Arc::new(publication)));
         Ok(())
     }
@@ -545,9 +619,10 @@ async fn run_worker(
             Err(error) => break Err(error),
         };
         let publish_hub = hub.clone();
+        let scheduled = request.scheduled;
         let published = tokio::task::spawn_blocking(move || {
             for frame in frames {
-                publish_hub.publish(frame)?;
+                publish_hub.publish(frame, scheduled)?;
             }
             Ok::<_, String>(())
         })
@@ -623,6 +698,50 @@ mod tests {
         assert_eq!(hub.request(true, 4).rows.len(), 2);
     }
     #[tokio::test]
+    async fn scheduled_decision_keeps_last_tied_commit_and_excludes_later_correction() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = FeatureHub::new("BTCUSDT");
+        let cutoff = last_slot(current_unix_time()).unwrap();
+        let t = cutoff / 300000 * 300 - 60;
+        let head = |sequence, at| CommitHead {
+            sequence,
+            available_at_ms: at,
+            checksum: sequence.to_string(),
+            feed_health: vec![],
+        };
+        hub.commit(vec![row(t, 100.)], head(1, cutoff - 20));
+        let mut worker = Worker::start(directory.path().into()).await.unwrap();
+        for frame in worker.calculate(&hub.request(true, 1)).await.unwrap() {
+            hub.publish(frame, false).unwrap();
+        }
+        hub.commit(vec![row(t, 110.)], head(2, cutoff));
+        hub.commit(vec![row(t, 120.)], head(3, cutoff));
+        hub.commit(vec![row(t, 999.)], head(4, cutoff + 1));
+        let request = hub.request(false, 2);
+        assert!(request.scheduled);
+        assert_eq!(request.now_ms, cutoff);
+        for frame in worker.calculate(&request).await.unwrap() {
+            hub.publish(frame, true).unwrap();
+        }
+        let saved = hub.scheduled(cutoff).unwrap();
+        assert_eq!(saved["through_sequence"], 3);
+        assert_eq!(saved["decision"]["features"]["close"], 120.);
+        assert!(hub.scheduled(cutoff + 300000).is_none());
+        for frame in worker.calculate(&hub.request(false, 3)).await.unwrap() {
+            hub.publish(frame, false).unwrap();
+        }
+        assert_eq!(
+            hub.latest("5m").unwrap().decision["features"]["close"],
+            999.
+        );
+        assert_eq!(
+            hub.scheduled(cutoff).unwrap()["decision"],
+            saved["decision"]
+        );
+        worker.stop().await;
+    }
+
+    #[tokio::test]
     async fn committed_worker_outputs_recover_after_a_crash_and_coalesced_delivery() {
         let directory = tempfile::tempdir().unwrap();
         let research = crate::research::Research::open(directory.path(), "BTCUSDT").unwrap();
@@ -637,7 +756,7 @@ mod tests {
         let request = hub.request(true, 1);
         let frames = worker.calculate(&request).await.unwrap();
         for frame in frames {
-            hub.publish(frame).unwrap();
+            hub.publish(frame, false).unwrap();
         }
         let first = subscription.borrow().clone().unwrap();
         assert_eq!(
@@ -661,7 +780,7 @@ mod tests {
         let request = hub.request(false, 2);
         assert_eq!(request.rows.len(), 1);
         for frame in worker.calculate(&request).await.unwrap() {
-            hub.publish(frame).unwrap();
+            hub.publish(frame, false).unwrap();
         }
         let corrected = subscription.borrow().clone().unwrap();
         assert_eq!(corrected.base_revision, Some(first.revision));
@@ -685,7 +804,7 @@ mod tests {
         assert_eq!(patch["bars"].as_array().unwrap().len(), 1);
         for frame in worker.calculate(&hub.request(false, 3)).await.unwrap() {
             assert!(frame.bars.is_empty());
-            hub.publish(frame).unwrap();
+            hub.publish(frame, false).unwrap();
         }
         let heartbeat = subscription.borrow().clone().unwrap();
         assert!(Arc::ptr_eq(&heartbeat.bars, &corrected.bars));
@@ -713,7 +832,7 @@ mod tests {
         let seed = hub.request(true, 1);
         assert_eq!(seed.rows.len(), 3);
         for frame in worker.calculate(&seed).await.unwrap() {
-            hub.publish(frame).unwrap();
+            hub.publish(frame, false).unwrap();
         }
         let restored = subscription.borrow().clone().unwrap();
         assert!(restored.revision > corrected.revision);

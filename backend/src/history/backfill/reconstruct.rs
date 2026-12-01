@@ -5,6 +5,14 @@ fn fresh(sample: Option<Timed>, close: u64, age: u64) -> Option<f64> {
         .filter(|s| s.time <= close && close - s.time <= age)
         .map(|s| s.value)
 }
+fn oi_age(venue: usize) -> u64 {
+    if venue == Venue::Binance as usize {
+        5 * MINUTE
+    } else {
+        2 * MINUTE
+    }
+}
+
 #[cfg(test)]
 pub(super) fn reconstruct(
     rows: &[TotalData],
@@ -23,6 +31,19 @@ pub(super) fn reconstruct_with_intervals(
     end: u64,
     intervals: &[BTreeMap<u64, f64>; VENUES],
 ) -> (Vec<TotalData>, Vec<HistoricalMoment>) {
+    reconstruct_rows(rows, files, start, end, intervals, false)
+}
+
+// Archive training needs an observed opening level and the interval known at each
+// funding update. The chart retains its existing reconstructed display policy.
+pub(super) fn reconstruct_rows(
+    rows: &[TotalData],
+    files: &BTreeMap<(u64, usize), FileSummary>,
+    start: u64,
+    end: u64,
+    intervals: &[BTreeMap<u64, f64>; VENUES],
+    historical_study: bool,
+) -> (Vec<TotalData>, Vec<HistoricalMoment>) {
     let specs = sources();
     let mut output = Vec::new();
     let mut moments = Vec::new();
@@ -36,7 +57,9 @@ pub(super) fn reconstruct_with_intervals(
         }
         let hour = time / HOUR * HOUR;
         let close = time + MINUTE - 1;
+        let mut opening = std::array::from_fn(|v| fresh(oi[v], time, oi_age(v)));
         let mut row = original.clone();
+        row.oi_five_minute = None;
         row.trade_delta = None;
         row.open_interest = 0.0;
         row.open_interest_ohlc = None;
@@ -56,11 +79,16 @@ pub(super) fn reconstruct_with_intervals(
             };
             let sample = file.minutes.get(&time);
             match spec.kind {
-                Kind::Trades if file.observations > 0 || file.confirmed_empty() => {
-                    if (spec.hyperliquid_perp()
-                        && file.provider != Provider::HyperliquidCheckedArchive)
-                        || sample.is_some_and(|m| m.incomplete_trades)
-                    {
+                Kind::Trades => {
+                    let observed = if historical_study {
+                        study::observed_trade(file, time)
+                    } else {
+                        (file.observations > 0 || file.confirmed_empty())
+                            && (!spec.hyperliquid_perp()
+                                || file.provider == Provider::HyperliquidCheckedArchive)
+                            && !sample.is_some_and(|m| m.incomplete_trades)
+                    };
+                    if !observed {
                         continue;
                     }
                     let delta = sample.map_or(0.0, |s| s.delta);
@@ -125,6 +153,9 @@ pub(super) fn reconstruct_with_intervals(
                 }
                 Kind::Oi => {
                     if let Some(value) = sample.and_then(|s| s.oi) {
+                        if value.time == time {
+                            opening[spec.venue] = Some(value.value);
+                        }
                         newest(&mut oi[spec.venue], value);
                     }
                 }
@@ -140,6 +171,7 @@ pub(super) fn reconstruct_with_intervals(
         row.perp_bands = (band_minute.certified != 0).then(|| Box::new(band_minute));
         if trade_mask == crate::domain::Venue::TRADE_MASK {
             row.trade_delta = Some(TradeDelta {
+                universe_mask: crate::domain::Venue::TRADE_MASK,
                 coverage_mask: trade_mask,
                 finalized: true,
                 perp,
@@ -152,17 +184,20 @@ pub(super) fn reconstruct_with_intervals(
             row.provenance.perp_cvd = MetricSource::HistoricalArchive;
             row.provenance.spot_cvd = MetricSource::HistoricalArchive;
         }
-        let levels: [Option<f64>; VENUES] = std::array::from_fn(|venue| {
-            fresh(
-                oi[venue],
-                close,
-                if venue == 0 { 5 * MINUTE } else { 2 * MINUTE },
-            )
-        });
-        if levels.iter().all(Option::is_some) {
-            let total: f64 = levels.iter().flatten().sum();
+        let levels: [Option<f64>; VENUES] = std::array::from_fn(|v| fresh(oi[v], close, oi_age(v)));
+        let sum = |values: &[Option<f64>; VENUES]| {
+            Venue::PERP_VENUES
+                .iter()
+                .map(|v| values[*v as usize])
+                .sum::<Option<f64>>()
+        };
+        if let Some(total) = sum(&levels) {
             row.open_interest = total;
-            row.open_interest_ohlc = Some(OpenInterestOhlc::new(total));
+            let open = sum(&opening);
+            let mut candle = OpenInterestOhlc::new(open.unwrap_or(total));
+            candle.observe(total);
+            candle.coverage_complete = !historical_study || open.is_some();
+            row.open_interest_ohlc = Some(candle);
             row.provenance.open_interest = MetricSource::HistoricalArchive;
         }
         let mut moment = HistoricalMoment {
@@ -172,7 +207,8 @@ pub(super) fn reconstruct_with_intervals(
         };
         let mut full = true;
         let (mut funding_weight, mut funding_sum) = (0.0, 0.0);
-        for venue in 0..VENUES {
+        for member in Venue::PERP_VENUES {
+            let venue = member as usize;
             if let (Some(level), Some(price)) = (levels[venue], fresh(prices[venue], close, MINUTE))
             {
                 moment.weight += level;
@@ -181,12 +217,12 @@ pub(super) fn reconstruct_with_intervals(
                 full = false;
             }
             if let (Some(level), Some(f)) = (levels[venue], funding[venue]) {
-                let hours = if matches!(venue, 3 | 5) {
+                let hours = if matches!(member, Venue::Hyperliquid | Venue::Kraken) {
                     Some(1.0)
-                } else if venue == 4 {
-                    Some(8.0)
                 } else {
-                    intervals[venue].get(&f.next).copied()
+                    intervals[venue]
+                        .get(&if historical_study { f.time } else { f.next })
+                        .copied()
                 };
                 if let Some(hours) =
                     hours.filter(|_| f.time <= close && close - f.time <= 10 * MINUTE)

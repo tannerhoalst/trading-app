@@ -1,6 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { featureSocket } from './featureSocket.js';
 
+import {
+	FULL_TRADE_MASK,
+	FULL_VENUE_MASK,
+	AGGREGATE_VENUES,
+	PERP_INDICES
+} from '../../packages/market-features/contract.js';
+
 const start = Date.UTC(2026, 9, 1);
 function historical(price = 100, minutes = 1000) {
 	return {
@@ -16,15 +23,22 @@ function historical(price = 100, minutes = 1000) {
 				volume: 10
 			},
 			perp_bands: {
-				certified: 63,
-				venues: Array.from({ length: 6 }, (_, venue) => ({
-					high: price + 12 + venue,
-					low: price - 2,
-					close: price + ((i + 2) % 10),
-					volume: 5 + venue
-				}))
+				certified: FULL_VENUE_MASK,
+				venues: AGGREGATE_VENUES.map((_, venue) =>
+					PERP_INDICES.includes(venue)
+						? {
+								high: price + 12 + venue,
+								low: price - 2,
+								close: price + ((i + 2) % 10),
+								volume: 5 + venue
+							}
+						: null
+				)
 			},
 			trade_delta: {
+				universe_mask: FULL_TRADE_MASK,
+				coverage_mask: FULL_TRADE_MASK,
+				finalized: true,
 				perp: i % 3 ? 2 : -1,
 				spot: 1,
 				perp_volume: 10,
@@ -34,7 +48,7 @@ function historical(price = 100, minutes = 1000) {
 			},
 			funding: {
 				funding_rate: 0.0001 + (i % 10) * 0.00001,
-				funding_venues: 15
+				funding_venues: FULL_VENUE_MASK
 			},
 			open_interest: 100_000 + i,
 			open_interest_ohlc: {
@@ -42,6 +56,7 @@ function historical(price = 100, minutes = 1000) {
 				high: 100_000 + i,
 				low: 100_000 + i,
 				close: 100_000 + i,
+				venue_mask: FULL_VENUE_MASK,
 				coverage_complete: true
 			}
 		}))
@@ -141,7 +156,15 @@ test('tape speed sums trades within the selected candle and replaces live correc
 			type: 'cvd',
 			schema_version: 19,
 			time: start + 999 * 60000,
-			trade_delta: { perp: 0, spot: 0, trade_count: 60, complete: true }
+			trade_delta: {
+				universe_mask: FULL_TRADE_MASK,
+				coverage_mask: FULL_TRADE_MASK,
+				finalized: true,
+				perp: 0,
+				spot: 0,
+				trade_count: 60,
+				complete: true
+			}
 		})
 	);
 	await expect.poll(() => page.evaluate(() => window.tapeLabels.includes('160'))).toBe(true);
@@ -158,7 +181,15 @@ test('tape speed sums trades within the selected candle and replaces live correc
 			schema_version: 19,
 			revision: 9,
 			time: corrected.candle_open_time,
-			trade_delta: { perp: 0, spot: 0, trade_count: 60, complete: false }
+			trade_delta: {
+				universe_mask: FULL_TRADE_MASK,
+				coverage_mask: FULL_TRADE_MASK,
+				finalized: true,
+				perp: 0,
+				spot: 0,
+				trade_count: 60,
+				complete: false
+			}
 		})
 	);
 	connections[0].send(
@@ -182,6 +213,7 @@ test('OI increases and decreases are drawn on opposite sides of zero at both tim
 			high: 100025,
 			low: 99975,
 			close: row.open_interest,
+			venue_mask: FULL_VENUE_MASK,
 			coverage_complete: true
 		};
 	}
@@ -354,7 +386,7 @@ test('funding stays green while the tape speed line stays orange over its shadin
 			type: 'funding',
 			time: start + 999 * 60000,
 			funding_rate: -0.0003,
-			funding_venues: 15
+			funding_venues: FULL_VENUE_MASK
 		})
 	);
 	await expect.poll(() => image(page)).not.toBe(before);
@@ -527,6 +559,7 @@ test('OI and Tape Speed shade independently from their own scores', async ({ pag
 			close: 100000,
 			low: 100000,
 			high: 100000,
+			venue_mask: FULL_VENUE_MASK,
 			coverage_complete: true
 		};
 	}
@@ -568,6 +601,7 @@ test('OI and Tape Speed shade independently from their own scores', async ({ pag
 			close: level,
 			low: level,
 			high: level,
+			venue_mask: FULL_VENUE_MASK,
 			coverage_complete: true
 		};
 	}
@@ -774,5 +808,5 @@ test('book panes render server values and switch display modes', async ({ page }
 	await page.getByLabel('Depth-normalized OFI').uncheck();
 	await expect.poll(() => page.evaluate(() => window.bookLabels.includes('+10.000'))).toBe(true);
 	expect(errors).toEqual([]);
-	await page.screenshot({ path: '../artifacts/orderbook/chart.png' });
+	await page.screenshot({ path: test.info().outputPath('orderbook.png') });
 });

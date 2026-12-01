@@ -39,8 +39,11 @@ export const AGGREGATE_VENUES = Object.freeze([
 	"coinbase",
 	"kraken",
 ]);
-export const FULL_VENUE_MASK = (1 << AGGREGATE_VENUES.length) - 1;
-export const FULL_TRADE_MASK = (1 << (2 * AGGREGATE_VENUES.length)) - 1;
+// Venue bit positions are durable, including Coinbase's spot-only slot.
+export const PERP_INDICES = Object.freeze(AGGREGATE_VENUES.flatMap((venue, index) =>
+    venue === "coinbase" ? [] : [index]));
+export const FULL_VENUE_MASK = PERP_INDICES.reduce((mask, i) => mask | (1 << i), 0);
+export const FULL_TRADE_MASK = AGGREGATE_VENUES.reduce((mask, venue, i) => mask | ((venue === "coinbase" ? 2 : 3) << (2 * i)), 0);
 export const ELIGIBILITY_POLICY = Object.freeze({
 	id: "complete-inputs-v2",
 	max_source_age_ms: 120000,
@@ -51,7 +54,7 @@ export const ELIGIBILITY_POLICY = Object.freeze({
 });
 export const REQUIRED_FEEDS = Object.freeze(
 	AGGREGATE_VENUES.flatMap((venue) =>
-		["spot", "perpetual", "open_interest", "funding"].map(
+		(venue === "coinbase" ? ["spot"] : ["spot", "perpetual", "open_interest", "funding"]).map(
 			(leg) => `${venue}:${leg}`,
 		),
 	),

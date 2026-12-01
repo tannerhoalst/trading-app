@@ -1,12 +1,9 @@
+import { decisionSchedule, firstDecision } from "./schedule.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
-import {
-	FeatureEngine,
-	decisionVector,
-	FEATURE_FILES,
-} from "../market-features/index.js";
+import { FeatureEngine, FEATURE_FILES } from "../market-features/index.js";
 import { WINDOW_POLICY } from "../market-features/contract.js";
 import { canonical, hash } from "./canonical.js";
 import { price, qty, format, ceilDiv, BPS, integer } from "./fixed.js";
@@ -44,6 +41,38 @@ export async function* lines(file) {
 		stream.destroy();
 	}
 }
+function recordingBounds(manifests) {
+	if (
+		!manifests.every((m) =>
+			Object.hasOwn(m.files["minutes.jsonl"], "start_cursor"),
+		)
+	)
+		return undefined;
+	const recordingSpans = [];
+	for (const m of manifests) {
+		const feeds = Object.entries(m.files)
+			.filter(([name]) => name !== "seed.json")
+			.map(([, f]) => f);
+		if (
+			!feeds.every(
+				(f) =>
+					Number.isSafeInteger(f.observed_from_ms) &&
+					Number.isSafeInteger(f.observed_to_ms),
+			)
+		)
+			continue;
+		const from_ms = Math.max(
+				m.from_ms,
+				...feeds.map((f) => f.observed_from_ms),
+			),
+			to_ms = Math.min(m.to_ms, ...feeds.map((f) => f.observed_to_ms));
+		if (to_ms <= from_ms) continue;
+		if (recordingSpans.at(-1)?.to_ms === from_ms)
+			recordingSpans.at(-1).to_ms = to_ms;
+		else recordingSpans.push({ from_ms, to_ms });
+	}
+	return recordingSpans;
+}
 export async function verifyTape(directory) {
 	const manifest = JSON.parse(
 		fs.readFileSync(path.join(directory, "manifest.json"), "utf8"),
@@ -58,6 +87,18 @@ export async function verifyTape(directory) {
 		manifest.tape_sha256
 	)
 		throw new Error("Tape checksum mismatch");
+	if (manifest.source_manifest) {
+		if (hash(manifest.source_manifest) !== manifest.source_bundle_sha256)
+			throw new Error("Tape source manifest checksum mismatch");
+		const expected = recordingBounds(
+			manifest.source_manifest.recordings ?? [manifest.source_manifest],
+		);
+		if (
+			canonical(expected ?? null) !==
+			canonical(manifest.recording_spans ?? null)
+		)
+			throw new Error("Tape recording bounds mismatch");
+	}
 	return manifest;
 }
 export async function writeTape(directory, events, metadata) {
@@ -65,12 +106,18 @@ export async function writeTape(directory, events, metadata) {
 	const file = fs.openSync(path.join(directory, "tape.jsonl"), "wx"),
 		h = createHash("sha256");
 	let count = 0,
-		last = -1;
+		last = -1,
+		firstQuote = null,
+		lastQuote = null;
 	try {
 		for await (const e of events) {
 			integer(e.available_at_ms, "tape availability");
 			if (e.available_at_ms < last) throw new Error("Tape availability order");
 			last = e.available_at_ms;
+			if (e.type === "market") {
+				firstQuote ??= last;
+				lastQuote = last;
+			}
 			const bytes = Buffer.from(canonical(e) + "\n");
 			let offset = 0;
 			while (offset < bytes.length) offset += fs.writeSync(file, bytes, offset);
@@ -86,6 +133,9 @@ export async function writeTape(directory, events, metadata) {
 		feature_artifact_sha256: featureHash(),
 		...metadata,
 		events: count,
+		...(firstQuote !== null && {
+			observed_quote_span: { from_ms: firstQuote, to_ms: lastQuote },
+		}),
 		tape_sha256: h.digest("hex"),
 	};
 	const fd = fs.openSync(path.join(directory, "manifest.json"), "wx");
@@ -100,10 +150,82 @@ export async function writeTape(directory, events, metadata) {
 	fs.closeSync(dir);
 	return manifest;
 }
+// Raw streams are joined before the decision clock runs. A publication, order-book
+// gap or funding observation can straddle an export boundary.
+async function loadRecordings(paths, config) {
+	const parts = [];
+	for (const dir of paths) {
+		const manifest = JSON.parse(
+			fs.readFileSync(path.join(dir, "manifest.json"), "utf8"),
+		);
+		if (
+			manifest.schema_version !== 1 ||
+			manifest.symbol !== config.symbol ||
+			manifest.feature_artifact_sha256 !== featureHash() ||
+			!Number.isSafeInteger(manifest.from_ms) ||
+			!Number.isSafeInteger(manifest.to_ms) ||
+			manifest.to_ms <= manifest.from_ms
+		)
+			throw new Error("Incompatible replay bundle");
+		const feeds = ["minutes.jsonl", "events.jsonl"];
+		if (manifest.files["book.jsonl"]) feeds.push("book.jsonl");
+		for (const file of ["seed.json", ...feeds])
+			if (
+				(await fileHash(path.join(dir, file))) !== manifest.files[file].sha256
+			)
+				throw new Error("Corrupt replay bundle: " + file);
+		const prior = parts.at(-1)?.manifest;
+		if (prior) {
+			if (
+				prior.to_ms !== manifest.from_ms ||
+				Boolean(prior.files["book.jsonl"]) !== feeds.includes("book.jsonl")
+			)
+				throw new Error("Recording gap, overlap or execution source change");
+			for (const feed of feeds) {
+				const left = prior.files[feed],
+					right = manifest.files[feed];
+				if (
+					left.end_cursor == null ||
+					right.start_cursor == null ||
+					canonical(left.end_cursor) !== canonical(right.start_cursor) ||
+					(feed === "book.jsonl" &&
+						left.projection_sha256 !== right.projection_sha256)
+				)
+					throw new Error(
+						"Recording cursor mismatch or missing evidence: " + feed,
+					);
+			}
+		}
+		const seed = JSON.parse(
+			fs.readFileSync(path.join(dir, "seed.json"), "utf8"),
+		);
+		if (
+			manifest.files["minutes.jsonl"].start_cursor &&
+			canonical([seed.through_sequence, seed.journal_hash]) !==
+				canonical(manifest.files["minutes.jsonl"].start_cursor)
+		)
+			throw new Error("Minute seed does not match recording cursor");
+		parts.push({ dir, manifest, ...(!parts.length && { seed }) });
+	}
+	return parts;
+}
+async function* recordingStream(parts, name) {
+	for (const [i, { dir, manifest }] of parts.entries()) {
+		for await (const event of lines(path.join(dir, name))) {
+			// Raw journals are (from,to]. Book projections include both endpoints.
+			if (
+				i &&
+				name === "book.jsonl" &&
+				event.available_at_ms === manifest.from_ms
+			)
+				continue;
+			yield event;
+		}
+	}
+}
 export async function compileBundle(bundle, output, config, options = {}) {
 	const settings = {
-		interval_ms: 300000,
-		offset_ms: 121000,
+		...decisionSchedule,
 		compute_latency_ms: 100,
 		proxy_spread_bps: 4,
 		funding_interval_ms: 28800000,
@@ -114,42 +236,43 @@ export async function compileBundle(bundle, output, config, options = {}) {
 	integer(settings.compute_latency_ms, "compute latency", 1, 60000);
 	integer(settings.proxy_spread_bps, "proxy spread", 1, 1000);
 	integer(settings.funding_interval_ms, "funding interval", 3600000, 86400000);
-	const manifest = JSON.parse(
-		fs.readFileSync(path.join(bundle, "manifest.json"), "utf8"),
+	const parts = await loadRecordings(
+		Array.isArray(bundle) ? bundle : [bundle],
+		config,
 	);
-	if (
-		manifest.schema_version !== 1 ||
-		manifest.symbol !== config.symbol ||
-		manifest.feature_artifact_sha256 !== featureHash()
-	)
-		throw new Error("Incompatible replay bundle");
-	for (const name of ["seed.json", "minutes.jsonl", "events.jsonl"])
-		if (
-			(await fileHash(path.join(bundle, name))) !== manifest.files[name].sha256
-		)
-			throw new Error("Corrupt replay bundle: " + name);
-	const seed = JSON.parse(
-		fs.readFileSync(path.join(bundle, "seed.json"), "utf8"),
-	);
+	if (!parts.length) throw new Error("No recordings");
+	const first = parts[0].manifest;
+	const manifest =
+		parts.length === 1
+			? first
+			: {
+					symbol: first.symbol,
+					from_ms: first.from_ms,
+					to_ms: parts.at(-1).manifest.to_ms,
+					recordings: parts.map((part) => part.manifest),
+				};
+	const observedBook = Boolean(first.files["book.jsonl"]);
+	const seed = parts[0].seed;
+	const artifactHash = featureHash();
 	const engine = new FeatureEngine(seed),
 		timeframe = settings.interval_ms === 900000 ? "15m" : "5m";
 	if (![300000, 900000].includes(settings.interval_ms))
 		throw new Error("Only 5m and 15m research schedules supported");
 	async function* events() {
 		const streams = [
-			lines(path.join(bundle, "events.jsonl"))[Symbol.asyncIterator](),
-			lines(path.join(bundle, "minutes.jsonl"))[Symbol.asyncIterator](),
+			recordingStream(parts, "events.jsonl")[Symbol.asyncIterator](),
+			recordingStream(parts, "minutes.jsonl")[Symbol.asyncIterator](),
 		];
+		if (observedBook)
+			streams.push(
+				recordingStream(parts, "book.jsonl")[Symbol.asyncIterator](),
+			);
 		const heads = await Promise.all(streams.map((s) => s.next()));
-		let tick =
-			Math.ceil(
-				(manifest.from_ms - settings.offset_ms) / settings.interval_ms,
-			) *
-				settings.interval_ms +
-			settings.offset_ms;
+		let tick = firstDecision(manifest.from_ms, settings);
 		let funding =
 			(Math.floor(manifest.from_ms / settings.funding_interval_ms) + 1) *
 			settings.funding_interval_ms;
+		let decisionBook = null;
 		let pending = null,
 			lastExchange = 0,
 			lastTradeId = -1n,
@@ -159,7 +282,9 @@ export async function compileBundle(bundle, output, config, options = {}) {
 		try {
 			while (true) {
 				const times = heads.map((h) =>
-					h.done ? Infinity : h.value.durable_at_ms,
+					h.done
+						? Infinity
+						: (h.value.durable_at_ms ?? h.value.available_at_ms),
 				);
 				const next = Math.min(
 					...times,
@@ -175,6 +300,23 @@ export async function compileBundle(bundle, output, config, options = {}) {
 				if (index >= 0) {
 					const r = heads[index].value;
 					heads[index] = await streams[index].next();
+					if (index === 2) {
+						if (r.type === "book_features") {
+							if (r.available_at_ms !== r.decision_book?.as_of_ms)
+								throw new Error("Book features do not match recording time");
+							decisionBook = r.decision_book;
+							continue;
+						}
+						if (r.type === "market") {
+							mark = format((price(r.bids[0][0]) + price(r.asks[0][0])) / 2n);
+							lastExchange = r.exchange_at_ms;
+						} else if (r.type === "disconnect") {
+							decisionBook = null;
+							mark = null;
+						} else throw new Error("Invalid recorded book event");
+						yield r;
+						continue;
+					}
 					if (index === 1) {
 						engine.apply(r);
 						continue;
@@ -184,7 +326,7 @@ export async function compileBundle(bundle, output, config, options = {}) {
 						rate = event.rate_8h;
 						rateAt = next;
 					}
-					if (event.kind !== "trade") continue;
+					if (observedBook || event.kind !== "trade") continue;
 					const t = event.trade;
 					if (
 						t.venue !== "binance" ||
@@ -255,13 +397,16 @@ export async function compileBundle(bundle, output, config, options = {}) {
 					yield pending;
 					pending = null;
 				} else {
-					const decision = decisionVector(engine.decision(tick, timeframe));
+					const decision = engine.compactDecision(tick, timeframe);
 					const publication = {
+						...(decisionBook?.as_of_ms === tick && {
+							decision_book: decisionBook,
+						}),
 						schema_version: 2,
 						feature_schema_version: 2,
 						symbol: config.symbol,
 						timeframe,
-						feature_artifact_sha256: featureHash(),
+						feature_artifact_sha256: artifactHash,
 						through_sequence: decision.through_sequence,
 						journal_hash: decision.journal_hash,
 						durable_available_at_ms: decision.durable_available_at_ms,
@@ -288,11 +433,15 @@ export async function compileBundle(bundle, output, config, options = {}) {
 			await Promise.all(streams.map((s) => s.return()));
 		}
 	}
+	const bounds = recordingBounds(parts.map((p) => p.manifest));
 	return writeTape(output, events(), {
 		source_bundle_sha256: hash(manifest),
 		source_manifest: manifest,
+		...(bounds !== undefined && { recording_spans: bounds }),
 		settings,
-		execution_model: "trade-proxy-taker-v1",
+		execution_model: observedBook
+			? "recorded-binance-bbo-v1"
+			: "trade-proxy-taker-v1",
 		funding_model: "last-observed-estimate; not realized exchange settlements",
 		promotion_eligible: false,
 	});

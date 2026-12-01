@@ -5,6 +5,16 @@ backend/trade_data/
 /trade_data/
 logs/
 
+# Local trading-lab runs from the README
+/artifacts/my-*/
+/artifacts/btc-consecutive/
+
+# Python bytecode and local environments
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+
 # Rust workspace build artifacts
 /target/
 
@@ -16,6 +26,7 @@ frontend/.output/
 
 # Optional local overrides
 backend/config.local.toml
+coinalyze.key
 .env
 .env.*
 !.env.example

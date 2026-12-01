@@ -28,6 +28,7 @@ for fields, resource limits, freshness, the headless decision endpoint, and repl
 | --- | --- |
 | `perp`, `spot` | Absolute signed quote-notional totals for the current minute, separately for perpetuals and spot; aggressive buys positive, sells negative |
 | `perp_volume`, `spot_volume` | Optional total unsigned quote notionals for those same minutes/venues; older rows can omit them |
+| `universe_mask` | Active trade legs (3839). Coinbase contributes only its spot leg. |
 | `trade_count` | Optional combined spot/perpetual trade count |
 | `complete` | Collection-continuity marker; false for startup/gaps and conservatively false for reconstructed archive deltas |
 
@@ -84,10 +85,10 @@ availability timestamp, not retrospective chart state.
 A new WebSocket client always receives the protocol message. The backend sends and logs a historical
 payload only when at least one row exists.
 
-OI candle samples require fresh OI from all six venues. `ohlc.coverage_complete: true` certifies
+OI candle samples require fresh OI from all five perpetual venues (mask 47). `ohlc.coverage_complete: true` certifies
 that every included sample used that complete venue set; samples during incomplete coverage are
 omitted. It does not certify continuous coverage. Minutes without any complete sample are unavailable.
-Legacy OI without this marker is hidden on load without rewriting the saved files.
+The loader also requires `ohlc.venue_mask` to equal 47, so older totals are rebuilt from five exchange inputs.
 
 
 ### Market selection

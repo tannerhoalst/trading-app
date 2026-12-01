@@ -86,6 +86,8 @@ impl Event {
                             .flatten()
                             .all(|b| all(&[b.high, b.low, b.close, b.volume]))
                     })
+                    && r.oi_five_minute
+                        .is_none_or(|c| c.close.is_finite() && c.open.is_none_or(f64::is_finite))
                     && r.open_interest_ohlc
                         .is_none_or(|c| all(&[c.open, c.high, c.low, c.close]))
                     && r.trade_delta.is_none_or(|d| {
@@ -146,6 +148,14 @@ pub struct FeedEvidence {
     pub key: String,
     pub received_at_ms: u64,
     pub connected: bool,
+}
+impl FeedEvidence {
+    pub(crate) fn active(&self) -> bool {
+        !matches!(
+            self.key.as_str(),
+            "coinbase:perpetual" | "coinbase:funding" | "coinbase:open_interest"
+        )
+    }
 }
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CommitHead {
@@ -469,11 +479,14 @@ impl Writer {
                 feed_health: Some(feeds),
                 ..
             } => {
-                self.feed_health = feeds.clone();
+                self.feed_health = feeds.iter().filter(|f| f.active()).cloned().collect();
                 return;
             }
             _ => return,
         };
+        if venue == Venue::Coinbase && leg != "spot" {
+            return;
+        }
         let venue = serde_json::to_value(venue).unwrap();
         let key = format!("{}:{leg}", venue.as_str().unwrap());
         if let Some(feed) = self.feed_health.iter_mut().find(|feed| feed.key == key) {

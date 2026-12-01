@@ -214,14 +214,12 @@ pub(crate) async fn run(
         {
             // Each busy BTC hour is several large paginated responses. Overlap their
             // network latency while sharing the same process-wide exchange rate limit.
-            let streams = if [Venue::Coinbase as usize, Venue::Kraken as usize]
-                .contains(&spec.venue)
-                && instrument == Instrument::Bitcoin
-            {
-                3
-            } else {
-                1
-            };
+            let streams =
+                if spec.venue == Venue::Kraken as usize && instrument == Instrument::Bitcoin {
+                    3
+                } else {
+                    1
+                };
             for stream in 0..streams {
                 let feed = Feed {
                     source,

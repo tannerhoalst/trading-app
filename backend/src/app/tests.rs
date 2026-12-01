@@ -17,6 +17,7 @@ fn app(directory: &std::path::Path) -> AppContext {
 }
 fn row(time_ms: u64) -> TotalData {
     TotalData {
+        oi_five_minute: None,
         perp_bands: None,
         candle_checked_at_ms: 0,
         revisions: Default::default(),
@@ -32,6 +33,7 @@ fn row(time_ms: u64) -> TotalData {
         open_interest: 0.0,
         open_interest_ohlc: None,
         trade_delta: Some(crate::domain::TradeDelta {
+            universe_mask: crate::domain::Venue::TRADE_MASK,
             coverage_mask: 0,
             finalized: false,
             spot: 2.0,
@@ -390,4 +392,66 @@ async fn collection_session_keeps_saved_state_but_resets_live_observations_and_j
     next_tasks.trigger();
     assert!(*next.session.shutdown_rx.borrow());
     assert!(!*market.session.shutdown_rx.borrow());
+}
+
+#[tokio::test]
+async fn closed_bar_verification_journals_only_new_observations_once() {
+    use crate::{
+        domain::Instrument,
+        history::{bootstrap::verify_closed_bar, scheduler::HistoryScheduler},
+    };
+    const MINUTE: u64 = 60_000;
+    use axum::{routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const START: u64 = 1_700_000_100_000;
+    let end = START + 5 * MINUTE;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = calls.clone();
+    let server = Router::new().route(
+        "/fapi/v1/klines",
+        get(move || {
+            requests.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Json(
+                    (START..end)
+                        .step_by(MINUTE as usize)
+                        .map(|t| {
+                            serde_json::json!([
+                                t,
+                                "100",
+                                "110",
+                                "90",
+                                "105",
+                                "1",
+                                t + MINUTE - 1,
+                                "104"
+                            ])
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.storage.data_dir = temp.path().into();
+    config.binance.api_base_url = url;
+    let app = AppContext::new(config, Arc::new(MetricsCollector::new())).unwrap();
+    let market = app.market_context(&TaskSupervisor::new());
+    let pass = HistoryScheduler::service(vec![Instrument::Bitcoin]).begin(Instrument::Bitcoin);
+    assert!(verify_closed_bar(&market, &pass, end).await.unwrap());
+    let sequence = market.state.research.minutes.committed_sequence();
+    assert!(sequence > 0);
+    assert!(verify_closed_bar(&market, &pass, end).await.unwrap());
+    assert_eq!(market.state.research.minutes.committed_sequence(), sequence);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let rows = market.state.buffer.lock().await.get_all_data();
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|r| r.trade_delta.is_none()
+        && r.candle_checked_at_ms > end
+        && r.candle.close == 105.0));
+    server.abort();
 }

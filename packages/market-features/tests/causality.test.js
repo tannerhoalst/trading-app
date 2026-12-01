@@ -5,7 +5,7 @@ import { chartFeatures } from '../chart.js';
 const row = (minute, close = 100) => ({ candle_open_time: minute * 60, current_time: minute * 60000 + 59000,
   candle: { open: close, high: close, low: close, close, volume: 1 }, open_interest: 0,
   cumulative_perp_volume_delta: 0, cumulative_spot_volume_delta: 0,
-  trade_delta: { perp: 10, spot: 5, perp_volume: 20, spot_volume: 15, complete: true, trade_count: 2 },
+  trade_delta: { universe_mask: 3839, perp: 10, spot: 5, perp_volume: 20, spot_volume: 15, complete: true, trade_count: 2 },
   derivatives: { funding_rate: 0.001, funding_venues: 15 } });
 const commit = (record) => ({...record, sequence:record.sequence+1, previous_hash:record.checksum, checksum:record.checksum+'-commit', event:{kind:'commit', through_sequence:record.sequence, through_hash:record.checksum, durable_at_ms:record.durable_at_ms}});
 const snapshot = () => ({ schema_version: 2, feature_schema_version: 2, symbol: 'BTCUSDT',
@@ -58,4 +58,23 @@ test('appending arbitrary future events leaves a historical decision replay byte
   const vector = decisionVector(before);
   assert.equal(vector.features.close, 100);
   assert.ok(!('bars' in vector));
+});
+
+test('compact replay matches the full snapshot across repeated revisions, closure and expiry', () => {
+  const engine = new FeatureEngine(snapshot());
+  function compare(at, frame) {
+    assert.deepEqual(engine.compactDecision(at, frame), decisionVector(engine.decision(at, frame)));
+  }
+  compare(180000, '1m');
+  const before = engine.compactDecision(180000, '1m');
+  const revision = {schema_version:2, symbol:'BTCUSDT', sequence:2, previous_hash:'one',
+    checksum:'two', durable_at_ms:240000, event:{kind:'minutes', rows:[row(2,77),row(2,120),row(3,130),row(4,140)]}};
+  engine.apply(revision);
+  assert.throws(() => engine.compactDecision(240000), /boundary/);
+  engine.apply(commit(revision));
+  assert.equal(before.features.close, 100);
+  for(const frame of ['1m','5m','15m']) {
+    for(const at of [240000, 300000, 900000]) compare(at,frame);
+  }
+  compare(30 * 86400000, '5m');
 });

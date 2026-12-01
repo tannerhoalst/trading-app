@@ -25,7 +25,7 @@ test('price scale converts a cursor Y coordinate back to the displayed BTC price
 	assert.ok(Math.abs(scale.yToPrice(scale.priceToY(price)) - price) < 1e-9);
 });
 
-test('open-interest cursor uses the signed BTC change axis', () => {
+test('open-interest cursor reads the same aggregate BTC scale as the white line', () => {
 	const indicator = new OpenInterestRenderer();
 	indicator.setDataSeries({});
 	indicator.setTimeScale({
@@ -45,9 +45,13 @@ test('open-interest cursor uses the signed BTC change axis', () => {
 		indexToX: (index) => index
 	});
 
-	assert.equal(indicator.getCursorReadout(0, 100).text, '3.725');
-	assert.equal(indicator.getCursorReadout(50, 100).text, '0');
-	assert.equal(indicator.getCursorReadout(100, 100).text, '-3.725');
+	assert.equal(indicator.getCursorReadout(0, 100).text, '110,000');
+	assert.equal(indicator.getCursorReadout(50, 100).text, '105,000');
+	assert.equal(indicator.getCursorReadout(100, 100).text, '100,000');
+	const lineY = indicator.valueToPaneY(102_500, 0, 100);
+	assert.equal(indicator.getCursorReadout(lineY, 100).value, 102_500);
+	indicator.setTimeScale({ getVisibleData: () => ({ data: [] }) });
+	assert.equal(indicator.getCursorReadout(50, 100), null);
 });
 
 test('signed-flow axis remains centered around zero', () => {

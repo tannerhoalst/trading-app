@@ -1,4 +1,9 @@
-import { ELIGIBILITY_POLICY, FULL_TRADE_MASK, REQUIRED_FEEDS, WINDOW_POLICY } from "../market-features/contract.js";
+import {
+	ELIGIBILITY_POLICY,
+	FULL_TRADE_MASK,
+	REQUIRED_FEEDS,
+	WINDOW_POLICY,
+} from "../market-features/contract.js";
 import { featureHash } from "./tape.js";
 export const START = 1800000000000;
 export function publication(at, close = 70000, open = 69900) {

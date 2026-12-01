@@ -41,12 +41,6 @@ impl Instrument {
             Self::Ethena => "ENA-USD",
         }
     }
-    pub const fn deribit_perp(self) -> &'static str {
-        match self {
-            Self::Bitcoin => "BTC_USDC-PERPETUAL",
-            Self::Ethena => "ENA_USDC-PERPETUAL",
-        }
-    }
     pub const fn kraken_spot(self) -> &'static str {
         match self {
             Self::Bitcoin => "BTC/USD",

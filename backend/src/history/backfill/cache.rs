@@ -59,12 +59,11 @@ impl FileSummary {
                 | Provider::BybitArchive
                 | Provider::OkxArchive
                 | Provider::CoinbaseRest
-                | Provider::DeribitRest
                 | Provider::KrakenRest
         )
     }
 
-    fn fingerprint(&self) -> Result<String> {
+    pub(super) fn fingerprint(&self) -> Result<String> {
         let bytes = serde_json::to_vec(&(
             self.hour,
             self.source,
@@ -159,15 +158,7 @@ pub(super) fn commit(
     expected: Option<(u64, String)>,
     refresh: bool,
 ) -> Result<(FileSummary, bool)> {
-    let directory = path.parent().ok_or("missing archive directory")?;
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.join("writer.lock"))
-        .map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = writer_lock(path)?;
     let old = read_cache(path, file.hour, file.source, file.unit);
     if let Some(current) = &old {
         if Some(current.revision()) != expected {
@@ -179,6 +170,19 @@ pub(super) fn commit(
         save_cache(path, &file)?;
     }
     Ok((file, changed))
+}
+
+fn writer_lock(path: &Path) -> Result<std::fs::File> {
+    let directory = path.parent().ok_or("missing archive directory")?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("writer.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    Ok(lock)
 }
 
 pub(super) fn save_cache(path: &Path, summary: &FileSummary) -> Result<()> {

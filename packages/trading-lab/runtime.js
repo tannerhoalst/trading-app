@@ -2,10 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { Engine } from "./engine.js";
 import { Audit, immutableReport, readAudit, syncDirectory } from "./audit.js";
-import { model, MODEL_VERSION } from "./models.js";
+import { BOOK_PROFILE, model, MODEL_VERSION } from "./models.js";
 import { featureHash, lines, verifyTape } from "./tape.js";
 import { hash, canonical } from "./canonical.js";
 import { FEATURE_FILES } from "../market-features/index.js";
+import { firstDecision, decisionSchedule } from "./schedule.js";
 import { createHash } from "node:crypto";
 
 function bundleSources(output, metadata) {
@@ -13,7 +14,7 @@ function bundleSources(output, metadata) {
 		manifest = {};
 	const labFiles = fs
 		.readdirSync(new URL(".", import.meta.url))
-		.filter((name) => /\.(js|mjs|json)$/.test(name));
+		.filter((name) => /\.(js|mjs|json|py|txt)$/.test(name));
 	for (const [group, files, base] of [
 		[
 			"trading-lab",
@@ -44,7 +45,7 @@ function bundleSources(output, metadata) {
 	}
 	const copiedEngine = hash(
 		labFiles
-			.filter((name) => /\.(js|mjs)$/.test(name))
+			.filter((name) => /\.(js|mjs|json|py|txt)$/.test(name))
 			.sort()
 			.map((name) => [
 				name,
@@ -79,7 +80,7 @@ export function codeHash() {
 	return hash(
 		fs
 			.readdirSync(new URL(".", import.meta.url))
-			.filter((n) => /\.(js|mjs)$/.test(n))
+			.filter((n) => /\.(js|mjs|json|py|txt)$/.test(n))
 			.sort()
 			.map((n) => [n, fs.readFileSync(new URL(n, import.meta.url), "utf8")]),
 	);
@@ -145,6 +146,7 @@ export async function runReplay({
 		});
 		throw error;
 	} finally {
+		engine.events.close();
 		audit.close();
 	}
 }
@@ -167,22 +169,33 @@ export function verifyReplay(directory) {
 		featureArtifact: metadata.feature_artifact_sha256,
 		runId: hash(metadata),
 	});
+	const decisionGrid = createHash("sha256");
 	let count = 0,
 		lastHash = "";
-	const records = readAudit(directory);
-	for (const record of records) {
-		count++;
-		lastHash = record.checksum;
-		const output = engine.consume(record.payload.input);
-		if (canonical(output) !== canonical(record.payload.outputs))
-			throw new Error(`Decision replay divergence at ${record.sequence}`);
+	try {
+		const records = readAudit(directory);
+		for (const record of records) {
+			count++;
+			lastHash = record.checksum;
+			const output = engine.consume(record.payload.input);
+			for (const event of output)
+				if (event.kind === "decision" && event.eligible)
+					decisionGrid.update(
+						canonical([event.publication.input_cutoff_ms, event.at_ms]) + "\n",
+					);
+			if (canonical(output) !== canonical(record.payload.outputs))
+				throw new Error(`Decision replay divergence at ${record.sequence}`);
+		}
+		return {
+			passed: true,
+			decision_grid_sha256: decisionGrid.digest("hex"),
+			records: count,
+			audit_hash: lastHash,
+			report: engine.report(),
+		};
+	} finally {
+		engine.events.close();
 	}
-	return {
-		passed: true,
-		records: count,
-		audit_hash: lastHash,
-		report: engine.report(),
-	};
 }
 export async function runShadow({
 	api,
@@ -192,7 +205,14 @@ export async function runShadow({
 	interval_ms = 1000,
 	resume = false,
 	modelName = "trend",
+	artifact = null,
 	controlFile,
+	clock = {
+		now: Date.now,
+		monotonic: () => performance.now(),
+		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	},
+	request = fetch,
 }) {
 	if (config.mode !== "shadow")
 		throw new Error(
@@ -205,9 +225,17 @@ export async function runShadow({
 		url.password
 	)
 		throw new Error("Invalid market-data URL");
-	const candidate = model(modelName),
+	if (
+		artifact &&
+		(artifact.version !== MODEL_VERSION || artifact.schema_version !== 1)
+	)
+		throw new Error("Incompatible shadow model");
+	const candidate = artifact
+			? model(artifact.name, artifact)
+			: model(modelName),
 		metadata = identity(config, candidate, {
-			kind: "live-feature-publications",
+			kind: "scheduled-features-and-observed-bbo",
+			schedule: decisionSchedule,
 			api: url.origin,
 		});
 	const audit = new Audit(output, metadata, { resume }),
@@ -219,9 +247,28 @@ export async function runShadow({
 		});
 	let stopped = false,
 		previous = 0,
-		lastWall = Date.now(),
-		lastMono = performance.now(),
-		counter = 0;
+		lastWall = clock.now(),
+		lastMono = clock.monotonic();
+	const append = (event) => {
+		if (event.available_at_ms < previous)
+			throw new Error("Shadow clock regressed");
+		audit.append({ input: event, outputs: engine.consume(event) });
+		previous = event.available_at_ms;
+	};
+	const event = (type, fields = {}) => ({
+		id: type + ":" + audit.sequence,
+		type,
+		available_at_ms: clock.now(),
+		...fields,
+	});
+	const get = async (endpoint) => {
+		const response = await request(
+			new URL("/api/markets/BTCUSDT/" + endpoint, url),
+			{ signal: AbortSignal.timeout(1500) },
+		);
+		if (!response.ok) throw new Error(endpoint + " HTTP " + response.status);
+		return response.json();
+	};
 	const stop = () => {
 		stopped = true;
 	};
@@ -237,10 +284,21 @@ export async function runShadow({
 				throw new Error("Shadow resume parity failure");
 			previous = Math.max(previous, record.payload.input.available_at_ms);
 		}
-		const started = performance.now();
-		while (!stopped && performance.now() - started < seconds * 1000) {
-			let now = Date.now(),
-				mono = performance.now();
+		const started = clock.monotonic();
+		const deadline = config.risk.max_publication_age_ms;
+		let slot = firstDecision(clock.now() - deadline);
+		let bookUnavailable = false;
+		if (
+			resume &&
+			previous &&
+			clock.now() - previous > config.risk.max_market_age_ms
+		) {
+			append(event("disconnect", { reason: "shadow_observation_resumed" }));
+			bookUnavailable = true;
+		}
+		while (!stopped && clock.monotonic() - started < seconds * 1000) {
+			const now = clock.now(),
+				mono = clock.monotonic();
 			if (
 				now < previous ||
 				now - lastWall > 15000 ||
@@ -249,71 +307,100 @@ export async function runShadow({
 				throw new Error("Shadow clock discontinuity or observation gap");
 			lastWall = now;
 			lastMono = mono;
-			let input;
 			if (controlFile && fs.existsSync(controlFile)) {
 				const command = JSON.parse(fs.readFileSync(controlFile, "utf8"));
 				if (!command.id)
 					throw new Error("Control requires persistent unique id");
-				input = { ...command, type: "control", available_at_ms: now };
-				// Controls are one-way latches. A repeated file must retain the original event time.
-				if (!engine.events.has(input.id)) {
-					audit.append({ input, outputs: engine.consume(input) });
-					previous = now;
+				if (!engine.events.has(command.id))
+					append({ ...command, type: "control", available_at_ms: now });
+			}
+			let quote, quoteError;
+			try {
+				quote = await get("orderbook/quote");
+				if (
+					!quote.id?.startsWith("book:") ||
+					quote.type !== "market" ||
+					quote.liquidity !== "observed_best_bid_ask" ||
+					!Number.isSafeInteger(quote.available_at_ms) ||
+					quote.available_at_ms < quote.exchange_at_ms ||
+					quote.available_at_ms > clock.now() ||
+					!quote.capture_id ||
+					!Number.isSafeInteger(quote.gap_count)
+				)
+					throw new Error("Invalid observed book receipt");
+			} catch (error) {
+				quoteError = error.message;
+			}
+			if (quoteError) {
+				if (!bookUnavailable)
+					append(event("disconnect", { reason: quoteError }));
+				bookUnavailable = true;
+			} else {
+				bookUnavailable = false;
+				if (
+					engine.market &&
+					(engine.market.capture_id !== quote.capture_id ||
+						engine.market.gap_count !== quote.gap_count)
+				)
+					append(event("disconnect", { reason: "book_capture_gap" }));
+				if (!engine.events.has(quote.id))
+					append({
+						...quote,
+						source_available_at_ms: quote.available_at_ms,
+						available_at_ms: clock.now(),
+					});
+			}
+			if (clock.now() >= slot) {
+				const id = "feature:" + slot;
+				if (engine.events.has(id)) slot += decisionSchedule.interval_ms;
+				else {
+					let publication,
+						reason = "scheduled publication deadline elapsed";
+					if (clock.now() <= slot + deadline) {
+						try {
+							publication = await get(
+								"research/features?timeframe=5m&require_eligible=false&scheduled_at_ms=" +
+									slot +
+									(candidate.artifact.profile === BOOK_PROFILE
+										? "&include_orderbook=true"
+										: ""),
+							);
+							if (
+								publication.input_cutoff_ms !== slot ||
+								publication.timeframe !== "5m" ||
+								publication.durable_available_at_ms > slot
+							)
+								throw new Error(
+									"Feature publication does not match decision slot",
+								);
+						} catch (error) {
+							publication = null;
+							reason = error.message;
+						}
+					}
+					if (publication && clock.now() <= slot + deadline) {
+						append(event("feature", { id, publication }));
+						await clock.sleep(config.decision_latency_ms);
+						append(event("clock"));
+						slot += decisionSchedule.interval_ms;
+					} else if (clock.now() >= slot + deadline) {
+						append(event("clock", { id, missed_slot_ms: slot, reason }));
+						slot += decisionSchedule.interval_ms;
+					}
 				}
 			}
-			try {
-				const response = await fetch(
-					new URL(
-						"/api/markets/BTCUSDT/research/features?timeframe=5m&require_eligible=false",
-						url,
-					),
-					{ signal: AbortSignal.timeout(5000) },
-				);
-				if (!response.ok) throw new Error(`feature HTTP ${response.status}`);
-				const publication = await response.json();
-				now = Date.now();
-				if (now < previous) throw new Error("Shadow clock regressed");
-				input = {
-					id: `publication:${now}:${counter++}`,
-					type: "feature",
-					available_at_ms: now,
-					publication,
-				};
-			} catch (error) {
-				now = Date.now();
-				input = {
-					id: `unavailable:${now}:${counter++}`,
-					type: "control",
-					action: "halt_entries",
-					reason: error.message,
-					available_at_ms: now,
-				};
-			}
-			audit.append({ input, outputs: engine.consume(input) });
-			previous = now;
-			// Decision time is the actual next local clock observation, not the publication's timestamp.
-			await new Promise((r) => setTimeout(r, config.decision_latency_ms));
-			const tick = {
-				id: `clock:${Date.now()}:${counter++}`,
-				type: "clock",
-				available_at_ms: Date.now(),
-			};
-			audit.append({ input: tick, outputs: engine.consume(tick) });
-			previous = tick.available_at_ms;
-			await new Promise((r) =>
-				setTimeout(
-					r,
-					Math.min(
-						interval_ms,
-						Math.max(0, seconds * 1000 - (performance.now() - started)),
-					),
+			await clock.sleep(
+				Math.min(
+					interval_ms,
+					Math.max(0, seconds * 1000 - (clock.monotonic() - started)),
 				),
 			);
 		}
+		append(event("clock", { reason: "end_of_shadow_observation" }));
 		const report = {
 			...engine.report(),
 			completed: !stopped,
-			elapsed_seconds: (performance.now() - started) / 1000,
+			elapsed_seconds: (clock.monotonic() - started) / 1000,
 			audit_hash: audit.previous,
 		};
 		immutableReport(output, `report-${audit.sequence}.json`, report);
@@ -321,6 +408,7 @@ export async function runShadow({
 	} finally {
 		process.off("SIGINT", stop);
 		process.off("SIGTERM", stop);
+		engine.events.close();
 		audit.close();
 	}
 }

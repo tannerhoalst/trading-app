@@ -1,5 +1,5 @@
 import {
-	AXIS_VALUE_BOX_COLOR,
+	PRICE_BOX_COLOR,
 	CHART_FONT_FAMILY,
 	axisLabelCenter,
 	drawAxisSeparator
@@ -18,7 +18,7 @@ export class YAxis {
 		this.fontFamily = options.fontFamily || CHART_FONT_FAMILY;
 		this.backgroundColor = options.backgroundColor || '#000'; // Dark background for Y-axis
 		this.gridLineColor = options.gridLineColor || '#1a1a1a';
-		this.currentPriceBoxColor = options.currentPriceBoxColor || AXIS_VALUE_BOX_COLOR;
+		this.currentPriceBoxColor = options.currentPriceBoxColor || PRICE_BOX_COLOR;
 		this.currentPriceTextColor = options.currentPriceTextColor || '#ffffff';
 		this.currentPriceLineColor = options.currentPriceLineColor || 'rgba(255,255,255,0.8)';
 		this.priceDecimals = options.priceDecimals ?? 2;

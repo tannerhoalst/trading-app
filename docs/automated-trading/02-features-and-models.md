@@ -2,6 +2,8 @@
 
 ## Purpose
 
+For the implemented BTC study, see the [BTC linear-leaf model guide](linear-leaf-gbdt.md).
+
 This phase determines whether the collected market state contains a repeatable conditional
 relationship with future returns, volatility, or execution outcomes. The output is a versioned
 forecast or explicit strategy policy, not an order.
@@ -28,9 +30,9 @@ Each feature row should include:
 Training-only statistics such as scalers, winsorization bounds, and encoders must be fitted within
 each training fold and applied unchanged to its validation/test fold.
 
-## Initial feature library
+## Candidate features for future studies
 
-Prefer stationary changes, ratios, and trailing ranks over raw cumulative levels.
+The [active BTC feature contract](linear-leaf-gbdt.md#what-the-model-sees-and-predicts) lists the inputs used in the current experiment. The ideas below are research candidates. Prefer relative changes, ratios, and trailing ranks when market size can vary.
 
 ### Price and volatility
 

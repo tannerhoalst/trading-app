@@ -195,8 +195,9 @@ pub(crate) async fn fetch_futures_price_klines(
     let mut candles = Vec::new();
 
     while current_start <= end_time {
+        let limit = ((end_time - current_start) / MINUTE_MS + 1).min(1000);
         let url = format!(
-            "{}{}?symbol={}&interval=1m&startTime={}&endTime={}&limit=1000",
+            "{}{}?symbol={}&interval=1m&startTime={}&endTime={}&limit={limit}",
             ctx.futures_fetcher.api_base_url().trim_end_matches('/'),
             ENDPOINT,
             ctx.binance.symbol,
@@ -253,7 +254,11 @@ pub(crate) async fn fetch_futures_price_klines(
                 continue;
             };
             last_open_time = last_open_time.max(open_time_ms);
-            if open_time_ms > end_time {
+            if open_time_ms < current_start
+                || open_time_ms > end_time
+                || !open_time_ms.is_multiple_of(MINUTE_MS)
+                || row.get(6).and_then(parse_value_u64) != open_time_ms.checked_add(MINUTE_MS - 1)
+            {
                 continue;
             }
             let values = (
@@ -267,7 +272,10 @@ pub(crate) async fn fetch_futures_price_klines(
             else {
                 continue;
             };
-            if open <= 0.0
+            if ![open, high, low, close, quote_volume]
+                .iter()
+                .all(|n| n.is_finite())
+                || open <= 0.0
                 || high < open.max(close)
                 || low > open.min(close)
                 || low <= 0.0

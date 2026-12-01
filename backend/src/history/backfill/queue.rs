@@ -19,7 +19,6 @@ pub(super) fn required(
     local_hours: &BTreeMap<u64, usize>,
 ) -> bool {
     spec.kind != Kind::Retired
-        && !spec.live_only()
         && hour >= source_start(now, spec.kind)
         && hour < end(now)
         && !(spec.spot && local_hours.get(&hour) == Some(&60))

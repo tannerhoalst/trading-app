@@ -142,22 +142,26 @@ fn reconnects_sequence_holes_conflicts_and_excess_lateness_invalidate_coverage()
                 .complete,
             "scenario {scenario}"
         );
-        assert!(builder.feeds.take_invalidated().contains(&(START / 1_000)));
+        assert!(builder
+            .feeds
+            .take_invalidated()
+            .contains_key(&(START / 1_000)));
     }
 }
 
 #[test]
 fn identities_are_scoped_by_feed_and_missing_ids_are_never_counted() {
     let mut builder = EnhancedCandlestickBuilder::new(60);
-    for venue in Venue::ALL {
+    assert!(!builder.ingest(&trade(Venue::Coinbase, START, "retired", 100.0), START));
+    for venue in Venue::PERP_VENUES {
         assert!(builder.ingest(&trade(venue, START, "1", 100.0), START));
     }
     let mut invalid = trade(Venue::Bybit, START, "2", 100.0);
     invalid.id = None;
     assert!(!builder.ingest(&invalid, START));
     let delta = builder.drain_updates(START)[0].trade_delta.unwrap();
-    assert_eq!(delta.trade_count, Some(6));
-    assert_eq!(delta.perp, 600.0);
+    assert_eq!(delta.trade_count, Some(5));
+    assert_eq!(delta.perp, 500.0);
 }
 
 #[test]
@@ -181,7 +185,7 @@ fn band_minutes_keep_venue_extremes_quote_volume_and_event_time_close() {
         .remove(0);
     assert_eq!(row.candle.close, 99.0);
     let m = row.perp_bands.unwrap();
-    assert_eq!(m.certified, Venue::MASK);
+    assert_eq!(m.certified, Venue::PERP_MASK);
     assert_eq!(m.venues[Venue::Coinbase as usize], None);
     let k = m.venues[Venue::Kraken as usize].unwrap();
     assert_eq!(

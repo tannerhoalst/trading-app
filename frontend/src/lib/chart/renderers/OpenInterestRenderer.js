@@ -1,11 +1,12 @@
-import { openInterestCandle } from '../../indicators/openInterest.js';
+import { openInterestCandle, openInterestClose } from '../../indicators/openInterest.js';
 import { INDICATOR_PALETTE } from '../../shared/indicatorPalette.js';
 import { SignedFlowIndicator } from './SignedFlowIndicator.js';
 import { renderValueAxis } from './ValueAxis.js';
 import { renderPaneBackground } from './ScoreBackground.js';
 import { renderIndicatorTrace } from './IndicatorTrace.js';
+import { INDICATOR_LABELS } from '../core/panels.js';
 
-const formatChange = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
+const formatOpenInterest = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 function changeOf(bar) {
 	const candle = openInterestCandle(bar);
 	return candle ? candle.close - candle.open : null;
@@ -14,11 +15,11 @@ function changeOf(bar) {
 export class OpenInterestRenderer extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'openInterest' });
-		this.name = 'Open Interest';
+		this.name = INDICATOR_LABELS.cvd;
 	}
 
 	formatDisplayValue(value) {
-		return formatChange.format(value);
+		return formatOpenInterest.format(value);
 	}
 
 	updateRange() {
@@ -27,20 +28,20 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 		let maxClose = -Infinity;
 		const bars = this.timeScale?.getVisibleData()?.data ?? [];
 		for (const bar of bars) {
-			const candle = openInterestCandle(bar);
-			if (!candle) continue;
-			minClose = Math.min(minClose, candle.close);
-			maxClose = Math.max(maxClose, candle.close);
-			magnitude = Math.max(magnitude, Math.abs(candle.close - candle.open));
+			const close = openInterestClose(bar);
+			if (close === null) continue;
+			minClose = Math.min(minClose, close);
+			maxClose = Math.max(maxClose, close);
+			magnitude = Math.max(magnitude, Math.abs(changeOf(bar) ?? 0));
 		}
-		this.minClose = minClose;
-		this.maxClose = maxClose;
-		this.currentMax = magnitude || 1;
-		this.currentMin = -this.currentMax;
+		this.currentMin = minClose;
+		this.currentMax = maxClose;
+		this.maxAbsChange = magnitude || 1;
 	}
 
 	getCursorReadout(localY, height) {
 		this.updateRange();
+		if (!Number.isFinite(this.currentMin)) return null;
 		return super.getCursorReadout(localY, height);
 	}
 
@@ -48,23 +49,15 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 		renderPaneBackground(this, ctx, x, y, width, height, (bar) => bar.openInterestZScore);
 	}
 
+	valueToPaneY(value, y, height) {
+		if (this.currentMin === this.currentMax) return y + height / 2;
+		return super.valueToPaneY(value, y, height);
+	}
+
 	renderValues(ctx, x, y, width, height, visible) {
-		const zero = this.valueToPaneY(0, y, height);
-		renderIndicatorTrace(
-			this,
-			ctx,
-			x,
-			y,
-			width,
-			height,
-			visible,
-			(bar) => openInterestCandle(bar)?.close,
-			'#ffffff',
-			(close) =>
-				this.maxClose === this.minClose
-					? zero
-					: y + 5 + ((this.maxClose - close) / (this.maxClose - this.minClose)) * (height - 10)
-		);
+		const zero = y + height / 2;
+		const maxBodyHeight = Math.max(0, height / 2 - 5);
+		renderIndicatorTrace(this, ctx, x, y, width, height, visible, openInterestClose, '#ffffff');
 		const barWidth = this.timeScale.getBarWidth();
 		ctx.save();
 		ctx.beginPath();
@@ -75,7 +68,7 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 			const change = changeOf(bar);
 			if (change === null) continue;
 			const center = this.timeScale.indexToX((visible.fromIndex ?? 0) + offset);
-			const body = Math.max(pixel, Math.abs(this.valueToPaneY(change, y, height) - zero));
+			const body = Math.max(pixel, (Math.abs(change) / this.maxAbsChange) * maxBodyHeight);
 			ctx.fillStyle =
 				change > 0 ? INDICATOR_PALETTE.green : change < 0 ? INDICATOR_PALETTE.red : '#999';
 			const top = change > 0 ? zero - body : change < 0 ? zero : zero - pixel / 2;
@@ -85,8 +78,9 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 	}
 
 	renderYAxis(ctx, x, y, width, height, bars) {
-		renderValueAxis(this, ctx, x, y, width, height, [
-			{ value: changeOf(bars.at(-1)), color: this.valueBoxColor }
-		]);
+		const last = bars.at(-1);
+		const close =
+			openInterestClose(last) ?? (last?.closed === false ? openInterestClose(bars.at(-2)) : null);
+		renderValueAxis(this, ctx, x, y, width, height, [{ value: close, color: this.valueBoxColor }]);
 	}
 }

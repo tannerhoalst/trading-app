@@ -36,13 +36,13 @@ mod queue;
 mod reconstruct;
 pub(crate) mod repair;
 mod status;
+pub(crate) mod study;
+mod study_fills;
 use crate::exchanges::okx::contract_size;
 use archive::decode;
 #[cfg(test)]
 use cache::save_cache;
 use cache::{cache_path, cached_contract_size};
-#[cfg(test)]
-use providers::download;
 use publication::Publication;
 #[cfg(test)]
 use reconstruct::reconstruct;
@@ -66,7 +66,7 @@ enum Kind {
     Trades,
     Oi,
     Funding,
-    /// Reserved cache IDs 4, 9 and 14; never fetched or loaded.
+    /// Reserved source IDs preserve the identity of all retained exchange caches.
     Retired,
 }
 #[derive(Clone, Copy, Debug)]
@@ -80,9 +80,6 @@ impl Source {
         self.venue == Venue::Hyperliquid as usize && !self.spot && self.kind == Kind::Trades
     }
 
-    fn live_only(self) -> bool {
-        self.venue == Venue::Coinbase as usize && matches!(self.kind, Kind::Oi | Kind::Funding)
-    }
     fn has_official_trades(self) -> bool {
         self.kind == Kind::Trades && matches!(self.venue, 1 | 2)
     }
@@ -97,7 +94,6 @@ impl Source {
             (3, true) => "hyperliquid_spot",
             (3, false) => "hyperliquid_futures",
             (4, true) => "coinbase_spot",
-            (4, false) => "deribit_linear",
             (5, true) => "kraken_spot",
             (5, false) => "kraken_futures",
             _ => unreachable!("unknown venue"),
@@ -110,7 +106,6 @@ impl Source {
             (3, true) => instrument.hyperliquid_spot_archive(),
             (3, false) => instrument.base(),
             (4, true) => instrument.coinbase_spot(),
-            (4, false) => instrument.deribit_perp(),
             (5, true) => instrument.kraken_spot(),
             (5, false) => instrument.kraken_perp(),
             _ => instrument.symbol(),
@@ -141,14 +136,22 @@ fn sources() -> &'static [Source] {
                 result.push(Source {
                     venue,
                     spot,
-                    kind: Kind::Trades,
+                    kind: if venue == Venue::Coinbase as usize && !spot {
+                        Kind::Retired
+                    } else {
+                        Kind::Trades
+                    },
                 });
             }
             for kind in [Kind::Oi, Kind::Funding] {
                 result.push(Source {
                     venue,
                     spot: false,
-                    kind,
+                    kind: if venue == Venue::Coinbase as usize {
+                        Kind::Retired
+                    } else {
+                        kind
+                    },
                 });
             }
             if venue < 3 {
@@ -185,6 +188,8 @@ struct Funding {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Minute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finalized_fills: Option<Box<study_fills::Receipt>>,
     // Omitted on old and complete records to preserve existing content fingerprints.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     incomplete_trades: bool,
@@ -228,8 +233,8 @@ enum Provider {
     OkxArchive,
     CryptoHftData,
     HyperliquidCheckedArchive,
+    SqdFinalizedFills,
     CoinbaseRest,
-    DeribitRest,
     KrakenRest,
 }
 
@@ -250,10 +255,14 @@ pub(crate) async fn run(ctx: Arc<MarketContext>, scheduler: HistoryScheduler) {
     tokio::select! {
         _ = shutdown.changed() => {},
         _ = async {
-            crate::history::bootstrap::fetch_remote(ctx.clone(), &pass).await;
-            if ctx.daily_reconciliation_settings.indicator_backfill_enabled {
-                worker(ctx, pass).await;
-            }
+            let verify = crate::history::bootstrap::verify_recent_prices(ctx.clone(),scheduler.begin(ctx.binance.instrument()));
+            let history = async {
+                crate::history::bootstrap::fetch_remote(ctx.clone(), &pass).await;
+                if ctx.daily_reconciliation_settings.indicator_backfill_enabled {
+                    worker(ctx, pass).await;
+                }
+            };
+            tokio::join!(history,verify);
         } => {},
     }
 }
@@ -273,7 +282,7 @@ fn complete_local_hours(rows: &[TotalData]) -> BTreeMap<u64, usize> {
                 && d.spot_volume.is_some()
         }) && row.provenance.open_interest.is_available()
             && row.funding.funding_rate.is_some()
-            && row.funding.funding_venues == Venue::MASK
+            && row.funding.funding_venues == Venue::PERP_MASK
         {
             *local_hours
                 .entry(row.candle_open_time_secs * 1_000 / HOUR * HOUR)

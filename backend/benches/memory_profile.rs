@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 fn make_total_data(timestamp: u64) -> TotalData {
     TotalData {
+        oi_five_minute: None,
         perp_bands: None,
         candle_checked_at_ms: 0,
         revisions: Default::default(),

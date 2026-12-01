@@ -5,7 +5,7 @@ import { OpenInterestRenderer } from '../src/lib/chart/renderers/OpenInterestRen
 import { TapeSpeedRenderer } from '../src/lib/chart/renderers/TapeSpeedRenderer.js';
 import { fundingMetricsToBar } from '../../packages/market-features/protocol.js';
 import { ChartRenderer } from '../src/lib/chart/core/ChartRenderer.js';
-test('open interest scale is symmetric around zero and fits visible close-minus-open changes', () => {
+test('flat aggregate open interest stays centered while candles scale to the visible change', () => {
 	const indicator = new OpenInterestRenderer();
 	const data = [
 		{
@@ -21,9 +21,9 @@ test('open interest scale is symmetric around zero and fits visible close-minus-
 	];
 	indicator.setTimeScale({ getVisibleData: () => ({ data }) });
 	indicator.updateRange();
-	assert.equal(indicator.currentMin, -5_000);
-	assert.equal(indicator.currentMax, 5_000);
-	assert.equal(indicator.getCursorReadout(50, 100).text, '0');
+	assert.equal(indicator.maxAbsChange, 5_000);
+	assert.equal(indicator.valueToPaneY(110_000, 0, 100), 50);
+	assert.equal(indicator.getCursorReadout(50, 100).text, '110,000');
 });
 
 test('only Hurst draws its reference guide', () => {

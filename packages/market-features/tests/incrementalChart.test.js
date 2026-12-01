@@ -26,6 +26,7 @@ function row(i) {
 		perp_bands: { certified: 63, venues: Array.from({length:6}, () => ({high: price+2, low:price-2, close:price+1, volume: 1+i%11})) },
 		open_interest: oi,
 		open_interest_ohlc: {
+			venue_mask: 47,
 			open: oi,
 			high: oi,
 			low: oi,
@@ -34,6 +35,7 @@ function row(i) {
 		},
 		derivatives: { funding_rate: 0.02, funding_venues: FULL_VENUE_MASK },
 		trade_delta: {
+			universe_mask: 3839,
 			perp: price / 10,
 			spot: i % 3,
 			complete: true,
@@ -117,6 +119,27 @@ test("historical repairs match cold replay and avoid unrelated indicators", () =
 	verify([1998]);
 });
 
+test("five-minute OI levels require a verified closing minute, while changes need the whole candle", () => {
+	const { rows, view, verify } = fixture("5m", 15);
+	const original = view.display.bars[1].openInterestZScore;
+	rows[6].open_interest_ohlc.coverage_complete = false;
+	assert.equal(verify([6]).oi, 0);
+	let bar = view.display.bars[1];
+	assert.equal(bar.openInterestOhlc.coverage_complete, false);
+	assert.equal(bar.openInterest, rows[9].open_interest);
+	assert.equal(bar.openInterestZScore, original);
+	rows[9].open_interest_ohlc.coverage_complete = false;
+	verify([9]);
+	assert.equal(view.display.bars[1].openInterest, null);
+	assert.equal(view.display.bars[1].openInterestZScore, null);
+	rows[9] = null;
+	verify([9]);
+	assert.equal(view.display.bars[1].openInterest, null);
+	rows[9] = row(9);
+	verify([9]);
+	assert.equal(view.display.bars[1].openInterestZScore, original);
+});
+
 test("five-minute Hurst respects missing prices and just-closed candles across corrections", () => {
 	const { rows, view, snapshot, verify } = fixture("5m", 7300);
 	const forming = rows.length - 1;
@@ -167,4 +190,20 @@ test("empty publications track a moving cutoff and can return to an empty view",
 	verify([0]);
 	rows[0] = null;
 	verify([0]);
+});
+
+test("legacy six-perp data cannot populate a five-perp chart", () => {
+    const { rows, view, verify } = fixture("5m", 10);
+    for (const row of rows) {
+        delete row.open_interest_ohlc.venue_mask;
+        row.oi_five_minute = {open: 999, close: 999};
+        delete row.trade_delta.universe_mask;
+        row.derivatives.funding_venues = 63;
+    }
+    verify(rows.keys());
+    for (const bar of view.display.bars) {
+        assert.equal(bar.openInterest, null);
+        assert.equal(bar.fundingRate, null);
+        assert.equal(bar.perpDelta, null);
+    }
 });

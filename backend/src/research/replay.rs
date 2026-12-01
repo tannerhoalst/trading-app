@@ -14,7 +14,8 @@ fn records(
     symbol: &str,
     from: u64,
     to: u64,
-    after: u64,
+    start: (u64, &str),
+    observed_until: u64,
     output: &Path,
 ) -> Result<serde_json::Value, String> {
     let file = fs::OpenOptions::new()
@@ -25,11 +26,16 @@ fn records(
     let mut writer = std::io::BufWriter::new(file);
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut count = 0u64;
-    let mut head = 0u64;
-    journal::visit_range(directory, symbol, to, after, u64::MAX, |record| {
-        if record.sequence <= after
-            || record.durable_at_ms.ok_or("missing durable boundary")? <= from
-        {
+    let mut before = (start.0, start.1.to_owned());
+    let mut end = before.clone();
+    let mut first_durable = None;
+    let mut last_written = 0;
+    journal::visit_range(directory, symbol, to, start.0, u64::MAX, |record| {
+        let durable = record.durable_at_ms.ok_or("missing durable boundary")?;
+        first_durable.get_or_insert(durable);
+        end = (record.sequence, record.checksum.clone());
+        if durable <= from {
+            before.clone_from(&end);
             return Ok(());
         }
         let mut bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
@@ -37,7 +43,7 @@ fn records(
         writer.write_all(&bytes).map_err(|e| e.to_string())?;
         digest.update(&bytes);
         count += 1;
-        head = record.sequence;
+        last_written = record.sequence;
         Ok(())
     })?;
     writer
@@ -50,7 +56,12 @@ fn records(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Ok(json!({"sha256":checksum,"records":count,"through_sequence":head}))
+    Ok(
+        json!({"sha256":checksum,"records":count,"through_sequence":last_written,
+        "start_cursor":before, "end_cursor":end,
+        "observed_from_ms": if before.0 > 0 {Some(from)} else {first_durable},
+        "observed_to_ms": observed_until.min(to)}),
+    )
 }
 
 /// Takes both writer locks. Use a stopped/restored root; never race an active collector.
@@ -99,7 +110,8 @@ pub fn export(
                 symbol,
                 from,
                 to,
-                seed.through_sequence,
+                (seed.through_sequence, &seed.journal_hash),
+                minutes.committed_head().available_at_ms,
                 &temporary.join("minutes.jsonl"),
             )?,
         );
@@ -110,13 +122,39 @@ pub fn export(
                 symbol,
                 from,
                 to,
-                0,
+                (0, ""),
+                events.committed_head().available_at_ms,
                 &temporary.join("events.jsonl"),
             )?,
         );
+        let book_dir = root.join("orderbook/live");
+        let execution = if book_dir.join("receipts.jsonl").is_file() {
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(book_dir.join("writer.lock"))
+                .map_err(|e| e.to_string())?;
+            lock.try_lock_shared()
+                .map_err(|e| format!("book journal already owned: {e}"))?;
+            let file = "book.jsonl";
+            files.insert(
+                file,
+                crate::orderbook::engine::execution::export(
+                    &book_dir,
+                    from,
+                    to,
+                    &temporary.join(file),
+                )?,
+            );
+            "observed Binance best bid and ask; missing book intervals remain gaps"
+        } else {
+            "trade proxy; historical order book unavailable"
+        };
         let manifest = json!({"schema_version":1,"symbol":symbol,"from_ms":from,"to_ms":to,
             "feature_schema_version":super::FEATURE_SCHEMA,"feature_artifact_sha256":feature_hash(),
-            "files":files,"execution_data":"trades only; no historical order-book depth or realized funding settlements",
+            "files":files,"execution_data":execution,
             "availability":"validated durable commit boundary; feature publication latency must be modeled explicitly"});
         let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
         immutable_file(&temporary.join("manifest.json"), &bytes)?;
@@ -128,7 +166,7 @@ pub fn export(
             if fs::read(destination.join("manifest.json")).map_err(|e| e.to_string())? != bytes {
                 return Err("immutable replay manifest mismatch".into());
             }
-            for name in ["seed.json", "minutes.jsonl", "events.jsonl"] {
+            for name in manifest["files"].as_object().unwrap().keys() {
                 // Verify existing content without loading trade tapes into memory.
                 let mut file = fs::File::open(destination.join(name)).map_err(|e| e.to_string())?;
                 let mut context = ring::digest::Context::new(&ring::digest::SHA256);
@@ -243,6 +281,45 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&compiled.stderr)
         );
+        let next = export(
+            root.path(),
+            "BTCUSDT",
+            now + 500,
+            now + 1_000_000,
+            output.path(),
+        )
+        .unwrap();
+        let joined = output.path().join("joined");
+        let compile_pair = |a: &Path, b: &Path, target: &Path| {
+            std::process::Command::new("node")
+                .current_dir(workspace)
+                .args(["packages/trading-lab/cli.mjs", "compile", "--bundle"])
+                .arg(a)
+                .arg("--bundle")
+                .arg(b)
+                .arg("--output")
+                .arg(target)
+                .output()
+                .unwrap()
+        };
+        let result = compile_pair(&first, &next, &joined);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read(tape.join("tape.jsonl")).unwrap(),
+            fs::read(joined.join("tape.jsonl")).unwrap()
+        );
+        let bad = output.path().join("bad");
+        assert!(!compile_pair(&first, &extended, &bad).status.success());
+        let next_manifest = next.join("manifest.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&next_manifest).unwrap()).unwrap();
+        json["files"]["events.jsonl"]["start_cursor"] = serde_json::json!([42, "different-chain"]);
+        fs::write(next_manifest, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(!compile_pair(&first, &next, &bad).status.success());
         let run = output.path().join("paper");
         let replayed = std::process::Command::new("node")
             .current_dir(workspace)

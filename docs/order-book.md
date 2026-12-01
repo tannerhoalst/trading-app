@@ -78,6 +78,10 @@ target/release/backend orderbook replay trade_data/orderbook/live /tmp/book-even
 
 Per-event replay features are evaluated on the capture timeline. Their accompanying receipt determines when the input actually became durably available. Do not use capture time alone as a simulated live decision timestamp. For a new engine artifact, preserve the previous executable/source and journal, archive the old `orderbook/live` and checkpoint, then start a new recording directory and reimport selected archives. A changed engine artifact deliberately requires a new dataset/recording version; do not edit artifact identities to force compatibility.
 
+## Five-minute model decisions
+
+The BTC study uses the midpoint-relative spread and trailing 30-second normalized OFI. The scheduled features endpoint accepts `include_orderbook=true` with the exact `scheduled_at_ms`. Live results identify the last durable receipt in the input prefix. The historical training exporter replays the provider clock and records its file checksum with each decision. [Study inputs and historical backfill](automated-trading/linear-leaf-gbdt.md#training-from-historical-backfill)
+
 ## Historical qualification and imports
 
 Trades, candles, Binance `bookDepth` summaries, and trade-only archives cannot reconstruct this book. The implemented historical adapter is **CryptoHFTData Binance futures order-book Parquet**, with snapshots and incremental updates. It groups consecutive price-level rows by the original message identity, preserves file order and native sequences, and carries state across files. Hourly files are not independent OFI baselines.

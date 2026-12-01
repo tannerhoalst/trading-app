@@ -1,4 +1,4 @@
-import { FULL_VENUE_MASK } from "./contract.js";
+import { FULL_VENUE_MASK, FULL_TRADE_MASK } from "./contract.js";
 import { toEpochMilliseconds } from "./timestamp.js";
 import { tradeDeltaToBar } from "./rollingCvd.js";
 import { openInterestCandle } from "./openInterest.js";
@@ -17,7 +17,12 @@ export function fundingMetricsToBar(metrics) {
 			? Number(value)
 			: null;
 	const mask = (value, maximum) =>
-		Number.isInteger(value) && value >= 0 && value <= maximum ? value : 0;
+		Number.isInteger(value) &&
+		value >= 0 &&
+		(value & maximum) === value &&
+		value <= maximum
+			? value
+			: 0;
 	const fundingVenues = mask(metrics?.funding_venues, FULL_VENUE_MASK);
 	return {
 		fundingRate: fundingVenues ? finite(metrics?.funding_rate) : null,
@@ -36,14 +41,24 @@ export function historicalRowToBar(row) {
 		const number = numberOrNull(value);
 		return number !== null && number > 0 ? number : null;
 	};
-	const oi = isMetricAvailable(row, "open_interest")
-		? openInterestCandle({
-				openInterest: positiveOrNull(row.open_interest),
-				openInterestOhlc: row.open_interest_ohlc,
-			})
-		: null;
+	const oi =
+		isMetricAvailable(row, "open_interest") &&
+		row.open_interest_ohlc?.venue_mask === FULL_VENUE_MASK
+			? openInterestCandle({
+					openInterest: positiveOrNull(row.open_interest),
+					openInterestOhlc: row.open_interest_ohlc,
+				})
+			: null;
 	return {
 		perpBandMinute: row.perp_bands ?? null,
+		priceVerified:
+			(row.provenance?.candle === "futures_kline" &&
+				row.candle_checked_at_ms >= row.candle_open_time + 60000) ||
+			(["live_stream", "persisted_live"].includes(row.provenance?.candle) &&
+				["live_stream", "persisted_live"].includes(row.provenance?.perp_cvd) &&
+				row.trade_delta?.universe_mask === FULL_TRADE_MASK &&
+				row.trade_delta.finalized === true &&
+				(row.trade_delta.coverage_mask & 1) === 1),
 		...fundingMetricsToBar(row.funding),
 		candleRevision: revision(row.revisions?.candle),
 		tradeRevision: revision(row.revisions?.trades),
@@ -101,10 +116,13 @@ export function liveMessageToPatch(payload) {
 	if (payload.type === "funding")
 		return { time, ...fundingMetricsToBar(payload) };
 	if (payload.type === "oi") {
-		const oi = openInterestCandle({
-			openInterest: finiteNumber(payload.value),
-			openInterestOhlc: payload.ohlc,
-		});
+		const oi =
+			payload.ohlc?.venue_mask !== FULL_VENUE_MASK
+				? null
+				: openInterestCandle({
+						openInterest: finiteNumber(payload.value),
+						openInterestOhlc: payload.ohlc,
+					});
 		return { time, openInterest: oi?.close ?? null, openInterestOhlc: oi };
 	}
 	if (payload.type === "cvd")

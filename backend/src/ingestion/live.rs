@@ -27,7 +27,6 @@ enum Adapter {
     Okx,
     Hyperliquid,
     CoinbaseSpot,
-    CoinbasePerpetual,
     KrakenSpot,
     KrakenPerpetual,
 }
@@ -41,13 +40,12 @@ struct AdapterRatePolicy {
 }
 
 impl Adapter {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 7] = [
         Self::BybitSpot,
         Self::BybitPerpetual,
         Self::Okx,
         Self::Hyperliquid,
         Self::CoinbaseSpot,
-        Self::CoinbasePerpetual,
         Self::KrakenSpot,
         Self::KrakenPerpetual,
     ];
@@ -57,7 +55,6 @@ impl Adapter {
             Self::BybitSpot => vec![(Venue::Bybit, MarketKind::Spot)],
             Self::BybitPerpetual => vec![(Venue::Bybit, MarketKind::Perpetual)],
             Self::CoinbaseSpot => vec![(Venue::Coinbase, MarketKind::Spot)],
-            Self::CoinbasePerpetual => vec![(Venue::Coinbase, MarketKind::Perpetual)],
             Self::KrakenSpot => vec![(Venue::Kraken, MarketKind::Spot)],
             Self::KrakenPerpetual => vec![(Venue::Kraken, MarketKind::Perpetual)],
             Self::Okx => vec![
@@ -104,7 +101,6 @@ impl Adapter {
     const fn name(self) -> &'static str {
         match self {
             Self::CoinbaseSpot => "coinbase_spot",
-            Self::CoinbasePerpetual => "deribit",
             Self::KrakenSpot => "kraken_spot",
             Self::KrakenPerpetual => "kraken_perp",
             Self::BybitSpot => "bybit_spot",
@@ -116,7 +112,7 @@ impl Adapter {
 
     const fn venue(self) -> &'static str {
         match self {
-            Self::CoinbaseSpot | Self::CoinbasePerpetual => "coinbase",
+            Self::CoinbaseSpot => "coinbase",
             Self::KrakenSpot | Self::KrakenPerpetual => "kraken",
             Self::BybitSpot | Self::BybitPerpetual => "bybit",
             Self::Okx => "okx",
@@ -127,7 +123,7 @@ impl Adapter {
     const fn market(self) -> &'static str {
         match self {
             Self::BybitSpot | Self::CoinbaseSpot | Self::KrakenSpot => "spot",
-            Self::BybitPerpetual | Self::CoinbasePerpetual | Self::KrakenPerpetual => "perpetual",
+            Self::BybitPerpetual | Self::KrakenPerpetual => "perpetual",
             Self::Okx | Self::Hyperliquid => "spot_perpetual",
         }
     }
@@ -137,7 +133,6 @@ impl Adapter {
             Self::BybitSpot => &ctx.aggregation.bybit_spot_ws_url,
             Self::BybitPerpetual => &ctx.aggregation.bybit_perp_ws_url,
             Self::CoinbaseSpot => &ctx.aggregation.coinbase_spot_ws_url,
-            Self::CoinbasePerpetual => &ctx.aggregation.deribit_ws_url,
             Self::KrakenSpot => &ctx.aggregation.kraken_spot_ws_url,
             Self::KrakenPerpetual => &ctx.aggregation.kraken_perp_ws_url,
             Self::Okx => &ctx.aggregation.okx_ws_url,
@@ -154,15 +149,13 @@ impl Adapter {
                 silence_timeout_secs: 60,
             },
             // OKX permits three connection requests per second per IP and wants ping before 30s.
-            Self::Okx
-            | Self::CoinbaseSpot
-            | Self::CoinbasePerpetual
-            | Self::KrakenSpot
-            | Self::KrakenPerpetual => AdapterRatePolicy {
-                min_reconnect_delay_ms: 1_000,
-                heartbeat_secs: 20,
-                silence_timeout_secs: 60,
-            },
+            Self::Okx | Self::CoinbaseSpot | Self::KrakenSpot | Self::KrakenPerpetual => {
+                AdapterRatePolicy {
+                    min_reconnect_delay_ms: 1_000,
+                    heartbeat_secs: 20,
+                    silence_timeout_secs: 60,
+                }
+            }
             // Hyperliquid permits at most 30 new connections/minute/IP. 2.5s leaves headroom.
             Self::Hyperliquid => AdapterRatePolicy {
                 min_reconnect_delay_ms: 2_500,
@@ -378,7 +371,6 @@ fn subscriptions(instrument: Instrument, adapter: Adapter, hyperliquid_spot: &st
         Adapter::CoinbaseSpot => vec![
             json!({"type":"subscribe","product_ids":[instrument.coinbase_spot()],"channels":["matches","heartbeat"]}),
         ],
-        Adapter::CoinbasePerpetual => vec![crate::exchanges::coinbase::subscribe_perp(instrument)],
         Adapter::KrakenSpot => vec![crate::exchanges::kraken::subscribe(
             instrument,
             MarketKind::Spot,
@@ -413,15 +405,6 @@ fn acknowledged_trade_feed(
         {
             Some((Venue::Coinbase, MarketKind::Spot))
         }
-        Adapter::CoinbasePerpetual
-            if value["id"] == 1
-                && value["result"]
-                    .as_array()?
-                    .iter()
-                    .any(|v| v == &format!("trades.{}.100ms", instrument.deribit_perp())) =>
-        {
-            Some((Venue::Coinbase, MarketKind::Perpetual))
-        }
         Adapter::KrakenSpot | Adapter::KrakenPerpetual
             if value["method"] == "subscribe"
                 && value["success"] == true
@@ -441,9 +424,7 @@ fn acknowledged_trade_feed(
 fn heartbeat_message(adapter: Adapter) -> Message {
     let value = match adapter {
         Adapter::BybitSpot | Adapter::BybitPerpetual => json!({"op":"ping"}).to_string(),
-        Adapter::CoinbaseSpot | Adapter::CoinbasePerpetual => {
-            return Message::Ping(Default::default())
-        }
+        Adapter::CoinbaseSpot => return Message::Ping(Default::default()),
         Adapter::KrakenSpot | Adapter::KrakenPerpetual => json!({"method":"ping"}).to_string(),
         Adapter::Okx => "ping".to_string(),
         Adapter::Hyperliquid => json!({"method":"ping"}).to_string(),
@@ -568,7 +549,9 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
         let snapshot = {
             let mut aggregate = ctx.session.market_aggregator.lock().await;
             for feed in aggregate.venue_health(now) {
-                let healthy = feed.spot_fresh && feed.perpetual_fresh && feed.open_interest_fresh;
+                let healthy = feed.spot_fresh
+                    && (feed.venue == Venue::Coinbase
+                        || (feed.perpetual_fresh && feed.open_interest_fresh));
                 ctx.health.update_component_with_metrics(
                     format!("market_{}", feed.venue.as_str()),
                     if healthy {
@@ -591,7 +574,11 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
             .set(snapshot.open_interest_venue_count as f64);
         metrics::gauge!("aggregate_open_interest_base", "symbol" => ctx.binance.symbol.clone(), "venue" => "all")
             .set(snapshot.open_interest_base);
-        for observation in snapshot.venue_open_interest {
+        for observation in snapshot
+            .venue_open_interest
+            .into_iter()
+            .filter(|o| o.venue != Venue::Coinbase)
+        {
             metrics::gauge!(
                 "aggregate_open_interest_base", "symbol" => ctx.binance.symbol.clone(),
                 "venue" => observation.venue.as_str()
@@ -634,7 +621,7 @@ async fn run_aggregate_publisher(ctx: Arc<MarketContext>) {
             let ohlc = ctx.state.builder.lock().await.update_open_interest(
                 snapshot.open_interest_base,
                 now,
-                snapshot.open_interest_venue_count == Venue::ALL.len(),
+                snapshot.open_interest_venue_mask == Venue::PERP_MASK,
             );
             if let Some(ohlc) = ohlc {
                 ctx.state
@@ -702,7 +689,6 @@ fn parse_text(
         Adapter::BybitSpot => parse_bybit(instrument, value, MarketKind::Spot),
         Adapter::BybitPerpetual => parse_bybit(instrument, value, MarketKind::Perpetual),
         Adapter::CoinbaseSpot => crate::exchanges::coinbase::spot(instrument, value),
-        Adapter::CoinbasePerpetual => crate::exchanges::coinbase::perp(instrument, value),
         Adapter::KrakenSpot => {
             crate::exchanges::kraken::trades(instrument, value, MarketKind::Spot)
         }
@@ -781,23 +767,26 @@ pub(crate) async fn publish_trade_minutes(ctx: &MarketContext, now: u64) {
     let _publication = ctx.state.research.publication.lock().await;
     let (rows, invalidated) = {
         let mut builder = ctx.state.builder.lock().await;
-        let rows = builder.drain_updates(now);
-        (rows, builder.feeds.take_invalidated())
+        let gaps = builder.take_trade_gaps();
+        (builder.drain_updates(now), gaps)
     };
     let canonical = {
         let mut buffer = ctx.state.buffer.lock().await;
-        let mut canonical = Vec::new();
-        for time in invalidated {
-            if buffer.invalidate_trade_coverage(time) {
-                canonical.extend(buffer.range(time..time + 1));
+        let mut changed = std::collections::BTreeSet::new();
+        for (time, mask) in invalidated {
+            if buffer.invalidate_trade_coverage(time, mask) {
+                changed.insert(time);
             }
         }
         for row in rows {
             let time = row.candle_open_time_secs;
             buffer.push(row);
-            canonical.extend(buffer.range(time..time + 1));
+            changed.insert(time);
         }
-        canonical
+        changed
+            .into_iter()
+            .flat_map(|time| buffer.range(time..time + 1))
+            .collect::<Vec<_>>()
     };
     if crate::research::commit(ctx, &canonical, "live_trades")
         .await

@@ -1,7 +1,7 @@
 //! Bounded trade identity and observed feed coverage. A connected socket is not a proof
 //! of exchange completeness: explicit gaps always invalidate the affected minutes.
 use crate::domain::{MarketKind, NormalizedTrade, Venue};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub const LATENESS_MS: u64 = 120_000;
 const RETAIN_MS: u64 = LATENESS_MS + 120_000;
@@ -21,7 +21,7 @@ pub struct TradeState {
     feeds: [Feed; Venue::ALL.len() * 2],
     seen: BTreeMap<u64, HashMap<(usize, String), Fingerprint>>,
     ids: usize,
-    invalidated: BTreeSet<u64>,
+    invalidated: BTreeMap<u64, u16>,
 }
 impl TradeState {
     fn index(venue: Venue, market: MarketKind) -> usize {
@@ -70,9 +70,10 @@ impl TradeState {
             next.1 = next.1.max(end);
         }
         // Retain the original affected minute plus the bounded recent window.
-        self.invalidated.insert(from / 60_000 * 60);
+        let bit = 1 << Self::index(venue, market);
+        *self.invalidated.entry(from / 60_000 * 60).or_default() |= bit;
         for minute in (from.max(to.saturating_sub(RETAIN_MS)) / 60_000..=to / 60_000).take(6) {
-            self.invalidated.insert(minute * 60);
+            *self.invalidated.entry(minute * 60).or_default() |= bit;
         }
     }
     pub fn mask(&self, start: u64, end: u64) -> u16 {
@@ -80,10 +81,14 @@ impl TradeState {
             let observed = f.since.is_some_and(|s| s <= start && f.through >= end)
                 || f.intervals.iter().any(|&(s, e)| s <= start && e >= end);
             let gap = f.gaps.iter().any(|&(s, e)| s < end && e >= start);
-            mask | if observed && !gap { 1 << i } else { 0 }
+            mask | if observed && !gap {
+                (1 << i) & Venue::TRADE_MASK
+            } else {
+                0
+            }
         })
     }
-    pub fn take_invalidated(&mut self) -> BTreeSet<u64> {
+    pub fn take_invalidated(&mut self) -> BTreeMap<u64, u16> {
         std::mem::take(&mut self.invalidated)
     }
     pub fn prune(&mut self, now: u64) {
@@ -144,16 +149,19 @@ impl TradeState {
             || (trade.venue == Venue::Coinbase && trade.market == MarketKind::Spot)
         {
             if let Ok(sequence) = id.parse::<u64>() {
-                let f = &mut self.feeds[index];
-                if let Some((last, time)) = f.last_sequence {
+                if let Some((last, time)) = self.feeds[index].last_sequence {
                     if sequence > last.saturating_add(1) {
-                        f.gaps.push_back((time, trade.timestamp_ms));
-                        self.invalidated.insert(time / 60_000 * 60);
-                        self.invalidated.insert(trade.timestamp_ms / 60_000 * 60);
+                        self.gap(
+                            trade.venue,
+                            trade.market,
+                            time.min(trade.timestamp_ms),
+                            time.max(trade.timestamp_ms),
+                        );
                         metrics::counter!("live_trade_gaps_total", "venue" => trade.venue.as_str())
                             .increment(1);
                     }
                 }
+                let f = &mut self.feeds[index];
                 if f.last_sequence.is_none_or(|(last, _)| sequence > last) {
                     f.last_sequence = Some((sequence, trade.timestamp_ms));
                 }

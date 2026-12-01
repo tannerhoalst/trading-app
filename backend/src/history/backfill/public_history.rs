@@ -155,137 +155,6 @@ impl Hour<'_> {
         Err("Coinbase hourly page limit reached".into())
     }
 
-    async fn deribit(&mut self) -> Result<()> {
-        let hour = self.file.hour;
-        let end = hour + HOUR;
-        let symbol = self.instrument.deribit_perp();
-        let mut start = hour;
-        let mut previous_seq: Option<u64> = None;
-        for _ in 0..501 {
-            let page = self.page(
-                "https://history.deribit.com/api/v2/public/get_last_trades_by_instrument_and_time",
-                &[
-                    ("instrument_name", symbol.to_owned()),
-                    ("count", "10000".into()),
-                    ("sorting", "asc".into()),
-                    ("start_timestamp", start.to_string()),
-                    ("end_timestamp", (end - 1).to_string()),
-                ],
-            ).await?;
-            match self.deribit_page(&page, start, &mut previous_seq)? {
-                Some(next) => start = next,
-                None => return Ok(()),
-            }
-        }
-        Err("Deribit hourly page limit reached".into())
-    }
-
-    fn deribit_page(
-        &mut self,
-        page: &Value,
-        start: u64,
-        previous_seq: &mut Option<u64>,
-    ) -> Result<Option<u64>> {
-        let end = self.file.hour + HOUR;
-        let symbol = self.instrument.deribit_perp();
-        let rows = page
-            .pointer("/result/trades")
-            .and_then(Value::as_array)
-            .ok_or("invalid Deribit trades")?;
-        let more = page
-            .pointer("/result/has_more")
-            .and_then(Value::as_bool)
-            .ok_or("missing Deribit pagination flag")?;
-        let mut trades = Vec::with_capacity(rows.len());
-        for row in rows {
-            let time = field_u64(row, "timestamp").ok_or("missing Deribit timestamp")?;
-            let seq = field_u64(row, "trade_seq").ok_or("missing Deribit sequence")?;
-            if row["instrument_name"] != symbol || !(start..end).contains(&time) {
-                return Err("invalid Deribit market or time range".into());
-            }
-            trades.push((time, seq, row));
-        }
-        // The historical API can return equal-millisecond trades in any order,
-        // and can split that group across pages. Fetch the entire final group again.
-        trades.sort_unstable_by_key(|&(time, seq, _)| (time, seq));
-        let cutoff = if more {
-            trades
-                .last()
-                .map(|r| r.0)
-                .filter(|&t| t > start)
-                .ok_or("Deribit pagination made no progress")?
-        } else {
-            end
-        };
-        for (time, seq, row) in trades.into_iter().take_while(|r| r.0 < cutoff) {
-            if previous_seq.is_some_and(|p| p.checked_add(1) != Some(seq)) {
-                return Err("gap in Deribit trade sequences".into());
-            }
-            *previous_seq = Some(seq);
-            self.record(
-                seq.to_string(),
-                time,
-                field_f64(row, "price").ok_or("missing price")?,
-                field_f64(row, "amount").ok_or("missing amount")?,
-                side(row["direction"].as_str(), "buy", "sell")?,
-            )?;
-        }
-        Ok(more.then_some(cutoff))
-    }
-
-    // An empty interval is only evidence of no trading when consecutive executions
-    // in this same listed contract straddle both boundaries.
-    async fn confirm_deribit_empty(&mut self) -> Result<()> {
-        let symbol = self.instrument.deribit_perp();
-        let url =
-            "https://history.deribit.com/api/v2/public/get_last_trades_by_instrument_and_time";
-        let mut bounds = Vec::new();
-        for (key, time, sorting) in [
-            ("end_timestamp", self.file.hour - 1, "desc"),
-            ("start_timestamp", self.file.hour + HOUR, "asc"),
-        ] {
-            let page = self
-                .page(
-                    url,
-                    &[
-                        ("instrument_name", symbol.to_owned()),
-                        (key, time.to_string()),
-                        ("sorting", sorting.into()),
-                        ("count", "100".into()),
-                    ],
-                )
-                .await?;
-            let rows = page
-                .pointer("/result/trades")
-                .and_then(Value::as_array)
-                .ok_or("missing Deribit boundary")?;
-            let mut seqs = Vec::new();
-            for row in rows {
-                let t = field_u64(row, "timestamp").ok_or("missing Deribit timestamp")?;
-                if row["instrument_name"] != symbol
-                    || (sorting == "desc" && t > time)
-                    || (sorting == "asc" && t < time)
-                {
-                    return Err("invalid Deribit boundary".into());
-                }
-                seqs.push(field_u64(row, "trade_seq").ok_or("missing Deribit sequence")?);
-            }
-            bounds.push(
-                if sorting == "desc" {
-                    seqs.into_iter().max()
-                } else {
-                    seqs.into_iter().min()
-                }
-                .ok_or("missing Deribit boundary trade")?,
-            );
-        }
-        if bounds[0].checked_add(1) != Some(bounds[1]) {
-            return Err("unverified empty Deribit hour".into());
-        }
-        self.file.fill_empty_trade_minutes();
-        Ok(())
-    }
-
     async fn kraken_spot(&mut self) -> Result<()> {
         let hour = self.file.hour;
         let pair = format!("{}USD", self.instrument.base());
@@ -580,7 +449,6 @@ pub(super) async fn download(
     let spec = sources()[source];
     let provider = match (spec.venue, spec.spot) {
         (4, true) => Provider::CoinbaseRest,
-        (4, false) => Provider::DeribitRest,
         (5, _) => Provider::KrakenRest,
         _ => return Err("unknown exchange history provider".into()),
     };
@@ -603,18 +471,17 @@ pub(super) async fn download(
     };
     match (spec.venue, spec.kind, spec.spot) {
         (4, Kind::Trades, true) => job.coinbase().await?,
-        (4, Kind::Trades, false) => job.deribit().await?,
         (5, Kind::Trades, true) => job.kraken_spot().await?,
         (5, Kind::Trades, false) => job.kraken_perp(hour, hour + HOUR).await?,
         (5, Kind::Oi | Kind::Funding, false) => job.kraken_analytics(spec.kind).await?,
         _ => return Ok(None),
     }
-    if spec.kind == Kind::Trades && !spec.spot && job.file.observations == 0 {
-        if spec.venue == Venue::Coinbase as usize {
-            job.confirm_deribit_empty().await?;
-        } else {
-            check_kraken_counts(client, pass, instrument, &mut job.file).await?;
-        }
+    if spec.kind == Kind::Trades
+        && !spec.spot
+        && job.file.observations == 0
+        && !job.file.confirmed_empty()
+    {
+        check_kraken_counts(client, pass, instrument, &mut job.file).await?;
     }
     Ok((job.file.observations > 0 || job.file.confirmed_empty()).then_some(job.file))
 }
@@ -627,60 +494,13 @@ mod tests {
         FileSummary {
             version: CACHE_VERSION,
             hour,
-            source: 19,
+            source: 23,
             unit: 1.0,
             minutes: Default::default(),
             observations: 0,
-            provider: Provider::DeribitRest,
+            provider: Provider::KrakenRest,
             validation: Default::default(),
         }
-    }
-
-    #[test]
-    fn deribit_replays_split_millisecond_in_sequence_order_without_double_counting() {
-        use serde_json::json;
-        let hour = 1_790_812_800_000;
-        let client = reqwest::Client::new();
-        let mut job = Hour {
-            client: &client,
-            pass: None,
-            instrument: Instrument::Bitcoin,
-            file: test_file(hour),
-            ids: Default::default(),
-        };
-        let trade = |offset, seq| {
-            json!({"instrument_name":"BTC_USDC-PERPETUAL",
-            "timestamp":hour+offset, "trade_seq":seq, "price":100.0+seq as f64,"amount":1,"direction":"buy"})
-        };
-        let page = |rows: Vec<Value>, more| json!({"result":{"trades":rows,"has_more":more}});
-        let mut sequence = None;
-        let next = job
-            .deribit_page(
-                &page(vec![trade(1u64, 1), trade(2u64, 3)], true),
-                hour,
-                &mut sequence,
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(next, hour + 2);
-        assert_eq!(job.file.observations, 1);
-        assert_eq!(
-            job.deribit_page(
-                &page(vec![trade(2u64, 3), trade(2u64, 2)], false),
-                next,
-                &mut sequence
-            )
-            .unwrap(),
-            None
-        );
-        assert_eq!(job.file.observations, 3);
-        assert_eq!(job.file.minutes[&hour].price.unwrap().value, 103.0);
-        assert!(job
-            .deribit_page(&page(vec![trade(3u64, 5)], false), next, &mut sequence)
-            .is_err());
-        assert!(job
-            .deribit_page(&page(vec![trade(2u64, 4)], true), next, &mut sequence)
-            .is_err());
     }
 
     #[test]
@@ -711,7 +531,7 @@ mod tests {
                 .iter()
                 .copied()
                 .enumerate()
-                .filter(|(_, s)| s.venue >= 4 && !s.live_only())
+                .filter(|(_, s)| s.venue >= 4 && s.kind != Kind::Retired)
             {
                 let file = download(&client, source, hour, instrument, None)
                     .await

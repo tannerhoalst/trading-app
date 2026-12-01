@@ -4,6 +4,7 @@ export const CVD_WINDOW_BARS = 1440;
 export { TRADE_DELTA_FIELDS } from "./contract.js";
 
 export function tradeDeltaToBar(delta, time) {
+	if (delta?.universe_mask !== FULL_TRADE_MASK) delta = null;
 	const available =
 		Number.isFinite(delta?.perp) && Number.isFinite(delta?.spot);
 	return {

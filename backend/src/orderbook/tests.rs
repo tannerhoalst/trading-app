@@ -316,6 +316,39 @@ async fn decision_api_rejects_stale_inputs_and_requires_full_warmup() {
         state.error = None;
         state.transport_error = None;
     }
+    let inputs = [snapshot(now - 40_000), update(now - 40_000, 11, "2")];
+    let mut journal = Journal::open(d.path()).unwrap();
+    let receipt = journal.append(&inputs).unwrap();
+    hub.state.lock().unwrap().receipt = Some(receipt.clone());
+    let quote_request = || {
+        axum::http::Request::builder()
+            .uri("/orderbook/quote")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let response = hub.clone().router().oneshot(quote_request()).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let quote: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        quote["id"],
+        format!("book:{}:{}", receipt.segment, receipt.offset)
+    );
+    assert_eq!(quote["liquidity"], "observed_best_bid_ask");
+    assert_eq!(quote["bids"][0], serde_json::json!(["100", "2"]));
+    hub.error("test disconnect".into());
+    assert_eq!(
+        hub.clone()
+            .router()
+            .oneshot(quote_request())
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    hub.state.lock().unwrap().transport_error = None;
     let request = || {
         axum::http::Request::builder()
             .uri("/orderbook?decision=true")
@@ -359,4 +392,84 @@ fn stale_exchange_observations_cannot_accumulate_complete_chart_coverage() {
     let rows = bars(&e.minutes, 60_000, 180_001, 0);
     assert!(rows.iter().all(|row| !row.complete));
     assert!(e.features(180_001).windows.iter().all(|w| w.ofi.is_none()));
+}
+
+#[test]
+fn execution_projection_exposes_only_final_durable_quotes_and_records_gaps() {
+    let d = tempfile::tempdir().unwrap();
+    let mut j = Journal::open(d.path()).unwrap();
+    j.set_capture(&serde_json::json!({"symbol":"BTCUSDT","venue":"binance","market":"perpetual","artifact_sha256":super::artifact()})).unwrap();
+    let t = super::now_ms().saturating_sub(20);
+    let first = j
+        .append(&[snapshot(t), update(t + 1, 11, "2"), update(t + 2, 12, "7")])
+        .unwrap();
+    j.append(&[update(t + 3, 14, "999")]).unwrap();
+    let last = j
+        .append(&[snapshot(t + 4), update(t + 5, 11, "4")])
+        .unwrap();
+    drop(j);
+    let path = d.path().join("quotes.jsonl");
+    let manifest = execution::export(
+        d.path(),
+        first.durable_available_at_ms,
+        last.durable_available_at_ms,
+        &path,
+    )
+    .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(manifest["sha256"], journal::hash(&bytes));
+    let rows: Vec<serde_json::Value> = std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let left = execution::export(
+        d.path(),
+        t,
+        first.durable_available_at_ms,
+        &d.path().join("left.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(left["end_cursor"], manifest["start_cursor"]);
+    assert!(!left["end_cursor"].is_null());
+    assert_eq!(left["observed_to_ms"], first.durable_available_at_ms);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["bids"][0], serde_json::json!(["100", "7"]));
+    assert_eq!(rows[0]["available_at_ms"], first.durable_available_at_ms);
+    assert_eq!(rows[1]["type"], "disconnect");
+    assert_eq!(rows[2]["bids"][0], serde_json::json!(["100", "4"]));
+}
+
+#[test]
+fn scheduled_book_uses_only_the_last_durable_prefix_and_accepts_quiet_flow() {
+    let slot = crate::features::last_slot(super::now_ms()).unwrap();
+    let mut e = Engine::default();
+    e.apply(&snapshot(slot - 32_000)).unwrap();
+    for n in 0..=32 {
+        e.apply(&update(slot - 32_000 + n * 1_000, 11 + n, "2"))
+            .unwrap();
+    }
+    let r = journal::Receipt {
+        schema: 1,
+        artifact_sha256: super::artifact().into(),
+        capture_id: "1".into(),
+        segment: "fixture".into(),
+        offset: 0,
+        length: 1,
+        sha256: "a".repeat(64),
+        input_cutoff_ns: "0".into(),
+        durable_available_at_ms: slot,
+    };
+    let mut book = execution::ScheduledBook::default();
+    book.before(slot, &e, Some(&r));
+    assert_ne!(book.cutoff, Some(slot));
+    assert!(book.before(slot + 1, &e, Some(&r)));
+    let point = book.observation.clone().unwrap();
+    assert_eq!(point["as_of_ms"], slot);
+    assert_eq!(point["normalized_ofi_30s"], 0.);
+    e.apply(&update(slot + 1, 44, "9")).unwrap();
+    assert!(!book.before(slot + 2, &e, Some(&r)));
+    assert_eq!(book.observation, Some(point));
+    assert!(book.before(slot + 300_001, &e, Some(&r)));
+    assert!(book.observation.is_none());
 }

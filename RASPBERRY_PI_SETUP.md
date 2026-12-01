@@ -356,13 +356,13 @@ journalctl --user -u bitcoin-market-observatory -f
 
 ## Six-exchange indicator update
 
-The aggregate collectors include Coinbase Exchange spot, Deribit linear USDC perpetuals, and Kraken spot and perpetuals. See [exchange coverage and historical availability](docs/indicators.md).
+The aggregate collectors include Coinbase Exchange spot and Kraken spot and perpetuals. See [exchange coverage and historical availability](docs/indicators.md).
 
 After the updated code is available in the repository, pull it on the Pi and rerun the installer
 with `/mnt/market-data` as shown above. This builds both dashboard and backend and restarts the
 service. Reload browser tabs afterward because the WebSocket protocol changed.
 
-The six-venue release starts a new aggregate checkpoint, schema 8 minute history, and research journals. Earlier files stay on disk. Historical six-venue OI coverage begins with local collection.
+The six-venue release starts a new aggregate checkpoint, schema 8 minute history, and research journals. Earlier files stay on disk. Historical OI is reconstructed from the five perpetual venues.
 
 The server publishes rolling 1,440-candle scores for closing open interest and cumulative
 perp-minus-spot CVD. The Open Interest and Tape Speed panes respectively shade red above +1

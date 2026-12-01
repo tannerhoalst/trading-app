@@ -1,4 +1,4 @@
-import { AGGREGATE_VENUES, FULL_VENUE_MASK, TIMEFRAMES } from "./contract.js";
+import { PERP_INDICES, FULL_VENUE_MASK, TIMEFRAMES } from "./contract.js";
 import { openInterestCandle } from "./openInterest.js";
 export { TIMEFRAMES, DEFAULT_TIMEFRAME } from "./contract.js";
 
@@ -16,8 +16,8 @@ export function getIntervalStart(timestamp, timeframe) {
 // composite highs first would give a different result when venue peaks do not coincide.
 function addPerpMinute(state, minute) {
 	const certified = minute?.certified ?? 0;
-	state.bandCertified &&= certified === FULL_VENUE_MASK;
-	for (let i = 0; i < AGGREGATE_VENUES.length; i++) {
+	state.bandCertified &&= (certified & FULL_VENUE_MASK) === FULL_VENUE_MASK;
+	for (const i of PERP_INDICES) {
 		const source = minute?.venues?.[i];
 		if (!source) {
 			if (!(certified & (1 << i))) state.bandAvailable = false;
@@ -111,6 +111,7 @@ export function aggregateCandles(
 			grouped.set(time, state);
 		} else {
 			const bar = state.bar;
+			bar.priceVerified &&= candle.priceVerified === true;
 			bar.high = Math.max(bar.high, candle.high);
 			bar.low = Math.min(bar.low, candle.low);
 			bar.close = candle.close;
@@ -172,6 +173,8 @@ export function aggregateCandles(
 			fundingComplete: complete && state.fundingComplete,
 		};
 		bar.closed = closed;
+		if (closed && state.last !== bar.time + duration - 60000)
+			bar.openInterest = null;
 		bar.bandInput =
 			state.continuous && (!closed || (complete && state.bandCertified))
 				? compositePerpCandle(state)

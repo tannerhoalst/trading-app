@@ -113,7 +113,10 @@ pub fn as_of_range(
                 checksum = record.checksum;
                 available = durable;
                 if let Some(feeds) = pending_feeds.take() {
-                    feed_health = feeds;
+                    feed_health = feeds
+                        .into_iter()
+                        .filter(journal::FeedEvidence::active)
+                        .collect();
                 }
                 rows.append(&mut pending);
             }
@@ -130,7 +133,13 @@ pub fn as_of_range(
         through_sequence: last,
         journal_hash: checksum,
         available_through_ms: available,
-        rows: rows.into_values().collect(),
+        rows: rows
+            .into_values()
+            .map(|mut row| {
+                row.clear_legacy_aggregates();
+                row
+            })
+            .collect(),
         feed_health,
     })
 }

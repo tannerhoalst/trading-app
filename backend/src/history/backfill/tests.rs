@@ -60,6 +60,7 @@ fn adjacent_receipt_files_recover_late_trades_once() {
 
 fn row(time: u64) -> TotalData {
     TotalData {
+        oi_five_minute: None,
         perp_bands: None,
         candle_checked_at_ms: 0,
         revisions: Default::default(),
@@ -228,12 +229,12 @@ fn gaps_are_not_zero_future_samples_are_not_used_and_volume_mismatch_is_rejected
             .remove(0)
     };
     let full = evaluate(&files);
-    assert_eq!(full.trade_delta.unwrap().perp, 1200.0);
+    assert_eq!(full.trade_delta.unwrap().perp, 1000.0);
     assert_eq!(full.trade_delta.unwrap().spot, -1200.0);
-    assert_eq!(full.trade_delta.unwrap().perp_volume, Some(1200.0));
+    assert_eq!(full.trade_delta.unwrap().perp_volume, Some(1000.0));
     assert_eq!(full.trade_delta.unwrap().spot_volume, Some(1200.0));
-    assert_eq!(full.open_interest, 60.0);
-    assert_eq!(full.funding.funding_venues, 56); // Unknown funding intervals are not guessed.
+    assert_eq!(full.open_interest, 50.0);
+    assert_eq!(full.funding.funding_venues, 40); // Unknown funding intervals are not guessed.
     files.remove(&(TIME, 1));
     assert!(evaluate(&files).trade_delta.is_none());
     files = complete_files();
@@ -317,12 +318,13 @@ fn cache_round_trip_and_repeated_merge_protect_reconciled_observations() {
     buffer.push(row(TIME));
     buffer.merge_archive(historical.clone());
     buffer.merge_archive(historical.clone());
-    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 1200.0);
+    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 1000.0);
     let mut live = row(TIME);
     live.provenance.candle = MetricSource::LiveStream;
     live.provenance.perp_cvd = MetricSource::LiveStream;
     live.provenance.spot_cvd = MetricSource::LiveStream;
     live.trade_delta = Some(TradeDelta {
+        universe_mask: crate::domain::Venue::TRADE_MASK,
         coverage_mask: 0,
         finalized: false,
         perp: 123.0,
@@ -335,10 +337,10 @@ fn cache_round_trip_and_repeated_merge_protect_reconciled_observations() {
     live.funding.funding_rate = Some(0.0);
     buffer.push(live);
     buffer.merge_archive(historical);
-    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 1200.0);
+    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 1000.0);
     assert_eq!(
         buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
-        Some(36)
+        Some(33)
     );
     assert_eq!(buffer.get_all_data()[0].funding.funding_rate, Some(0.0));
 }
@@ -366,13 +368,14 @@ fn tape_backfill_requires_all_feeds_and_replaces_incomplete_live_counts() {
             .remove(0)
     };
     let archived = evaluate(&files);
-    assert_eq!(archived.trade_delta.unwrap().trade_count, Some(36));
+    assert_eq!(archived.trade_delta.unwrap().trade_count, Some(33));
     files.remove(&(TIME, 0));
     assert!(evaluate(&files).trade_delta.is_none());
     let mut live = row(TIME);
     live.provenance.perp_cvd = MetricSource::PersistedLive;
     live.provenance.spot_cvd = MetricSource::PersistedLive;
     live.trade_delta = Some(TradeDelta {
+        universe_mask: crate::domain::Venue::TRADE_MASK,
         coverage_mask: 0,
         finalized: false,
         trade_count: Some(7),
@@ -386,7 +389,7 @@ fn tape_backfill_requires_all_feeds_and_replaces_incomplete_live_counts() {
     buffer.merge_archive(vec![archived]);
     assert_eq!(
         buffer.get_all_data()[0].trade_delta.unwrap().trade_count,
-        Some(36)
+        Some(33)
     );
 }
 
@@ -399,6 +402,7 @@ fn flow_volume_upgrade_replaces_legacy_ratios_atomically_and_preserves_new_live_
     legacy.provenance.perp_cvd = MetricSource::PersistedLive;
     legacy.provenance.spot_cvd = MetricSource::PersistedLive;
     legacy.trade_delta = Some(TradeDelta {
+        universe_mask: crate::domain::Venue::TRADE_MASK,
         coverage_mask: crate::domain::Venue::TRADE_MASK,
         finalized: true,
         perp: 123.0,
@@ -411,9 +415,9 @@ fn flow_volume_upgrade_replaces_legacy_ratios_atomically_and_preserves_new_live_
     buffer.push(legacy.clone());
     buffer.merge_archive(vec![archive.clone()]);
     let upgraded = buffer.get_all_data()[0].trade_delta.unwrap();
-    assert_eq!(upgraded.perp, 1200.0);
+    assert_eq!(upgraded.perp, 1000.0);
     assert_eq!(upgraded.spot, -1200.0);
-    assert_eq!(upgraded.perp_volume, Some(1200.0));
+    assert_eq!(upgraded.perp_volume, Some(1000.0));
     assert_eq!(upgraded.spot_volume, Some(1200.0));
     assert!(!upgraded.complete);
     legacy.trade_delta.as_mut().unwrap().perp_volume = Some(200.0);
@@ -436,6 +440,7 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
             saved.provenance.candle = MetricSource::PersistedLive;
             saved.provenance.open_interest = MetricSource::PersistedLive;
             saved.trade_delta = Some(TradeDelta {
+                universe_mask: crate::domain::Venue::TRADE_MASK,
                 coverage_mask: 0,
                 finalized: false,
                 complete: true,
@@ -443,7 +448,7 @@ fn legacy_hours_without_tape_counts_are_not_skipped_by_backfill() {
                 ..Default::default()
             });
             saved.funding.funding_rate = Some(0.0);
-            saved.funding.funding_venues = 63;
+            saved.funding.funding_venues = Venue::PERP_MASK;
             saved
         })
         .collect();
@@ -482,28 +487,28 @@ fn archived_deltas_fill_legacy_persisted_cvd_without_overwriting_live_prices() {
     legacy.funding.funding_rate = Some(0.0);
     crate::storage::minutes::append(&path, TIME, TIME + MINUTE, &legacy).unwrap();
     let restored = crate::storage::minutes::load(&path, TIME).unwrap();
-    assert_eq!(restored[0].provenance.perp_cvd, MetricSource::PersistedLive);
+    assert_eq!(restored[0].provenance.perp_cvd, MetricSource::Unavailable);
     assert!(restored[0].trade_delta.is_none());
 
     let historical = reconstruct(&restored, &complete_files(), TIME, TIME + HOUR).0;
-    assert_eq!(historical[0].trade_delta.unwrap().perp, 1200.0);
+    assert_eq!(historical[0].trade_delta.unwrap().perp, 1000.0);
     let mut buffer = crate::storage::minute_buffer::MinuteHistory::new();
     buffer.replace_all(restored);
     buffer.merge_archive(historical.clone());
     buffer.merge_archive(historical);
     let merged = buffer.get_all_data().remove(0);
-    assert_eq!(merged.trade_delta.unwrap().perp, 1200.0);
+    assert_eq!(merged.trade_delta.unwrap().perp, 1000.0);
     assert_eq!(merged.trade_delta.unwrap().spot, -1200.0);
     assert_eq!(merged.provenance.perp_cvd, MetricSource::HistoricalArchive);
     assert_eq!(merged.provenance.spot_cvd, MetricSource::HistoricalArchive);
     assert_eq!(merged.provenance.candle, MetricSource::PersistedLive);
     assert_eq!(merged.candle.close, legacy.candle.close);
-    assert_eq!(merged.cumulative_perp_volume_delta, 12345.0);
+    assert_eq!(merged.cumulative_perp_volume_delta, 0.0);
     assert_eq!(merged.funding.funding_rate, Some(0.0));
 
     // A later unavailable archive response must not erase already restored deltas.
     buffer.merge_archive(vec![row(TIME)]);
-    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 1200.0);
+    assert_eq!(buffer.get_all_data()[0].trade_delta.unwrap().perp, 1000.0);
 }
 
 #[test]
@@ -578,8 +583,8 @@ fn funding_normalizes_only_observed_settlement_transitions_and_oi_expires() {
     files.extend(later);
     let rows = [row(later_time), row(later_time + 6 * MINUTE)];
     let (history, _) = reconstruct(&rows, &files, later_time, later_time + HOUR);
-    assert_eq!(history[0].funding.funding_venues, 63);
-    assert!((history[0].funding.funding_rate.unwrap() - 0.002 / 6.0).abs() < 1e-12);
+    assert_eq!(history[0].funding.funding_venues, Venue::PERP_MASK);
+    assert!((history[0].funding.funding_rate.unwrap() - 0.0019 / 5.0).abs() < 1e-12);
     assert!(history[1].open_interest_ohlc.is_none());
     assert!(history[1].funding.funding_rate.is_none());
 }
@@ -656,11 +661,14 @@ async fn live_archive_smoke() {
     config.symbol = instrument.symbol().into();
     let unit = contract_size(instrument, &client).await.unwrap();
     let mut files = BTreeMap::new();
+    let mut downloader = providers::Downloader::default();
     for (index, source) in sources().iter().enumerate() {
-        if source.kind == Kind::Retired || source.live_only() {
+        if source.kind == Kind::Retired {
             continue;
         }
-        let file = download(&client, index, hour, source.unit(unit), &config).await;
+        let file = downloader
+            .download(&client, index, hour, source.unit(unit), &config, None)
+            .await;
         eprintln!(
             "{} {}: {:?}",
             source.exchange(),
@@ -734,9 +742,23 @@ async fn live_archive_smoke() {
         cvd >= minimum_cvd,
         "CVD validation rejected too many real minutes"
     );
-    assert_eq!(oi, 0, "Deribit historical OI is live-only");
+    assert!(
+        oi > 0,
+        "no minutes had fresh OI from all five perpetual venues"
+    );
+    assert!(history
+        .iter()
+        .filter_map(|r| r.open_interest_ohlc)
+        .all(|c| c.verified()));
     assert!(funding >= 45);
-    assert!(moments.is_empty());
+    for moment in moments {
+        let row = history
+            .iter()
+            .find(|r| r.candle_open_time_secs * 1_000 == moment.time)
+            .unwrap();
+        assert_eq!(moment.weight, row.open_interest);
+        assert!(moment.weighted_price.is_finite() && moment.weighted_price > 0.0);
+    }
 }
 
 #[test]
@@ -772,10 +794,10 @@ fn hidden_cvd_archives_survive_cache_reload_and_reconstruct_without_oi_or_fundin
     }
     let start = source_start(now, Kind::Trades);
     let files = cache::read_available(dir.path(), start, now, 1.0, &BTreeSet::new());
-    assert_eq!(files.len(), 12);
+    assert_eq!(files.len(), 11);
     let (rows, _) = reconstruct(&[row(TIME)], &files, start, now);
     let delta = rows[0].trade_delta.unwrap();
-    assert_eq!(delta.perp, 1200.0);
+    assert_eq!(delta.perp, 1000.0);
     assert_eq!(delta.spot, -1200.0);
     assert!(rows[0].funding.funding_rate.is_none());
     assert!(rows[0].open_interest_ohlc.is_none());
@@ -792,9 +814,7 @@ fn active_archive_sources_preserve_cache_ids_and_exclude_retired_feeds() {
         .collect();
     assert_eq!(
         active,
-        vec![
-            0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26
-        ]
+        vec![0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18, 20, 23, 24, 25, 26]
     );
     assert_eq!(specs[12].venue, 2);
     assert_eq!(specs[12].kind, Kind::Oi);
@@ -1165,7 +1185,7 @@ async fn advancing_eligibility_reconstructs_only_the_new_hour_and_carry_context(
 }
 
 #[test]
-fn legacy_four_venue_archives_cannot_seed_six_venue_oi_or_flow() {
+fn legacy_four_venue_archives_cannot_seed_current_oi_or_flow() {
     let mut files = complete_files();
     files.retain(|(_, index), _| sources()[*index].venue < 4);
     let (rows, profile) = reconstruct(&[row(TIME)], &files, TIME, TIME + HOUR);
@@ -1178,13 +1198,13 @@ fn legacy_four_venue_archives_cannot_seed_six_venue_oi_or_flow() {
     );
 
     let mut files = complete_files();
-    files.retain(|(_, index), _| !sources()[*index].live_only());
+    files.retain(|(_, index), _| sources()[*index].kind != Kind::Retired);
     let (rows, _) = reconstruct(&[row(TIME)], &files, TIME, TIME + HOUR);
     assert_eq!(
         rows[0].trade_delta.unwrap().coverage_mask,
         Venue::TRADE_MASK
     );
-    assert!(rows[0].open_interest_ohlc.is_none());
+    assert!(rows[0].open_interest_ohlc.unwrap().verified());
     assert_eq!(
         rows[0].funding.funding_venues,
         Venue::Hyperliquid.bit() | Venue::Kraken.bit()
@@ -1208,7 +1228,7 @@ fn archive_band_prices_use_venue_ranges_and_are_independent_of_spot_coverage() {
     let full = build(&files);
     assert!(full.trade_delta.is_none());
     let minute = full.perp_bands.unwrap();
-    assert_eq!(minute.certified, Venue::MASK);
+    assert_eq!(minute.certified, Venue::PERP_MASK);
     for b in minute.venues.into_iter().flatten() {
         assert_eq!(
             (b.high, b.low, b.close, b.volume),
@@ -1223,7 +1243,7 @@ fn archive_band_prices_use_venue_ranges_and_are_independent_of_spot_coverage() {
         .unwrap()
         .price_range = None;
     let legacy = build(&files).perp_bands.unwrap();
-    assert_eq!(legacy.certified, Venue::MASK & !1);
+    assert_eq!(legacy.certified, Venue::PERP_MASK & !1);
     assert!(legacy.venues[0].is_none());
     let hl = files.get_mut(&(TIME, 15)).unwrap();
     hl.provider = Provider::CryptoHftData;
@@ -1293,4 +1313,41 @@ fn archive_corrections_reconcile_band_venues_independently_and_survive_storage()
     assert_eq!(bands.certified, 1);
     assert!(bands.venues[1].is_none());
     assert!(corrected.revisions.trades > merged.revisions.trades);
+}
+
+#[test]
+fn missing_coinbase_spot_breaks_flow_but_perpetual_metrics_still_publish() {
+    let mut files = complete_files();
+    let spot = sources()
+        .iter()
+        .position(|s| s.venue == Venue::Coinbase as usize && s.kind == Kind::Trades && s.spot)
+        .unwrap();
+    files.remove(&(TIME, spot));
+    let (rows, _) = reconstruct(&[row(TIME)], &files, TIME, TIME + HOUR);
+    assert!(rows[0].trade_delta.is_none());
+    assert!(rows[0].open_interest_ohlc.unwrap().verified());
+    assert!(rows[0].funding.funding_rate.is_some());
+}
+
+#[test]
+fn oi_reconstruction_uses_exactly_the_five_timely_venues() {
+    let mut files = complete_files();
+    let idx = |venue| {
+        sources()
+            .iter()
+            .position(|s| s.kind == Kind::Oi && s.venue == venue as usize)
+            .unwrap()
+    };
+    assert!(!sources()
+        .iter()
+        .any(|s| s.venue == Venue::Coinbase as usize && s.kind == Kind::Oi));
+    let full = reconstruct(&[row(TIME)], &files, TIME, TIME + HOUR)
+        .0
+        .remove(0);
+    assert_eq!(full.open_interest, 50.0);
+    assert!(full.open_interest_ohlc.unwrap().verified());
+    files.remove(&(TIME, idx(Venue::Kraken)));
+    assert!(reconstruct(&[row(TIME)], &files, TIME, TIME + HOUR).0[0]
+        .open_interest_ohlc
+        .is_none());
 }

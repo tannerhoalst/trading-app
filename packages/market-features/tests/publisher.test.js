@@ -7,7 +7,7 @@ const start=Date.UTC(2026,9,1);
 const row=(i)=>({candle_open_time:start/1000+i*60,
     candle:{open:100+i%17,high:120,low:90,close:101+i%17,volume:1+i%11},
     perp_bands:{certified:63, venues:Array.from({length:6},()=>({high:120,low:90,close:101+i%17,volume:1+i%11}))},
-    trade_delta:{perp:i%13-6,spot:2,complete:true,perp_volume:100,spot_volume:100,trade_count:100}});
+    trade_delta:{universe_mask: 3839,perp:i%13-6,spot:2,complete:true,perp_volume:100,spot_volume:100,trade_count:100}});
 const data=(rows)=>({schema_version:2,feature_schema_version:2,symbol:'BTCUSDT',through_sequence:1,journal_hash:'test',as_of_ms:start+rows.length*60000-30000,rows});
 
 test('hidden warmup survives display clipping and corrections update dependent server features',()=>{
@@ -70,10 +70,11 @@ test('OI background scores verified close levels over 1440 selected candles and 
     const rows = Array.from({length: 1442 * 5}, (_, i) => {
         const level = i < 5 ? 500 : 100;
         return {...row(i), open_interest: level, open_interest_ohlc: {
+            venue_mask: 47,
             open: level - 1, high: level, low: level - 1, close: level, coverage_complete: true
         }};
     });
-    rows[6].open_interest_ohlc.coverage_complete = false;
+    rows[9].open_interest_ohlc.coverage_complete = false;
     const input = data(rows);
     const before = chartFeatures(input, '5m');
     assert.equal(before.bars[0].openInterestZScore, 0);
@@ -82,7 +83,7 @@ test('OI background scores verified close levels over 1440 selected candles and 
     assert.equal(before.bars[1440].openInterestZScore, 0);
     for (const r of rows.slice(1440 * 5, 1441 * 5)) {
         r.open_interest = 105;
-        r.open_interest_ohlc = {open: 110, high: 110, low: 105, close: 105, coverage_complete: true};
+        r.open_interest_ohlc = {venue_mask: 47,open: 110, high: 110, low: 105, close: 105, coverage_complete: true};
     }
     const after = chartFeatures(input, '5m');
     // Falling OI within this candle, but an above-average closing level.
@@ -107,19 +108,19 @@ test('perp HLC is rolled per venue before weighting, with shared volume weights 
     const [first, second] = chartFeatures(snapshot, '5m').bars;
     assert.deepEqual(first.bandInput, sample(134, 86, 112, 10));
     const typical = (134 + 86 + 112) / 3;
-    const mean = (10 * typical + 6 * 200) / 16;
-    const std = Math.sqrt((10 * (typical - mean) ** 2 + 6 * (200 - mean) ** 2) / 16);
+    const mean = (10 * typical + 5 * 200) / 15;
+    const std = Math.sqrt((10 * (typical - mean) ** 2 + 5 * (200 - mean) ** 2) / 15);
     assert.ok(Math.abs(second.rollingBands.vwap - mean) < 1e-12);
     assert.ok(Math.abs(second.rollingBands.bandStd - std) < 1e-12);
     assert.ok(Math.abs(second.rollingBands.upperBand - (mean + 2.5 * std)) < 1e-12);
     assert.equal(first.high, 120); // The traded Binance chart price has its own history.
-    rows[2].perp_bands.certified &= ~(1 << 4);
+    rows[2].perp_bands.certified &= ~(1 << 3);
     const corrected = chartFeatures(snapshot, '5m').bars;
     assert.equal(corrected[0].rollingBands.vwap, null);
     assert.equal(corrected[1].rollingBands.sampleCount, 1);
     assert.equal(corrected[1].rollingBands.partial, true);
     assert.equal(corrected[1].rollingBands.vwap, 200);
-    rows[2].perp_bands.venues[4] = sample(111, 111, 111, 1);
+    rows[2].perp_bands.venues[3] = sample(111, 111, 111, 1);
     assert.equal(chartFeatures(snapshot, '5m').bars[0].rollingBands.vwap, null);
     const forming = chartFeatures({...snapshot, as_of_ms: start + 2.5 * 60_000}, '5m').bars[0];
     assert.ok(Number.isFinite(forming.rollingBands.vwap) && forming.rollingBands.partial);

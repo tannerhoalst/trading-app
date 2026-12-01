@@ -80,6 +80,12 @@ pub(super) async fn handle() -> Result<bool> {
                 eprintln!("Usage: {} config <generate|validate> [path]", args[0]);
                 std::process::exit(1);
             }
+            "study-minutes" => {
+                crate::history::backfill::study::run(&Config::load(&config_path())?, &args[2..])
+                    .await
+                    .map_err(crate::error::TradingError::SystemError)?;
+                return Ok(true);
+            }
             "orderbook" => {
                 crate::orderbook::archive::cli(&args[2..])
                     .map_err(crate::error::TradingError::SystemError)?;

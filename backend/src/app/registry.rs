@@ -211,6 +211,7 @@ async fn dispatch(
         .merge(crate::api::research::router(
             app.research.clone(),
             symbol.clone(),
+            app.orderbook.clone(),
         )),
         RouteKind::Health => crate::health::health_routes(app.health_manager.clone()),
         RouteKind::Admin => crate::api::admin::admin_routes(

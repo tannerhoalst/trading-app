@@ -35,7 +35,6 @@ impl Phase {
 #[derive(Debug, Serialize)]
 struct SourceCoverage {
     source: &'static str,
-    live_only: bool,
     kind: &'static str,
     required_archives: usize,
     cached_archives: usize,
@@ -73,7 +72,6 @@ impl Coverage {
             }
             let mut source = SourceCoverage {
                 source: spec.exchange(),
-                live_only: spec.live_only(),
                 kind: spec.name(),
                 required_archives: 0,
                 cached_archives: 0,
@@ -243,7 +241,7 @@ mod tests {
     fn populated() -> BTreeMap<(u64, usize), FileSummary> {
         let mut files = BTreeMap::new();
         for (index, spec) in sources().iter().copied().enumerate() {
-            if spec.kind == Kind::Retired || spec.live_only() {
+            if spec.kind == Kind::Retired {
                 continue;
             }
             for hour in (source_start(NOW, spec.kind)..queue::end(NOW)).step_by(HOUR as usize) {
@@ -275,8 +273,8 @@ mod tests {
         let initial = Coverage::inspect(NOW, &BTreeMap::new(), &local, &unresolved);
         assert_eq!(initial.phase(), Phase::InitialBackfill);
         assert!(initial.older_gaps > 0);
-        assert_eq!(initial.recent_gaps, 2 * 22);
-        assert_eq!(initial.sources.len(), 24);
+        assert_eq!(initial.recent_gaps, 2 * 21);
+        assert_eq!(initial.sources.len(), 21);
 
         let mut files = populated();
         let full = Coverage::inspect(NOW, &files, &local, &unresolved);

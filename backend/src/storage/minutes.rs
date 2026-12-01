@@ -94,16 +94,7 @@ pub fn load(path: &Path, session_start_ms: u64) -> Result<Vec<TotalData>> {
             delta.complete &=
                 delta.coverage_mask == crate::domain::Venue::TRADE_MASK && delta.finalized;
         }
-        // Old extrema may combine totals from different venue sets. Keep the saved file intact,
-        // but do not restore OI that cannot be verified as the same six-venue aggregate.
-        if !row
-            .open_interest_ohlc
-            .is_some_and(|candle| candle.coverage_complete)
-        {
-            row.open_interest = 0.0;
-            row.open_interest_ohlc = None;
-            row.provenance.open_interest = crate::domain::MetricSource::Unavailable;
-        }
+        row.clear_legacy_aggregates();
         if row.provenance.funding == crate::domain::MetricSource::Unavailable
             && row.funding.funding_rate.is_some()
             && matches!(
@@ -150,6 +141,7 @@ mod tests {
 
     fn row(time: u64, close: f64) -> TotalData {
         TotalData {
+            oi_five_minute: None,
             perp_bands: None,
             candle_checked_at_ms: 0,
             revisions: Default::default(),
@@ -198,7 +190,7 @@ mod tests {
         let restored = load(&path, session).unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].candle.close, 100.0);
-        assert_eq!(restored[0].cumulative_perp_volume_delta, 2.0);
+        assert_eq!(restored[0].cumulative_perp_volume_delta, 0.0);
         assert_eq!(restored[0].provenance.candle, MetricSource::PersistedLive);
         let encoded = serde_json::to_value(&restored[0]).unwrap();
         assert!(encoded.get("bands").is_none());
@@ -213,6 +205,7 @@ mod tests {
         let path = minute_rows_path(directory.path(), session);
         let mut saved = row(session / 1_000, 100.0);
         saved.trade_delta = Some(crate::domain::TradeDelta {
+            universe_mask: crate::domain::Venue::TRADE_MASK,
             coverage_mask: crate::domain::Venue::TRADE_MASK,
             finalized: true,
             perp: -125.0,
@@ -338,6 +331,7 @@ mod tests {
         assert_eq!(decoded.open_interest_ohlc, None);
         append(&path, session, session + 1, &live).unwrap();
         live.open_interest_ohlc = Some(crate::domain::OpenInterestOhlc {
+            venue_mask: crate::domain::Venue::PERP_MASK,
             coverage_complete: true,
             open: 1.0,
             high: 2.0,

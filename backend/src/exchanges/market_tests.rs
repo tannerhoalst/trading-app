@@ -103,28 +103,6 @@ fn coinbase_and_kraken_report_signed_base_trades_and_relative_funding() {
     assert_eq!(spot.quantity_base, 2.5);
     trade["type"] = "last_match".into();
     assert!(coinbase::spot(market, &trade).trades.is_empty());
-    let contract = market.deribit_perp();
-    let ticker = json!({"instrument_name":contract,"timestamp":1000,"state":"open","open_interest":125.5,"mark_price":0.1,"current_funding":-0.0001});
-    let updates = coinbase::perp(
-        market,
-        &json!({"params":{"channel":format!("ticker.{contract}.100ms"),"data":ticker}}),
-    );
-    assert_eq!(updates.open_interest[0].1, 125.5);
-    assert_eq!(
-        coinbase::funding(market, &json!({"result":ticker}))
-            .unwrap()
-            .rate_8h,
-        -0.0001
-    );
-    let row = json!({"instrument_name":contract,"timestamp":1000,"direction":"sell","price":0.1,"amount":500.0,"contracts":100,"trade_id":"USDC-9","trade_seq":10});
-    let perp = coinbase::perp(
-        market,
-        &json!({"params":{"channel":format!("trades.{contract}.100ms"),"data":[row]}}),
-    )
-    .trades
-    .remove(0);
-    assert!(!perp.is_buy);
-    assert_eq!(perp.quantity_base, 500.0);
     for (kind, symbol) in [
         (MarketKind::Spot, "ENA/USD"),
         (MarketKind::Perpetual, "PF_ENAUSD"),

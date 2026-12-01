@@ -183,6 +183,7 @@ impl Publication {
                     for (&time, minute) in file.minutes.range(seed..affected.end) {
                         if let Some(candle) = &minute.candle {
                             let row = rows.entry(time / 1_000).or_insert_with(|| TotalData {
+                                oi_five_minute: None,
                                 perp_bands: None,
                                 candle_checked_at_ms: 0,
                                 revisions: Default::default(),

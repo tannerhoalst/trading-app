@@ -141,11 +141,17 @@ fn mark_idle(market: &MarketContext) {
     // Deliberately paused feeds must not keep reporting a previous stale-data warning.
     for venue in crate::domain::Venue::ALL {
         for component in ["market", "funding"] {
+            if component == "funding" && venue == crate::domain::Venue::Coinbase {
+                continue;
+            }
             market.health.update_component(
                 format!("{component}_{}", venue.as_str()),
                 crate::health::HealthStatus::Healthy,
                 Some("paused; chart not selected".into()),
             );
+        }
+        if venue == crate::domain::Venue::Coinbase {
+            continue;
         }
         metrics::gauge!("aggregate_open_interest_fresh", "symbol" => market.binance.symbol.clone(), "venue" => venue.as_str()).set(0.0);
     }

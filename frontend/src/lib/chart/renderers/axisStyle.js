@@ -1,5 +1,6 @@
 export const CHART_FONT_FAMILY = 'Inter, ui-sans-serif, system-ui, sans-serif';
-export const AXIS_VALUE_BOX_COLOR = '#1e3a8a';
+export const PRICE_BOX_COLOR = '#667586';
+export const AXIS_VALUE_BOX_COLOR = '#495769';
 export const AXIS_SEPARATOR_COLOR = '#333';
 export const AXIS_VALUE_POINTER_WIDTH = 6;
 

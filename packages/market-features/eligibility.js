@@ -1,5 +1,6 @@
 import {
 	ELIGIBILITY_POLICY as policy,
+	AGGREGATE_VENUES,
 	REQUIRED_FEEDS,
 	TIMEFRAMES,
 } from "./contract.js";
@@ -65,7 +66,35 @@ export function eligibility({
 		if (!fresh) reasons.push(`unavailable_feed:${key}`);
 		return { key, age_ms: age, connected: feed?.connected === true, fresh };
 	});
+	const missingTradeFeeds = AGGREGATE_VENUES.flatMap((venue, index) =>
+		["perpetual", "spot"].flatMap((market, leg) => {
+			const bit = 1 << (index * 2 + leg);
+			return policy.required_trade_mask & bit &&
+				!((last?.tradeCoverageMask ?? 0) & bit)
+				? [venue + ":" + market]
+				: [];
+		}),
+	);
+	const priceFeeds = feedAges.filter((f) => f.key === "binance:perpetual");
+	const priceReasons = reasons.filter((reason) =>
+		[
+			"stale_market_data",
+			"no_closed_candle",
+			"stale_decision_candle",
+			"missing_price_minutes",
+			"unavailable_feed:binance:perpetual",
+		].includes(reason),
+	);
+	if (!last?.priceVerified) priceReasons.push("unverified_binance_price");
 	return {
+		missing_trade_feeds: missingTradeFeeds,
+		price_only: {
+			policy: "binance-ohlc-v1",
+			eligible_for_decision: !priceReasons.length,
+			reasons: priceReasons,
+			source_age_ms: sourceAge,
+			feeds: priceFeeds,
+		},
 		policy: policy.id,
 		eligible_for_decision: reasons.length === 0,
 		reasons,

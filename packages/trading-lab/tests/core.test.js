@@ -358,25 +358,31 @@ test("complete replay, fees, orders and decisions reproduce byte-for-byte across
 	}
 });
 test("chronological folds purge overlapping labels, embargo boundaries and leave holdout unopened", () => {
-	const rows = Array.from({ length: 100 }, (_, i) => ({
-		at_ms: i * 100,
-		label_end_ms: i * 100 + 250,
-		x: [i / 100, 0, 0],
-		y: i / 100,
-		publication: publication(START + i * 300000),
+	const rows = Array.from({ length: 2000 }, (_, i) => ({
+		at_ms: START + i * 300000,
+		label_end_ms: START + i * 300000 + 600000,
 	}));
 	const design = {
-		train_ms: 2000,
-		test_ms: 1000,
-		embargo_ms: 300,
-		holdout_start_ms: 9000,
+		train_ms: 1450 * 300000,
+		test_ms: 300 * 300000,
+		embargo_ms: 900000,
+		holdout_start_ms: START + 1900 * 300000,
 	};
-	for (const f of chronologicalFolds(rows, design)) {
-		assert.ok(f.train.every((r) => r.label_end_ms < f.start_ms - 300));
+	const folds = chronologicalFolds(rows, design);
+	assert.equal(folds.length, 1);
+	for (const f of folds) {
 		assert.ok(
-			f.test.every((r) => r.label_end_ms < f.end_ms && r.label_end_ms < 9000),
+			f.train.every((r) => r.label_end_ms < f.start_ms - design.embargo_ms),
+		);
+		assert.ok(
+			f.test.every(
+				(r) =>
+					r.label_end_ms < f.end_ms && r.label_end_ms < design.holdout_start_ms,
+			),
 		);
 	}
+	// The small sample cannot qualify for training.
+	rows.splice(0, 1000);
 	const original = evaluateRows(rows, design);
 	rows.at(-1).y = 1e9;
 	assert.deepEqual(evaluateRows(rows, design), original);

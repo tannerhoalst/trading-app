@@ -6,8 +6,8 @@ import { chartFeatures } from '../chart.js';
 import { WINDOW_POLICY, REQUIRED_FEEDS } from '../contract.js';
 import { eligibility } from '../eligibility.js';
 import { encodeChartBar, decodeChartBar } from '../wire.js';
-const minute = i => ({time:i*60000,open:100,high:100,low:100,close:100,volume:1,perpDelta:10,spotDelta:5,perpVolume:20,spotVolume:10,deltaComplete:true,deltaFinalized:true,tradeCoverageMask:4095});
-const row = i => ({candle_open_time:i*60,candle:{open:100,high:100,low:100,close:100,volume:1},trade_delta:{perp:10,spot:5,perp_volume:20,spot_volume:10,complete:true,finalized:true,coverage_mask:4095}});
+const minute = i => ({time:i*60000,open:100,high:100,low:100,close:100,volume:1,perpDelta:10,spotDelta:5,perpVolume:20,spotVolume:10,deltaComplete:true,deltaFinalized:true,tradeCoverageMask:3839});
+const row = i => ({candle_open_time:i*60,candle:{open:100,high:100,low:100,close:100,volume:1},trade_delta:{universe_mask: 3839,perp:10,spot:5,perp_volume:20,spot_volume:10,complete:true,finalized:true,coverage_mask:3839}});
 const snapshot = (rows, at) => ({schema_version:2,feature_schema_version:2,symbol:'BTCUSDT',as_of_ms:at,available_through_ms:at,through_sequence:0,journal_hash:'',rows});
 test('time closure detects trailing, leading, interior and duplicate minute observations',()=>{
     for(const ids of [[0,1,2,3],[1,2,3,4],[0,1,3,4]]) {
@@ -32,7 +32,7 @@ test('live, replay and oversized constructor inputs enforce identical versioned 
 });
 test('stale data stays ineligible when recomputed now; no feed or coverage assumption is optimistic',()=>{
     const cutoff=1000000000;
-    const bars=Array.from({length:1440},(_,i)=>({time:cutoff-(1440-i)*60000,coverage:{priceComplete:true,openInterestComplete:true,fundingComplete:true},deltaComplete:true,deltaFinalized:true,tradeCoverageMask:4095,rollingBands:{sampleCount:1440,partial:false},rollingCvd:{sampleCount:1440,partial:false}}));
+    const bars=Array.from({length:1440},(_,i)=>({time:cutoff-(1440-i)*60000,coverage:{priceComplete:true,openInterestComplete:true,fundingComplete:true},deltaComplete:true,deltaFinalized:true,tradeCoverageMask:3839,rollingBands:{sampleCount:1440,partial:false},rollingCvd:{sampleCount:1440,partial:false}}));
     const feeds=REQUIRED_FEEDS.map(key=>({key,received_at_ms:cutoff,connected:true}));
     const input={bars,timeframe:'1m',cutoffMs:cutoff,latestMinuteMs:cutoff-60000,feeds};
     assert.equal(eligibility(input).eligible_for_decision,true);
@@ -75,6 +75,31 @@ test('legacy trade and funding masks retain their partial coverage', async () =>
     assert.equal(bar.deltaComplete, false);
     const oldMinute = { ...minute(0), fundingRate: 0.0001, fundingVenues: 15 };
     assert.equal(aggregateCandles([oldMinute], '1m', 60000)[0].coverage.fundingComplete, false);
-    const complete = { ...oldMinute, fundingVenues: 63 };
+    const complete = { ...oldMinute, fundingVenues: 47 };
     assert.equal(aggregateCandles([complete], '1m', 60000)[0].coverage.fundingComplete, true);
+});
+
+test('collection acceptance tracks exactly the feature publisher feed universe', async () => {
+    const {readFileSync} = await import('node:fs');
+    const criteria = JSON.parse(readFileSync(new URL('../../../artifacts/acceptance/criteria.json', import.meta.url)));
+    assert.deepEqual(criteria.required_feeds, REQUIRED_FEEDS);
+});
+
+test('price-only admission requires evidence for all five Binance minutes, independently of other feeds', () => {
+    const rows = Array.from({length:5},(_,i)=>({...row(i),
+        provenance:{candle:'live_stream',perp_cvd:'live_stream'},
+        trade_delta:{...row(i).trade_delta,complete:false,coverage_mask:1}}));
+    const data = {...snapshot(rows,300000),feed_health:[{key:'binance:perpetual',connected:true,received_at_ms:300000}]};
+    const evidence=()=>decisionFromSnapshot(data,'5m').eligibility;
+    assert.equal(evidence().eligible_for_decision,false);
+    assert.equal(evidence().price_only.eligible_for_decision,true);
+    rows[2].provenance.perp_cvd='historical_archive';
+    assert.equal(evidence().price_only.eligible_for_decision,false);
+    rows[2].provenance.candle='futures_kline';
+    rows[2].candle_checked_at_ms=179999;
+    assert.equal(evidence().price_only.eligible_for_decision,false);
+    rows[2].candle_checked_at_ms=180000;
+    assert.equal(evidence().price_only.eligible_for_decision,true);
+    data.feed_health[0].connected=false;
+    assert.equal(evidence().price_only.eligible_for_decision,false);
 });

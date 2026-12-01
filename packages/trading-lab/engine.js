@@ -1,3 +1,6 @@
+import { EventIndex } from "./eventIndex.js";
+import { orderTiming, executableQuote } from "./orderTiming.js";
+import { vector, featureSchemas } from "./models.js";
 import { bindDecision } from "../market-features/index.js";
 import {
 	REQUIRED_FEEDS,
@@ -25,7 +28,7 @@ import {
 import { canonical, hash, freeze } from "./canonical.js";
 import { validateConfig } from "./config.js";
 
-function marketEvent(e, config) {
+export function validateMarket(e, config) {
 	integer(e.exchange_at_ms, "exchange time");
 	if (
 		e.symbol !== config.symbol ||
@@ -60,7 +63,33 @@ function marketEvent(e, config) {
 	if (price(e.bids[0][0]) >= price(e.asks[0][0]))
 		throw new Error("Crossed execution market");
 }
-export function publicationEligibility(publication, now, maxAge = 3000) {
+export function validatePublication(p, symbol, artifact, at, previousSequence) {
+	if (
+		p?.symbol !== symbol ||
+		p.feature_schema_version !== 2 ||
+		p.schema_version !== 2 ||
+		p.feature_artifact_sha256 !== artifact ||
+		!Number.isSafeInteger(p.published_at_ms) ||
+		p.published_at_ms > at ||
+		!Number.isSafeInteger(p.through_sequence) ||
+		p.through_sequence < previousSequence
+	)
+		throw new Error("Incompatible feature publication");
+}
+export function publicationEligibility(
+	publication,
+	now,
+	maxAge = 3000,
+	profile = "legacy",
+) {
+	if (publication.availability_mode) return { eligible: false, reasons: ["live_receipts_required"] };
+	const priceOnly = profile === "ohlc";
+	if (priceOnly)
+		publication = {
+			...publication,
+			eligibility: publication.eligibility?.price_only,
+		};
+	const requiredFeeds = priceOnly ? ["binance:perpetual"] : REQUIRED_FEEDS;
 	let eligible = true,
 		reasons = [];
 	try {
@@ -76,27 +105,33 @@ export function publicationEligibility(publication, now, maxAge = 3000) {
 	);
 	if (
 		canonical(publication.window_policy ?? null) !== canonical(WINDOW_POLICY) ||
-		!REQUIRED_FEEDS.every((key) => keys.has(key)) ||
-		keys.size !== REQUIRED_FEEDS.length ||
-		feeds?.length !== REQUIRED_FEEDS.length ||
+		!requiredFeeds.every((key) => keys.has(key)) ||
+		keys.size !== requiredFeeds.length ||
+		feeds?.length !== requiredFeeds.length ||
 		!f?.closed ||
-		!f.deltaComplete ||
-		!f.deltaFinalized ||
-		f.tradeCoverageMask !== FULL_TRADE_MASK ||
 		f.coverage?.priceComplete !== true ||
-		f.coverage?.openInterestComplete !== true ||
-		f.coverage?.fundingComplete !== true ||
+		!Number.isSafeInteger(f.time) ||
+		(priceOnly &&
+			(publication.eligibility?.policy !== "binance-ohlc-v1" ||
+				f.priceVerified !== true)) ||
+		(!priceOnly &&
+			(!f.deltaComplete ||
+				!f.deltaFinalized ||
+				f.tradeCoverageMask !== FULL_TRADE_MASK ||
+				f.coverage.openInterestComplete !== true ||
+				f.coverage.fundingComplete !== true)) ||
 		f.coverage.observedMinutes !== f.coverage.expectedMinutes ||
 		f.coverage.expectedMinutes !== TIMEFRAMES[publication.timeframe] / 60 ||
 		!TIMEFRAMES[publication.timeframe] ||
 		f.time + TIMEFRAMES[publication.timeframe] * 1000 >
 			publication.input_cutoff_ms ||
-		f.rollingBands?.partial !== false ||
-		f.rollingCvd?.partial !== false ||
-		!Number.isSafeInteger(f.rollingBands.sampleCount) ||
-		f.rollingBands.sampleCount < 1440 ||
-		!Number.isSafeInteger(f.rollingCvd.sampleCount) ||
-		f.rollingCvd.sampleCount < 1440 ||
+		(!priceOnly &&
+			(f.rollingBands?.partial !== false ||
+				f.rollingCvd?.partial !== false ||
+				!Number.isSafeInteger(f.rollingBands.sampleCount) ||
+				f.rollingBands.sampleCount < 1440 ||
+				!Number.isSafeInteger(f.rollingCvd.sampleCount) ||
+				f.rollingCvd.sampleCount < 1440)) ||
 		publication.durable_available_at_ms > publication.input_cutoff_ms
 	) {
 		eligible = false;
@@ -105,6 +140,13 @@ export function publicationEligibility(publication, now, maxAge = 3000) {
 	if (now - publication.published_at_ms > maxAge) {
 		eligible = false;
 		reasons.push("publication_age_limit");
+	}
+	if (eligible) {
+		const x = vector(publication, profile);
+		for (const [i, value] of x.entries())
+			if (value === null)
+				reasons.push("missing_feature:" + featureSchemas[profile][i]);
+		eligible = reasons.length === 0;
 	}
 	return { eligible, reasons };
 }
@@ -120,7 +162,7 @@ export class Engine {
 		this.market = null;
 		this.now = 0;
 		this.index = 0;
-		this.events = new Map();
+		this.events = new EventIndex();
 		this.queue = [];
 		this.actionSequence = 0;
 		this.outputs = [];
@@ -201,9 +243,9 @@ export class Engine {
 		if (!event.id || typeof event.id !== "string" || event.id.length > 200)
 			throw new Error("Missing event identity");
 		const digest = hash(event);
-		if (this.events.has(event.id)) {
-			if (this.events.get(event.id) !== digest)
-				throw new Error("Conflicting event identity");
+		const previous = this.events.get(event.id);
+		if (previous !== undefined) {
+			if (previous !== digest) throw new Error("Conflicting event identity");
 			return [];
 		}
 		if (event.available_at_ms < this.now)
@@ -212,25 +254,19 @@ export class Engine {
 		this.drain(event.available_at_ms);
 		this.index++;
 		this.events.set(event.id, digest);
-		// Input streams are bounded at ingestion; this is an explicit research resource limit.
-		if (this.events.size > 2000000)
-			throw new Error("Replay event limit exceeded; partition the experiment");
 		switch (event.type) {
 			case "market":
 				this.onMarket(event);
 				break;
 			case "feature": {
 				const p = event.publication;
-				if (
-					p?.symbol !== this.config.symbol ||
-					p?.feature_schema_version !== 2 ||
-					p?.schema_version !== 2 ||
-					p?.feature_artifact_sha256 !== this.featureArtifact ||
-					p?.published_at_ms > this.now ||
-					!Number.isSafeInteger(p?.through_sequence) ||
-					p.through_sequence < this.featureSequence
-				)
-					throw new Error("Incompatible feature publication");
+				validatePublication(
+					p,
+					this.config.symbol,
+					this.featureArtifact,
+					this.now,
+					this.featureSequence,
+				);
 				this.featureSequence = p.through_sequence;
 				if (this.config.mode !== "observe")
 					this.schedule(
@@ -294,6 +330,7 @@ export class Engine {
 			publication,
 			this.now,
 			this.config.risk.max_publication_age_ms,
+			this.model.artifact.profile,
 		);
 		if (
 			this.model.artifact.training &&
@@ -349,6 +386,27 @@ export class Engine {
 			risk_version: this.risk.version,
 		});
 		if (!difference) return;
+		if (!reducing && this.model.artifact.entry_rule && this.market) {
+			const market = this.market;
+			const logSpread = Math.log(
+				Number(market.asks[0][0]) / Number(market.bids[0][0]),
+			);
+			const roundTrip =
+				(2 * (this.config.taker_fee_bps + this.config.impact_bps)) / 10000 +
+				logSpread;
+			const hurdle = Math.max(this.model.artifact.threshold, roundTrip);
+			const clears = Math.abs(forecast.score) > hurdle;
+			this.emit("entry_cost_check", {
+				rule: this.model.artifact.entry_rule,
+				quote_id: market.id,
+				forecast: forecast.score,
+				log_spread: logSpread,
+				required_log_return: hurdle,
+				clears,
+			});
+			if (!clears) return;
+		}
+		// The ordinary risk check rejects entries without a fresh executable quote.
 		const intent = this.intent(
 			hash([this.runId, this.model.id, key, this.now]),
 			difference,
@@ -404,13 +462,13 @@ export class Engine {
 			state: "pending_ack",
 			remaining: qty(intent.quantity),
 			filled: 0n,
-			created_ms: this.now,
-			created_index: this.index,
-			arrival_ms: this.now + this.config.transport_latency_ms,
-			ack_ms:
-				this.now +
-				this.config.transport_latency_ms +
+			...orderTiming(
+				this.now,
+				this.config.transport_latency_ms,
 				this.config.ack_latency_ms,
+				this.config.order_ttl_ms,
+			),
+			created_index: this.index,
 			reference_price: p,
 			reserve_price: p + fee(p, BigInt(this.config.risk.max_slippage_bps)),
 			cancel_effective_ms: null,
@@ -420,11 +478,11 @@ export class Engine {
 		this.stats.orders++;
 		this.emit("order_submit", { intent, arrival_ms: o.arrival_ms });
 		this.schedule(o.arrival_ms + this.config.ack_latency_ms, "ack", o.id);
-		this.schedule(this.now + this.config.order_ttl_ms, "expire", o.id);
+		this.schedule(o.expires_ms, "expire", o.id);
 		return o;
 	}
 	onMarket(e) {
-		marketEvent(e, this.config);
+		validateMarket(e, this.config);
 		// An out-of-order exchange observation cannot replace current execution liquidity.
 		if (this.market && e.exchange_at_ms < this.market.exchange_at_ms) {
 			this.emit("old_market_ignored", { event_id: e.id });
@@ -445,13 +503,8 @@ export class Engine {
 					o.state,
 				) ||
 				this.index <= o.created_index ||
-				this.now < o.ack_ms ||
-				e.exchange_at_ms < o.arrival_ms ||
-				e.exchange_at_ms <= o.created_ms ||
-				e.available_at_ms <= o.created_ms
+				!executableQuote(e, o, this.config.risk.max_market_age_ms)
 			)
-				continue;
-			if (this.now - e.exchange_at_ms > this.config.risk.max_market_age_ms)
 				continue;
 			if (this.disabled || (this.risk.halted && !o.reduce_only)) {
 				this.cancel(o.id);

@@ -127,9 +127,18 @@ pub struct FundingMetrics {
     pub funding_venues: u8,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+pub struct OiEndpoints {
+    pub open: Option<f64>,
+    pub close: f64,
+}
+
 /// OHLC of observed aggregate base-asset open interest within a minute.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 pub struct OpenInterestOhlc {
+    // Missing on older aggregates. Omit the default when verifying old journal hashes.
+    #[serde(default, skip_serializing_if = "zero_mask")]
+    pub venue_mask: u8,
     /// Every included sample had fresh OI from all configured venues. Legacy candles are unverified.
     #[serde(default)]
     pub coverage_complete: bool,
@@ -139,9 +148,18 @@ pub struct OpenInterestOhlc {
     pub close: f64,
 }
 
+fn zero_mask(mask: &u8) -> bool {
+    *mask == 0
+}
+
 impl OpenInterestOhlc {
+    pub fn verified(&self) -> bool {
+        self.coverage_complete && self.venue_mask == Venue::PERP_MASK
+    }
+
     pub fn new(value: f64) -> Self {
         Self {
+            venue_mask: Venue::PERP_MASK,
             coverage_complete: true,
             open: value,
             high: value,
@@ -157,9 +175,16 @@ impl OpenInterestOhlc {
     }
 }
 
+fn zero_trade_mask(mask: &u16) -> bool {
+    *mask == 0
+}
+
 /// Aggressive buy minus sell quote notional (USD/USDT), aligned to one candle.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 pub struct TradeDelta {
+    /// Source universe is independent of this minute's observed coverage.
+    #[serde(default, skip_serializing_if = "zero_trade_mask")]
+    pub universe_mask: u16,
     /// Feeds continuously observed for this entire minute (venue * 2 + spot).
     #[serde(default)]
     pub coverage_mask: u16,
@@ -195,6 +220,9 @@ pub struct TotalData {
     pub candle_checked_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perp_bands: Option<Box<PerpBandMinute>>,
+    /// Legacy six-perpetual field retained for checksum verification of older journal records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oi_five_minute: Option<OiEndpoints>,
     #[serde(default)]
     pub revisions: MinuteRevisions,
     #[serde(rename = "candle_open_time")]
@@ -214,6 +242,36 @@ pub struct TotalData {
     pub funding: FundingMetrics,
     #[serde(default)]
     pub provenance: DataProvenance,
+}
+
+impl TotalData {
+    pub(crate) fn clear_legacy_aggregates(&mut self) {
+        self.oi_five_minute = None;
+        if self
+            .trade_delta
+            .is_none_or(|d| d.universe_mask != Venue::TRADE_MASK)
+        {
+            self.trade_delta = None;
+            self.cumulative_perp_volume_delta = 0.0;
+            self.cumulative_spot_volume_delta = 0.0;
+            self.provenance.perp_cvd = MetricSource::Unavailable;
+            self.provenance.spot_cvd = MetricSource::Unavailable;
+        }
+        if let Some(bands) = self.perp_bands.as_mut() {
+            bands.certified &= Venue::PERP_MASK;
+            bands.archived &= Venue::PERP_MASK;
+            bands.venues[Venue::Coinbase as usize] = None;
+        }
+        if !self.open_interest_ohlc.is_some_and(|c| c.verified()) {
+            self.open_interest = 0.0;
+            self.open_interest_ohlc = None;
+            self.provenance.open_interest = MetricSource::Unavailable;
+        }
+        if self.funding.funding_venues & !Venue::PERP_MASK != 0 {
+            self.funding = FundingMetrics::default();
+            self.provenance.funding = MetricSource::Unavailable;
+        }
+    }
 }
 
 #[derive(
@@ -240,8 +298,17 @@ impl Venue {
         Self::Coinbase,
         Self::Kraken,
     ];
+    pub const PERP_VENUES: [Self; 5] = [
+        Self::Binance,
+        Self::Bybit,
+        Self::Okx,
+        Self::Hyperliquid,
+        Self::Kraken,
+    ];
+    pub const PERP_MASK: u8 = Self::MASK & !Self::Coinbase.bit();
     pub const MASK: u8 = (1 << Self::ALL.len()) - 1;
-    pub const TRADE_MASK: u16 = (1 << (Self::ALL.len() * 2)) - 1;
+    pub const TRADE_MASK: u16 =
+        ((1 << (Self::ALL.len() * 2)) - 1) & !(1 << (Self::Coinbase as u8 * 2));
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -284,7 +351,8 @@ pub struct NormalizedTrade {
 impl NormalizedTrade {
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.price.is_finite()
+        (self.venue != Venue::Coinbase || self.market == MarketKind::Spot)
+            && self.price.is_finite()
             && self.quantity_base.is_finite()
             && self.price > 0.0
             && self.quantity_base > 0.0
