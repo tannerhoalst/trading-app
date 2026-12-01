@@ -50,7 +50,7 @@ thiserror = "2.0.21"
 chrono = { version = "0.4.45", features = ["serde"] }
 sys-info = "0.9"  # System information for metrics
 sysinfo = "0.30"  # Cross-platform system metrics
-toml = "0.8"  # Configuration files
+toml = "1.1"  # Configuration files
 
 # HTTP client with circuit breaker
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
