@@ -192,8 +192,8 @@ impl Downloader {
             pass,
         )
         .await;
-        if matches!(result, Ok(Some(_))) {
-            metrics::counter!("history_provider_hours_total", "source" => spec.exchange(), "provider" => match spec.venue { 0 if spec.kind != Kind::Funding => "binance_rest", 4 | 5 => "exchange_rest", _ => "cryptohftdata" }).increment(1);
+        if let Ok(Some(file)) = &result {
+            metrics::counter!("history_provider_hours_total", "source" => spec.exchange(), "provider" => match file.provider { Provider::BinanceRest => "binance_rest", Provider::CoinbaseRest | Provider::KrakenRest => "exchange_rest", _ => "cryptohftdata" }).increment(1);
         }
         result
     }
@@ -275,26 +275,58 @@ async fn download_from(
             return Ok(Some(file));
         }
     }
-    let date = DateTime::<Utc>::from_timestamp_millis(hour as i64).ok_or("invalid hour")?;
-    let file = format!(
-        "{}/{}/{}/{}_{}.parquet",
-        spec.exchange(),
-        date.format("%Y-%m-%d"),
-        date.format("%H"),
-        spec.symbol(binance.instrument()),
-        spec.name()
-    );
-    download_archive(
+    let archive_name = |hour: u64| -> Result<String> {
+        let date = DateTime::<Utc>::from_timestamp_millis(hour as i64).ok_or("invalid hour")?;
+        Ok(format!(
+            "{}/{}/{}/{}_{}.parquet",
+            spec.exchange(),
+            date.format("%Y-%m-%d"),
+            date.format("%H"),
+            spec.symbol(binance.instrument()),
+            spec.name()
+        ))
+    };
+    let instrument = binance.instrument();
+    let Some(mut summary) = download_archive(
         client,
         endpoint,
-        &file,
-        binance.instrument(),
+        &archive_name(hour)?,
+        instrument,
         source,
         hour,
         unit,
         pass,
     )
-    .await
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    // The fallback partitions by receipt hour. Binance can publish the final
+    // observations after the hour rolls over. Retain verified partial coverage
+    // while the adjacent file is unpublished or the provider is unavailable.
+    if summary.incomplete_binance_oi() {
+        if let Ok(Some(bytes)) =
+            archive_bytes(client, endpoint, &archive_name(hour + HOUR)?, pass).await
+        {
+            let late = tokio::task::spawn_blocking(move || {
+                archive::late_oi(instrument, bytes, source, hour, unit)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            if let Ok(late) = late {
+                for (time, minute) in late.minutes {
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                        summary.minutes.entry(time)
+                    {
+                        slot.insert(minute);
+                        summary.observations += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(summary))
 }
 
 // None means the provider has no file for this hour, not a validated empty archive.

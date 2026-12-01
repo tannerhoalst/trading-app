@@ -8,7 +8,7 @@ export function renderIndicatorTrace(
 	visible,
 	readValue,
 	color,
-	projectY = (value) => indicator.valueToPaneY(value, y, height)
+	separateForming = false
 ) {
 	ctx.save();
 	ctx.beginPath();
@@ -27,7 +27,16 @@ export function renderIndicatorTrace(
 			connected = false;
 			continue;
 		}
-		const pointY = projectY(value);
+		const bar = visible.data[index];
+		if (index && bar.time - visible.data[index - 1].time > indicator.intervalMs) connected = false;
+		const pointY = indicator.valueToPaneY(value, y, height);
+		if (separateForming && bar.closed === false) {
+			// A running total is not yet comparable to a full candle. Draw it at its true value.
+			ctx.moveTo(pointX - 2, pointY);
+			ctx.lineTo(pointX + 2, pointY);
+			connected = false;
+			continue;
+		}
 		if (connected) ctx.lineTo(pointX, pointY);
 		else {
 			// Keep a single available candle visible before a second point arrives.

@@ -231,54 +231,16 @@ pub fn read_parquet(path: &Path, mut visit: impl FnMut(Input) -> Result<()>) -> 
     }
     Ok(messages)
 }
-fn study_hour(args: &[String]) -> Result<()> {
-    let start = args[1].parse::<u64>().map_err(|_| "invalid UTC hour")?;
-    if start % 3_600_000 != 0 {
-        return Err("unaligned UTC hour".into());
-    }
-    let path = Path::new(&args[2]);
-    let meta: serde_json::Value = serde_json::from_reader(
-        File::open(path.with_extension("source.json")).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let date = chrono::DateTime::from_timestamp_millis(
-        i64::try_from(start).map_err(|_| "invalid UTC hour")?,
-    )
-    .ok_or("invalid UTC hour")?;
-    let key = format!(
-        "binance_futures/{}/BTCUSDT_orderbook.parquet",
-        date.format("%Y-%m-%d/%H")
-    );
-    let file = fingerprint(path)?;
-    if meta["provider"] != "CryptoHFTData"
-        || meta["key"] != key
-        || meta["sha256"] != file.sha256
-        || meta["bytes"] != file.bytes
-    {
-        return Err("archive source identity or checksum mismatch".into());
-    }
-    let clock_regressions = super::engine::execution::archive_hour(
-        path,
-        &file.sha256,
-        start,
-        Path::new(&args[3]),
-        Path::new(&args[5]),
-    )?;
-    atomic_json(
-        Path::new(&args[4]),
-        &serde_json::json!({"hour_ms":start,"dropped_clock_regressions":clock_regressions,"key":key,"sha256":file.sha256,"book_artifact_sha256":super::artifact(),"projection_sha256":journal::hash(include_bytes!("engine/execution.rs"))}),
-    )
-}
 pub fn cli(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
-        Some("study-hour") if args.len() == 6 => study_hour(args),
         Some("import") if args.len() >= 3 => import(Path::new(&args[1]), &args[2..]),
-        Some("replay") if args.len() == 3 => replay_live(Path::new(&args[1]), Path::new(&args[2])),
-        Some("replay-at") if args.len() == 5 => replay_at(Path::new(&args[1]), &args[2], args[3].parse().map_err(|_| "invalid decision time")?, Path::new(&args[4])),
-        Some("replay-archive") if args.len() >= 3 => replay_archive(Path::new(&args[1]), &args[2..]),
-        _ => Err("usage: backend orderbook import DATA_DIR/orderbook INPUT.parquet [NEXT.parquet ...] | replay DATA_DIR/orderbook/live OUTPUT.jsonl | replay-archive OUTPUT.jsonl INPUT.parquet [NEXT.parquet ...]".into()),
+        _ => Err(
+            "usage: backend orderbook import DATA_DIR/orderbook INPUT.parquet [NEXT.parquet ...]"
+                .into(),
+        ),
     }
 }
+
 fn import(root: &Path, paths: &[String]) -> Result<()> {
     let mut engine = Engine::default();
     let mut messages = 0;
@@ -367,76 +329,4 @@ fn import(root: &Path, paths: &[String]) -> Result<()> {
         "elapsed_seconds":started.elapsed().as_secs_f64(),"path":destination,"activate":"restart collector to load this immutable chart dataset"})
     );
     Ok(())
-}
-fn replay_live(directory: &Path, output: &Path) -> Result<()> {
-    let mut engine = Engine::default();
-    let mut rows = 0;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(|e| e.to_string())?;
-    journal::replay(directory, |receipt, input| {
-        let _ = engine.apply(&input);
-        serde_json::to_writer(&mut file,&serde_json::json!({"receipt":receipt,"input":input,"features":engine.features(input.time())})).map_err(|e|e.to_string())?;
-        file.write_all(b"\n").map_err(|e| e.to_string())?;
-        rows += 1;
-        Ok(())
-    })?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    println!(
-        "{}",
-        serde_json::json!({"replayed_messages":rows,"output":output,"schema":SCHEMA})
-    );
-    Ok(())
-}
-fn replay_archive(output: &Path, paths: &[String]) -> Result<()> {
-    let mut engine = Engine::default();
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(|e| e.to_string())?;
-    let mut rows = 0;
-    let mut last = 0;
-    let imported_at_ms = super::now_ms();
-    for path in paths {
-        let source = fingerprint(Path::new(path))?;
-        rows += read_parquet(Path::new(path), |input| {
-            if input.time() < last {
-                return Err("archive capture order moved backwards".into());
-            }
-            last = input.time();
-            let _ = engine.apply(&input);
-            serde_json::to_writer(&mut file,&serde_json::json!({"artifact_sha256":super::artifact(),"source_sha256":source.sha256,"local_imported_at_ms":imported_at_ms,
-                "availability_mode":"provider_capture_simulation","input":input,"features":engine.features(input.time())})).map_err(|e|e.to_string())?;
-            file.write_all(b"\n").map_err(|e| e.to_string())?;
-            Ok(())
-        })?;
-    }
-    file.sync_all().map_err(|e| e.to_string())?;
-    println!(
-        "{}",
-        serde_json::json!({"replayed_messages":rows,"output":output,"schema":SCHEMA})
-    );
-    Ok(())
-}
-
-/// Reconstruct exactly one captured input prefix at its original decision time.
-fn replay_at(directory: &Path, receipt_hash: &str, at_ms: u64, output: &Path) -> Result<()> {
-    let mut engine = Engine::default();
-    let mut target = None;
-    journal::replay_through(directory, receipt_hash, |receipt, input| {
-        target = Some(receipt.clone());
-        let _ = engine.apply(&input);
-        Ok(())
-    })?;
-    let receipt = target.ok_or("decision receipt not found")?;
-    if at_ms < receipt.durable_available_at_ms {
-        return Err("decision time predates durable input availability".into());
-    }
-    atomic_json(
-        output,
-        &serde_json::json!({"artifact_sha256":super::artifact(),"receipt":receipt,"decision_at_ms":at_ms,"features":engine.features(at_ms)}),
-    )
 }

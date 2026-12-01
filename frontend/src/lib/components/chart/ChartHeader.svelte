@@ -17,6 +17,8 @@
 	export let onCrosshairToggle = () => {};
 	export let rollingDeviationBandsEnabled = false;
 	export let onRollingDeviationBandsToggle = () => {};
+	export let showOpenInterestChanges = true;
+	export let showHurst = true;
 	export let openInterestProfileEnabled = false;
 	export let onOpenInterestProfileToggle = () => {};
 	export let usSessionRangeEnabled = false;
@@ -196,6 +198,22 @@
 			</svg>
 		</div>
 		<div slot="menu" class="menu-content settings-menu">
+			<label class="menu-item"
+				>Open Interest
+				<select aria-label="Open Interest display" bind:value={showOpenInterestChanges}>
+					<option value={true}>Line + candle changes</option>
+					<option value={false}>Line only</option>
+				</select>
+			</label>
+			<button
+				class="menu-item"
+				aria-pressed={showHurst}
+				aria-label="Hurst Exponent (5m)"
+				on:click={() => (showHurst = !showHurst)}
+			>
+				<span class="checkbox">{showHurst ? '[x]' : '[ ]'}</span>
+				<span>Hurst Exponent (5m)</span>
+			</button>
 			<button
 				class="menu-item"
 				aria-pressed={orderBookEnabled}

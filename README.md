@@ -1,55 +1,31 @@
 # Bitcoin Market Observatory
 
-Bitcoin trades around the clock across exchanges that report prices, volumes, and positions in different formats. Bitcoin Market Observatory brings public data from six exchanges into one live dashboard and records what the collector knew at each point in time. You can watch a move unfold, then replay it to see whether the same data would have produced the same indicators.
+Bitcoin Market Observatory is a Rust **aggregate market-data collector** and live dashboard. It combines public feeds from Binance, Bybit, OKX, Hyperliquid, Kraken, and Coinbase so you can follow how much trading is taking place across venues, how many futures contracts are open, and how funding changes as the price moves.
 
-The dashboard pairs Binance perpetual futures candles with cross-exchange measures of trading activity, open interest (outstanding contracts), and funding rates. For Bitcoin, you can also inspect the balance of bids and asks and how it changed during a move. The application is read-only. The research lab simulates orders and fills. [Dashboard preview with test data](artifacts/orderbook/chart.png)
+![Five-minute BTC dashboard with price and volatility bands above aggregate open interest, tape speed, and funding rate](docs/images/btc-dashboard.png)
 
-## How the system works
+*The BTC five-minute view on December 1, 2026. Price comes from Binance perpetual futures. The indicator panels below it combine observations across exchanges.*
 
-```mermaid
-flowchart LR
-    A[Public exchange feeds] --> B[Rust collector]
-    B --> C[Local journals]
-    C --> D[Live feature publisher]
-    D -->|WebSocket| E[Svelte dashboard]
-    C --> F[Point-in-time export]
-    F --> G[Offline replay and paper simulation]
-```
+## How it works
 
-- **Combining feeds.** Adapters for Binance, Bybit, OKX, Hyperliquid, Kraken, and Coinbase convert venue-specific messages and quantities into common units. Coinbase contributes spot trades only. The collector tracks freshness per venue. For example, aggregate open interest requires fresh readings from all five perpetual venues so a disconnected exchange cannot look like a sudden drop in positions. [Exchange adapters](backend/src/exchanges/) · [Indicator definitions](docs/indicators.md)
-- **Replaying what was known.** A corrected candle can change yesterday’s chart. The Rust service appends the correction as a new revision and records when it became durable. Replay at an earlier cutoff still sees the original value. The live publisher and offline compiler use the same feature engine, so both apply the same formulas to those revisions. [Journal and replay contract](docs/research-data-contract.md) · [Shared feature engine](packages/market-features/)
-- **Reconstructing the Bitcoin order book.** The collector buffers Binance depth updates while it fetches a snapshot, then checks the update sequence as it rebuilds bids and asks. A sequence gap invalidates the book and triggers a fresh snapshot. In a 65-second live check, replay reproduced the exact order-book features for **all 33 eligible samples** using only the records available at each cutoff. [Reconstruction code](backend/src/orderbook/) · [Live check](artifacts/orderbook/live-qualification.json) · [Replay results](artifacts/orderbook/decision-replay.json)
+- **Normalize exchange feeds.** Rust adapters convert quantities to common units and track freshness for each feed. Coinbase contributes spot trades. Aggregate open interest sums positions across the five perpetual venues and requires a fresh reading from each one. [Exchange adapters](backend/src/exchanges/) · [Indicator definitions](docs/indicators.md)
+- **Recover missing history.** The collector saves minute revisions locally and checks historical observations after a disconnect. For example, a Binance open-interest sample can arrive in the following hour’s archive. The backfill assigns it to its exchange timestamp and republishes the affected candles. [Historical backfill](backend/src/history/backfill/)
+- **Reconstruct the order book.** For BTC, the collector combines a Binance depth snapshot with sequenced updates to track bids and asks. A sequence gap triggers a fresh snapshot. Enable **Chart settings → Order book / order flow** to inspect depth and flow alongside price. [Order-book implementation](backend/src/orderbook/) · [Chart guide](docs/order-book.md)
+- **Publish chart updates.** A server-side worker computes indicators from committed minutes. WebSocket clients share the results for each timeframe, and the Svelte dashboard draws incremental updates on canvas. [Feature engine](packages/market-features/) · [Chart renderer](frontend/src/lib/chart/)
 
-## Try an offline replay
+## Run the dashboard
 
-From the repository root, run the synthetic market demo with Node.js 22 (22.13 or later) or Node.js 24+. It needs no exchange connection or package installation.
+If the collector already serves the compiled frontend, open the [local dashboard](http://127.0.0.1:3000/).
 
-```bash
-work=$(mktemp -d)
-node packages/trading-lab/cli.mjs demo --output "$work/demo"
-node packages/trading-lab/cli.mjs verify --run "$work/demo/base-trend"
-```
-
-The demo runs six benchmark strategies against the same inputs, then repeats them with higher costs and latency. The final command replays the baseline trend strategy and reports `"passed": true` when its decisions and accounting match the original run. To inspect real inputs, the repository also includes a two-hour BTC recording with 28,759 best-bid/ask observations and two disconnects. [Recorded dataset and reproduction steps](artifacts/training-readiness/btc-20261128/README.md) · [Research lab](packages/trading-lab/README.md)
-
-## Run the live dashboard
-
-On Linux, use Node.js 22.17+ on the 22.x line or Node.js 24+, Rust 1.89+, npm, Bash, `setsid`, and network access to the public exchanges. Run these commands from the repository root.
+For development on Linux, install Rust 1.89+, Node.js 22.17+ on the 22.x line or Node.js 24+, npm, Bash, and `setsid`. From the repository root, run
 
 ```bash
 npm ci --prefix frontend
 ./scripts/dev.sh
 ```
 
-Open the dashboard at <http://127.0.0.1:5173/>. The first launch builds the Rust release binary. On the BTC chart, enable **Chart settings → Order book / order flow** to see how bid and ask depth changes alongside price. Press `Ctrl+C` to stop both services.
+Open <http://127.0.0.1:5173/>. The first launch builds the Rust backend. Press `Ctrl+C` to stop the development services.
 
-By default the service collects BTC even with the browser closed and saves history under `trade_data/`. The dashboard also supports Ethena (ENA). To collect it, add `ENAUSDT` to `collection.instruments` and restart. For a headless deployment, the Rust service can serve the compiled dashboard on a Raspberry Pi. [Configuration](backend/config.toml) · [Raspberry Pi setup](RASPBERRY_PI_SETUP.md)
+**Exchange connectivity.** Some venues restrict access by region. Binance’s global endpoints can be unavailable from U.S. connections. Check each venue’s eligibility rules and, if you use a VPN, the region of its exit IP. An unavailable feed can leave gaps in indicators that require all five perpetual venues. [Binance’s regional access policy](https://www.binance.com/en/blog/leadership/1942426221780409327)
 
-## Explore the implementation
-
-| Area | Where to look |
-| --- | --- |
-| Service lifecycle, recovery, HTTP and WebSocket APIs | [Backend guide](backend/README.md) |
-| Canvas chart rendering, scaling, and interaction | [Chart implementation](frontend/src/lib/chart/) |
-| Chronological model evaluation and simulated execution costs | [BTC model study](docs/automated-trading/linear-leaf-gbdt.md) |
-| Rust tests, replay checks, and Playwright browser tests | [CI workflow](.github/workflows/ci.yml) |
+The default service collects BTC with the browser closed and stores history in `trade_data/`. To collect Ethena as well, add `ENAUSDT` to `collection.instruments` and restart the service. [Configuration](backend/config.toml) · [Backend guide](backend/README.md) · [Raspberry Pi setup](RASPBERRY_PI_SETUP.md)

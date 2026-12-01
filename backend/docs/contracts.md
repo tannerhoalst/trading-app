@@ -18,7 +18,7 @@ revision. Subscription IDs isolate rapid timeframe changes. A missed watch revis
 to send a new full snapshot. There is no raw-minute execution or live-precedence merge in the UI.
 
 See the [feature publication contract](../../docs/research-data-contract.md#server-feature-publication)
-for fields, resource limits, freshness, the headless decision endpoint, and replay instructions.
+for fields, resource limits, freshness, and the headless decision endpoint.
 
 ### CVD inputs and frontend background
 
@@ -57,8 +57,7 @@ and chart messages require millisecond values. Numeric magnitude is not used to 
 Backfill commits canonical minute corrections to the durable journal. The publisher then recomputes
 all dependent features in the retained window and compares complete output bars. Each changed bar
 is replaced, never added to the preceding value. The watch channel coalesces publications without
-queuing an unbounded history per client. Decision replay uses the durable revision cursor and
-availability timestamp, not retrospective chart state.
+queuing an unbounded history per client.
 
 ## Units
 

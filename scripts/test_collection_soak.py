@@ -7,15 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
-from io import BytesIO
 
-import gated_collection_check as gate
 
 from collection_soak import Observation
 
 ROOT = Path(__file__).resolve().parents[1]
-CRITERIA = json.loads((ROOT / 'artifacts/acceptance/criteria.json').read_text())
+CRITERIA = json.loads((ROOT / 'scripts/collection-criteria.json').read_text())
 START = {'wall': 1800000000, 'monotonic': 100, 'uptime': 100}
 
 
@@ -188,41 +185,6 @@ class SoakTests(unittest.TestCase):
             retry = subprocess.run(command, capture_output=True, timeout=5)
             self.assertNotEqual(retry.returncode, 0)
             self.assertEqual(evidence, (output / 'samples.jsonl').read_bytes())
-
-
-class GatedCollectionTests(unittest.TestCase):
-    def test_real_label_is_required_before_soak(self):
-        def response(eligible):
-            return BytesIO(json.dumps({'input_cutoff_ms': 42, 'eligibility': {
-                'eligible_for_decision': eligible, 'reasons': []}}).encode())
-
-        client = Mock()
-        client.open.side_effect = [response(False), response(True), response(True)]
-        identity = Mock(evidence={'pid': 123})
-        quote = {'liquidity': 'observed_best_bid_ask'}
-        label = {'entry': quote, 'exit': quote}
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(gate.urllib.request, 'build_opener', return_value=client),
-            patch.object(gate.time, 'sleep') as sleep,
-            patch.object(gate, 'collector_identity', return_value=identity),
-            patch.object(gate, 'observe') as observe,
-            patch.object(gate, 'audited', side_effect=[{'first_matched_label': None},
-                                                       {'first_matched_label': label}]),
-        ):
-            observe.return_value.wait.return_value = 0
-            _, probe = gate.wait_for_label(Path(tmp), Path('flat.json'))
-            self.assertEqual(json.loads((probe / 'matched-label.json').read_text())['label'], label)
-            self.assertEqual(observe.call_count, 2)
-            sleep.assert_called_once_with(60)
-            self.assertEqual(identity.check.call_count, 2)
-
-    def test_completed_run_is_idempotent(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(gate, 'wait_for_label') as gate_check:
-            root = Path(tmp)
-            (root / 'result.json').write_text('{}')
-            gate.run(root, root / 'flat.json')
-            gate_check.assert_not_called()
 
 
 if __name__ == '__main__':

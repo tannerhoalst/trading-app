@@ -16,6 +16,7 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 	constructor(options = {}) {
 		super({ ...options, field: 'openInterest' });
 		this.name = INDICATOR_LABELS.cvd;
+		this.showChanges = true;
 	}
 
 	formatDisplayValue(value) {
@@ -26,14 +27,28 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 		let magnitude = 0;
 		let minClose = Infinity;
 		let maxClose = -Infinity;
-		const bars = this.timeScale?.getVisibleData()?.data ?? [];
+		const visible = this.timeScale?.getVisibleData();
+		const bars = visible?.data ?? [];
+		let latest = null;
 		for (const bar of bars) {
 			const close = openInterestClose(bar);
 			if (close === null) continue;
+			latest = bar;
 			minClose = Math.min(minClose, close);
 			maxClose = Math.max(maxClose, close);
-			magnitude = Math.max(magnitude, Math.abs(changeOf(bar) ?? 0));
+			if (this.showChanges) magnitude = Math.max(magnitude, Math.abs(changeOf(bar) ?? 0));
 		}
+		// When the entire viewport is missing OI, only look backward from its left edge.
+		const history = this.dataSeries?.bars;
+		if (!latest && bars.length && history) {
+			for (let i = visible.fromIndex - 1; i >= 0; i--) {
+				if (openInterestClose(history[i]) !== null) {
+					latest = history[i];
+					break;
+				}
+			}
+		}
+		this.latestVerified = latest;
 		this.currentMin = minClose;
 		this.currentMax = maxClose;
 		this.maxAbsChange = magnitude || 1;
@@ -50,14 +65,17 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 	}
 
 	valueToPaneY(value, y, height) {
-		if (this.currentMin === this.currentMax) return y + height / 2;
+		if (!Number.isFinite(this.currentMin) || this.currentMin === this.currentMax)
+			return y + height / 2;
 		return super.valueToPaneY(value, y, height);
 	}
 
 	renderValues(ctx, x, y, width, height, visible) {
+		renderIndicatorTrace(this, ctx, x, y, width, height, visible, openInterestClose, '#ffffff');
+		if (!this.showChanges) return;
+
 		const zero = y + height / 2;
 		const maxBodyHeight = Math.max(0, height / 2 - 5);
-		renderIndicatorTrace(this, ctx, x, y, width, height, visible, openInterestClose, '#ffffff');
 		const barWidth = this.timeScale.getBarWidth();
 		ctx.save();
 		ctx.beginPath();
@@ -77,10 +95,9 @@ export class OpenInterestRenderer extends SignedFlowIndicator {
 		ctx.restore();
 	}
 
-	renderYAxis(ctx, x, y, width, height, bars) {
-		const last = bars.at(-1);
-		const close =
-			openInterestClose(last) ?? (last?.closed === false ? openInterestClose(bars.at(-2)) : null);
-		renderValueAxis(this, ctx, x, y, width, height, [{ value: close, color: this.valueBoxColor }]);
+	renderYAxis(ctx, x, y, width, height) {
+		renderValueAxis(this, ctx, x, y, width, height, [
+			{ value: openInterestClose(this.latestVerified), color: this.valueBoxColor }
+		]);
 	}
 }

@@ -157,4 +157,30 @@ test('raw OI trace scales independently, breaks at unavailable closes, and sits 
 		['#999', 42, 99.75, 16, 0.5],
 		['#00cc00', 102, 55, 16, 45]
 	]);
+
+	const fullTrace = trace.splice(0);
+	layers.length = 0;
+	indicator.showChanges = false;
+	indicator.updateRange();
+	indicator.renderGuides(ctx, 0, 50, 200, 100);
+	indicator.renderValues(ctx, 0, 50, 200, 100, visible);
+	assert.deepEqual(layers, ['shading', 'trace']);
+	assert.deepEqual(trace, fullTrace);
+});
+
+test('OI axis keeps the last verified close through a gap without looking ahead', () => {
+	const indicator = new OpenInterestRenderer();
+	const previous = bar(60000, { open: 100, high: 110, low: 90, close: 104 });
+	const next = bar(300000, { open: 110, high: 130, low: 100, close: 125 });
+	const bars = [previous, { time: 120000 }, { time: 180000 }, next];
+	const visible = { fromIndex: 1, data: bars.slice(1, 3) };
+	indicator.setDataSeries({ bars });
+	indicator.setTimeScale({ getVisibleData: () => visible });
+	indicator.updateRange();
+	assert.equal(indicator.latestVerified, previous);
+	assert.equal(indicator.getCursorReadout(5, 50), null);
+
+	visible.data.push(next);
+	indicator.updateRange();
+	assert.equal(indicator.latestVerified, next);
 });

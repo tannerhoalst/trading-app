@@ -110,17 +110,19 @@ case "$BACKEND_PROFILE" in
     ;;
 esac
 
-assert_port_available "Backend API" "$API_PORT"
+DISPLAY_HOST="$SERVER_HOST"
+if [[ "$DISPLAY_HOST" == "0.0.0.0" || "$DISPLAY_HOST" == "::" ]]; then
+  DISPLAY_HOST="127.0.0.1"
+fi
+
+if port_is_listening "$API_PORT"; then
+  fail "Backend API port $API_PORT is already in use. If the observatory service is serving the dashboard, open http://$DISPLAY_HOST:$API_PORT/. Otherwise, check the listener with: lsof -nP -iTCP:$API_PORT -sTCP:LISTEN"
+fi
 assert_port_available "Backend WebSocket" "$WS_PORT"
 if [[ "$METRICS_ENABLED" == "true" ]]; then
   assert_port_available "Metrics" "$METRICS_PORT"
 fi
 assert_port_available "Frontend" "$FRONTEND_PORT"
-
-DISPLAY_HOST="$SERVER_HOST"
-if [[ "$DISPLAY_HOST" == "0.0.0.0" || "$DISPLAY_HOST" == "::" ]]; then
-  DISPLAY_HOST="127.0.0.1"
-fi
 
 child_pids=()
 shutting_down=false

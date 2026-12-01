@@ -14,6 +14,7 @@ import { PANEL_CONFIG, INDICATOR_LABELS } from './panels.js';
 
 import { DataSeries } from './DataSeries.js';
 import { TimeScale } from './TimeScale.js';
+import { TIMEFRAMES } from '../../market/timeframes.js';
 import { YAxis } from '../renderers/YAxis.js';
 import { ScalingEngine } from './ScalingEngine.js';
 import { RollingBandsRenderer } from '../renderers/RollingBandsRenderer.js';
@@ -60,6 +61,7 @@ export class ChartRenderer {
 		this.dataSeries = new DataSeries();
 
 		this.timeframe = '5m';
+		this.hurstEnabled = true;
 		this.orderBookEnabled = false;
 		// Panel heights (must be calculated first)
 		this.updatePanelHeights();
@@ -158,7 +160,7 @@ export class ChartRenderer {
 		this.panels = {};
 		let offset = 0;
 		const extra = {};
-		if (this.timeframe === '5m') extra.hurst = { ratio: 0.09 };
+		if (this.hurstEnabled && this.timeframe === '5m') extra.hurst = { ratio: 0.09 };
 		if (this.orderBookEnabled) {
 			extra.obi = { ratio: 0.09 };
 			extra.ofi = { ratio: 0.09 };
@@ -178,6 +180,18 @@ export class ChartRenderer {
 	setTimeframe(timeframe) {
 		this.timeframe = timeframe;
 		this.resize(this.width, this.height);
+	}
+
+	setHurstEnabled(enabled) {
+		if (this.hurstEnabled === enabled) return;
+		this.hurstEnabled = enabled;
+		if (this.timeframe === '5m') this.resize(this.width, this.height);
+	}
+
+	setOpenInterestChangesEnabled(enabled) {
+		if (this.indicators.cvd.showChanges === enabled) return;
+		this.indicators.cvd.showChanges = enabled;
+		this.render();
 	}
 
 	setOrderBookEnabled(enabled) {
@@ -656,6 +670,7 @@ export class ChartRenderer {
 		// Set data and time scale
 		indicator.setDataSeries(this.dataSeries);
 		indicator.setTimeScale(this.timeScale);
+		indicator.intervalMs = TIMEFRAMES[this.timeframe] * 1000;
 
 		// Render indicator
 		indicator.render(ctx, 0, panel.y, this.width, panel.height);

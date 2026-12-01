@@ -36,7 +36,7 @@ export class OrderBookRenderer extends SignedFlowIndicator {
 	tooltip(time) {
 		const row = this.rows.get(time);
 		const band = this.kind === 'obi' ? this.band : 0;
-		return `${this.getLabel()} · ${this.kind === 'obi' ? 'time-weighted mean' : 'sum of atomic events'} · coverage ${row ? (100 * row.coverage[band]).toFixed(1) : '0'}% · ${row?.provisional ? 'provisional' : row?.complete ? 'complete' : 'unavailable'} · ${this.status}`;
+		return `${this.getLabel()} · ${this.kind === 'obi' ? 'time-weighted mean' : 'sum of atomic events'} · coverage ${row ? (100 * row.coverage[band]).toFixed(1) : '0'}% · ${this.status}`;
 	}
 
 	render(ctx, x, y, width, height) {
@@ -58,10 +58,6 @@ export class OrderBookRenderer extends SignedFlowIndicator {
 		} finally {
 			this.timeScale = scale;
 		}
-		ctx.fillStyle = '#94a3b8';
-		ctx.font = '10px sans-serif';
-		ctx.textAlign = 'left';
-		ctx.fillText(this.status, x + 8, y + height - 5, Math.max(0, width - this.yAxisWidth - 16));
 	}
 	renderValues(ctx, x, y, width, height, visible) {
 		ctx.save();

@@ -77,6 +77,22 @@ fn checked_reader(bytes: Bytes) -> Result<SerializedFileReader<Bytes>> {
     Ok(reader)
 }
 
+/// Read only observations belonging to the previous event hour from the next receipt file.
+pub(super) fn late_oi(
+    instrument: Instrument,
+    bytes: Bytes,
+    source: usize,
+    hour: u64,
+    unit: f64,
+) -> Result<FileSummary> {
+    let reader = checked_reader(bytes)?;
+    let rows = reader
+        .get_row_iter(None)
+        .map_err(|e| e.to_string())?
+        .map(|row| (hour + HOUR, row));
+    summarize_received(instrument, rows, source, hour, unit)
+}
+
 pub(super) fn decode_with_next(
     instrument: Instrument,
     bytes: Bytes,
@@ -191,7 +207,7 @@ pub(super) fn summarize_received(
                     continue;
                 };
                 let time = timestamp(&row, "timestamp").ok_or("invalid OI timestamp")?;
-                if time < hour {
+                if time < hour || (receipt_hour > hour && time >= hour + HOUR) {
                     continue;
                 }
                 if time >= hour + HOUR

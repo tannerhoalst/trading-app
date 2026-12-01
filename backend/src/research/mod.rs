@@ -3,13 +3,8 @@ use crate::{
     domain::TotalData,
     storage::journal::{self, Event, Journal, Record},
 };
-pub mod replay;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, io::Write, path::Path};
 
 pub const DATASET_SCHEMA: u16 = 2;
 pub const FEATURE_SCHEMA: u16 = 2;
@@ -143,58 +138,6 @@ pub fn as_of_range(
         feed_health,
     })
 }
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Manifest {
-    pub schema_version: u16,
-    pub symbol: String,
-    pub as_of_ms: u64,
-    pub through_sequence: u64,
-    pub journal_hash: String,
-    pub content_sha256: String,
-    pub rows: usize,
-    pub backend_version: String,
-    pub feature_artifact_sha256: String,
-    pub feature_schema_version: u16,
-}
-/// Content-addressed immutable exports: existing bytes must match, never overwrite a version.
-pub fn export(snapshot: &Snapshot, output: &Path) -> Result<PathBuf, String> {
-    if snapshot.feature_artifact_sha256 != feature_hash() {
-        return Err("snapshot requires a different feature artifact".into());
-    }
-    let bytes = serde_json::to_vec(snapshot).map_err(|e| e.to_string())?;
-    let digest = journal::hash(&bytes);
-    let directory = output.join(&digest);
-    std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    immutable_file(&directory.join("snapshot.json"), &bytes)?;
-    let manifest = Manifest {
-        schema_version: DATASET_SCHEMA,
-        symbol: snapshot.symbol.clone(),
-        as_of_ms: snapshot.as_of_ms,
-        through_sequence: snapshot.through_sequence,
-        journal_hash: snapshot.journal_hash.clone(),
-        content_sha256: digest,
-        rows: snapshot.rows.len(),
-        backend_version: env!("CARGO_PKG_VERSION").into(),
-        feature_artifact_sha256: feature_hash(),
-        feature_schema_version: FEATURE_SCHEMA,
-    };
-    immutable_file(
-        &directory.join("manifest.json"),
-        &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    )?;
-    let feature_directory = directory.join("features");
-    std::fs::create_dir_all(&feature_directory).map_err(|e| e.to_string())?;
-    for (name, bytes) in feature_sources() {
-        immutable_file(&feature_directory.join(name), bytes)?;
-    }
-    std::fs::File::open(&feature_directory)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    std::fs::File::open(&directory)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    Ok(directory)
-}
 pub(crate) fn immutable_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     static TEMPORARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -293,42 +236,6 @@ pub fn records(
 }
 
 /// Offline export obtains the writer lock: stop collection or use a restored backup.
-pub fn cli(args: &[String]) -> Result<(), String> {
-    if !(6..=7).contains(&args.len()) {
-        return Err(
-            "usage: backend dataset MARKET_DATA_ROOT SYMBOL AS_OF_MS FROM_MS TO_MS OUTPUT [THROUGH_SEQUENCE]".into(),
-        );
-    }
-    let at = args[2].parse::<u64>().map_err(|e| e.to_string())?;
-    let from = args[3].parse::<u64>().map_err(|e| e.to_string())?;
-    let to = args[4].parse::<u64>().map_err(|e| e.to_string())?;
-    if to <= from || to - from > 31 * 86_400_000 {
-        return Err("dataset range must be 1..31 days".into());
-    }
-    let journal = Journal::open(
-        Path::new(&args[0]).join("research/six-venues/minutes"),
-        &args[1],
-    )?;
-    let through = args
-        .get(6)
-        .map(|v| v.parse::<u64>().map_err(|e| e.to_string()))
-        .transpose()?
-        .unwrap_or(journal.committed_sequence());
-    if through > journal.committed_sequence() {
-        return Err("dataset cursor exceeds committed journal".into());
-    }
-    let snapshot = as_of_range(
-        journal.directory(),
-        &args[1],
-        at,
-        through,
-        from.div_ceil(1000),
-        to.div_ceil(1000),
-    )?;
-    println!("{}", export(&snapshot, Path::new(&args[5]))?.display());
-    Ok(())
-}
-
 pub fn feature_hash() -> String {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HASH.get_or_init(|| {
@@ -377,10 +284,6 @@ pub(crate) fn feature_sources() -> &'static [(&'static str, &'static [u8])] {
         (
             "timestamp.js",
             include_bytes!("../../../packages/market-features/timestamp.js"),
-        ),
-        (
-            "cli.mjs",
-            include_bytes!("../../../packages/market-features/cli.mjs"),
         ),
         (
             "contract.js",

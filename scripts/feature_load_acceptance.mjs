@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import {randomBytes, createHash} from 'node:crypto';
 import {readFile, readlink, mkdir, writeFile} from 'node:fs/promises';
-const output=process.argv[2] ?? 'artifacts/feature-publisher-v2/load.json';
+const output=process.argv[2] ?? 'logs/feature-publisher/load.json';
 const pid=Number(process.argv[3]);
 const api=process.env.FEATURE_LOAD_API ?? 'http://127.0.0.1:3000';
 const wsUrl=process.env.FEATURE_LOAD_WS ?? 'ws://127.0.0.1:3001/ws?symbol=BTCUSDT';
@@ -38,7 +38,7 @@ try {
  while(Date.now()-began<30000){await sleep(1000);const status=await get('/api/collection');const now=Date.now();if(status.revisions_committed!==lastSequence){lastSequence=status.revisions_committed;lastProgress=now;}maxStall=Math.max(maxStall,now-lastProgress);samples.push({elapsed_ms:now-began,rss_bytes:await rss(),revision:status.revisions_committed});}
  const after=await get('/api/collection'),timeoutsAfter=await metrics(),peakRss=Math.max(rssBefore,...samples.map(s=>s.rss_bytes));
  const report={passed:false,backend_binary:binary,backend_sha256:backendSha,frozen_fixture:frozenFixture,responsive_clients:4,non_reading_tcp_clients:2,duration_seconds:30,clients,send_timeouts:timeoutsAfter-timeoutsBefore,max_minute_stall_ms:maxStall,backend_rss_before:rssBefore,backend_rss_peak:peakRss,backend_rss_growth:peakRss-rssBefore,samples,feature_artifact_sha256:before.feature_artifact_sha256};
- await mkdir(new URL('../artifacts/feature-publisher-v2/',import.meta.url),{recursive:true});await writeFile(output,JSON.stringify(report,null,2)+'\n');
+ await mkdir(new URL('../logs/feature-publisher/',import.meta.url),{recursive:true});await writeFile(output,JSON.stringify(report,null,2)+'\n');
  assert.deepEqual(errors,[]);assert.ok(clients.every(c=>c.frames>=10&&c.snapshots>=1&&c.deltas>=1));assert.ok(clients.every(c=>c.max_bytes<8*1024*1024&&c.max_age_ms<5000));
  assert.ok(timeoutsAfter-timeoutsBefore>=2,'non-reading TCP peers must hit the send deadline');if(!frozenFixture){assert.ok(after.events_committed>before.events_committed&&after.revisions_committed>before.revisions_committed);assert.ok(maxStall<=10000);}assert.ok(peakRss-rssBefore<384*1024*1024,'bounded backend RSS growth under this load');
 

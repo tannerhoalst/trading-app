@@ -242,10 +242,42 @@ test('OI increases and decreases are drawn on opposite sides of zero at both tim
 			[true, false],
 			[false, true]
 		]);
+	const settings = page.getByRole('button', { name: 'Chart settings', exact: true });
+	const oiDisplay = page.getByRole('combobox', { name: 'Open Interest display' });
+	const hurst = page.getByRole('button', { name: 'Hurst Exponent (5m)' });
+	await settings.click();
+	await oiDisplay.selectOption({ label: 'Line only' });
+	await expect
+		.poll(() => checkBodies(0.64))
+		.toEqual([
+			[false, false],
+			[false, false]
+		]);
+	await hurst.click();
+	await expect(hurst).toHaveAttribute('aria-pressed', 'false');
+	await oiDisplay.selectOption({ label: 'Line + candle changes' });
+	await expect
+		.poll(() => checkBodies(0.73))
+		.toEqual([
+			[true, false],
+			[false, true]
+		]);
+	await settings.click();
 	await page.getByRole('button', { name: '5m', exact: true }).click();
 	await page.getByRole('button', { name: '1m', exact: true }).click();
 	await expect
 		.poll(() => checkBodies(0.73))
+		.toEqual([
+			[true, false],
+			[false, true]
+		]);
+	await page.getByRole('button', { name: '1m', exact: true }).click();
+	await page.getByRole('button', { name: '5m', exact: true }).click();
+	await settings.click();
+	await expect(hurst).toHaveAttribute('aria-pressed', 'false');
+	await hurst.click();
+	await expect
+		.poll(() => checkBodies(0.64))
 		.toEqual([
 			[true, false],
 			[false, true]
@@ -320,7 +352,8 @@ test('funding stays green while the tape speed line stays orange over its shadin
 		CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
 			if (
 				text.startsWith('Open Interest') ||
-				['Funding Rate', 'Premium Index', 'Tape Speed'].includes(text)
+				text.startsWith('Tape Speed') ||
+				['Funding Rate', 'Premium Index'].includes(text)
 			)
 				window.paneLabels.push({ text, y });
 			return original.call(this, text, x, y, ...rest);
@@ -366,14 +399,10 @@ test('funding stays green while the tape speed line stays orange over its shadin
 	expect(pixels.bottom.green).toBeGreaterThan(0);
 
 	const labels = await page.evaluate(() => window.paneLabels);
-	expect(
-		labels
-			.filter(({ text }) => text.startsWith('Open Interest'))
-			.every(({ text }) => text === 'Open Interest')
-	).toBe(true);
-	for (const name of ['Open Interest', 'Funding Rate', 'Tape Speed'])
-		expect(labels.some(({ text }) => text === name)).toBe(true);
-	expect(labels.some(({ text }) => text === 'Premium Index')).toBe(false);
+
+	expect(new Set(labels.map(({ text }) => text))).toEqual(
+		new Set(['Open Interest', 'Funding Rate', 'Tape Speed'])
+	);
 	expect(labels.find(({ text }) => text === 'Open Interest').y).toBeLessThan(
 		labels.find(({ text }) => text === 'Tape Speed').y
 	);

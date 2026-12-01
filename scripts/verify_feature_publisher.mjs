@@ -56,7 +56,7 @@ try {
     const report={passed:true,eligibility_checked:true,default_api_status:gatedResponse.status,eligibility:gated.eligibility,headless_before_browser:true,replay_matches_live_decision:true,feature_artifact_sha256:artifact,
         source_sequence:publication.through_sequence,source_journal_hash:publication.journal_hash,input_from_ms:publication.input_from_ms,
         node_version:process.version,publications,statuses,javascript_errors:errors};
-    await mkdir('artifacts/feature-publisher-v2',{recursive:true});
-    await writeFile('artifacts/feature-publisher-v2/live-verification.json',JSON.stringify(report,null,2)+'\n');
+    await mkdir('logs/feature-publisher',{recursive:true});
+    await writeFile('logs/feature-publisher/live-verification.json',JSON.stringify(report,null,2)+'\n');
     console.log(JSON.stringify(report));
 } finally { await browser.close(); }

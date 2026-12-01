@@ -61,7 +61,7 @@ test('obsolete derivative fields are ignored while funding survives', () => {
 });
 
 test('five-minute panes cover the canvas without overlaps', () => {
-	const chart = { height: 701, timeframe: '5m' };
+	const chart = { height: 701, timeframe: '5m', hurstEnabled: true };
 	ChartRenderer.prototype.updatePanelHeights.call(chart);
 	assert.deepEqual(Object.keys(chart.panels), ['price', 'cvd', 'tapeSpeed', 'funding', 'hurst']);
 	let bottom = 0;
@@ -76,9 +76,16 @@ test('five-minute panes cover the canvas without overlaps', () => {
 
 test('tape speed draws a orange physical-pixel line and breaks across unavailable counts', () => {
 	const indicator = new TapeSpeedRenderer();
-	const visible = { data: [10, 20, null, 0, 30].map((tradeCount) => ({ tradeCount })) };
+	const visible = {
+		data: [10, 20, null, 0, 30, 25, 2].map((tradeCount, i) => ({
+			tradeCount,
+			time: (i + Number(i >= 5)) * 60000,
+			closed: i !== 6
+		}))
+	};
 	indicator.setTimeScale({ getVisibleData: () => visible, indexToX: (i) => i * 10 });
 	indicator.updateRange();
+	indicator.intervalMs = 60000;
 	const moves = [];
 	const lines = [];
 	const strokes = [];
@@ -101,7 +108,7 @@ test('tape speed draws a orange physical-pixel line and breaks across unavailabl
 		}
 	};
 	indicator.renderValues(ctx, 0, 0, 100, 100, visible);
-	assert.deepEqual(moves, [-0.25, 29.75]);
-	assert.deepEqual(lines, [0.25, 10, 30.25, 40]);
+	assert.deepEqual(moves, [-0.25, 29.75, 49.75, 58]);
+	assert.deepEqual(lines, [0.25, 10, 30.25, 40, 50.25, 62]);
 	assert.deepEqual(strokes, [{ color: '#ff9900', width: 0.5 }]);
 });

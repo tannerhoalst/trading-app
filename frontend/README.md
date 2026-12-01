@@ -94,7 +94,7 @@ perpetual volume-weighted bands, session ranges, and historical corrections. Pro
 Rendering, colors, zoom, axes, cursor calculations and viewport anchoring remain local.
 
 Numerical execution lives in `packages/market-features` and runs in the backend-supervised Node
-worker and training/replay consumers. Tests import this engine directly; browser fixtures calculate
+worker. Tests import this engine directly; browser fixtures calculate
 server outputs in the Node test process. The production UI has an ownership regression test that
 rejects feature-engine imports and calculation fallbacks. See the
 [publication contract](../docs/research-data-contract.md#server-feature-publication).

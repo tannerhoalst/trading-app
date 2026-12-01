@@ -14,7 +14,6 @@ struct ExchangeCandle {
 
 #[derive(Default)]
 pub(super) struct History {
-    pub(super) study_day: Option<u64>,
     snapshot: Option<(Instrument, u64)>,
     counts: BTreeMap<(u64, u64), u64>,
     // The next iteration scans backwards, so today's primary is its adjacent file.
@@ -29,27 +28,14 @@ impl History {
         instrument: Instrument,
     ) -> Result<()> {
         let now = Utc::now().timestamp_millis() as u64;
-        let end = self.study_day.map_or_else(
-            || queue::end(now),
-            |start| (start + 24 * HOUR).min(queue::end(now)),
-        );
+        let end = queue::end(now);
         if self.snapshot == Some((instrument, end)) {
             return Ok(());
         }
         let mut counts = BTreeMap::new();
-        for (interval, span) in [
-            ("1h", HOUR),
-            ("15m", 15 * MINUTE),
-            ("5m", 5 * MINUTE),
-            ("1m", MINUTE),
-        ] {
-            if span == HOUR && self.study_day.is_none() {
-                continue;
-            }
-            let start = self
-                .study_day
-                .unwrap_or_else(|| source_start(now, Kind::Trades))
-                .max(queue::end(now).saturating_sub(4995 * span));
+        for (interval, span) in [("15m", 15 * MINUTE), ("5m", 5 * MINUTE), ("1m", MINUTE)] {
+            let start =
+                source_start(now, Kind::Trades).max(queue::end(now).saturating_sub(4995 * span));
             if start >= end {
                 continue;
             }
@@ -75,7 +61,7 @@ impl History {
                 .json()
                 .await
                 .map_err(|e| e.to_string())?;
-            if (self.study_day.is_none() && rows.is_empty()) || rows.len() > 5000 {
+            if rows.is_empty() || rows.len() > 5000 {
                 return Err("invalid Hyperliquid candle window".into());
             }
             for row in rows {

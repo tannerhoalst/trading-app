@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FeatureEngine, decisionFromSnapshot, buildFeatureBars, storedRowToBar, replayDecision, decisionVector } from '../index.js';
+import { FeatureEngine, decisionFromSnapshot, buildFeatureBars, storedRowToBar, decisionVector } from '../index.js';
 import { chartFeatures } from '../chart.js';
 const row = (minute, close = 100) => ({ candle_open_time: minute * 60, current_time: minute * 60000 + 59000,
   candle: { open: close, high: close, low: close, close, volume: 1 }, open_interest: 0,
@@ -46,18 +46,6 @@ test('chart rendering and headless replay use identical rolling features', () =>
   assert.deepEqual(decisionFromSnapshot(data, '1m').bars, shared);
   assert.deepEqual(chartFeatures(data,'1m').bars,shared);
   assert.deepEqual(chartFeatures(data,'1m').decision,decisionVector(decisionFromSnapshot(data,'1m')));
-});
-
-test('appending arbitrary future events leaves a historical decision replay byte-identical', () => {
-  const first = {schema_version:2, symbol:'BTCUSDT', sequence:1, previous_hash:'', checksum:'one', durable_at_ms:180000, event:{kind:'minutes',rows:[row(1),row(2)]}};
-  const corrected = {schema_version:2, symbol:'BTCUSDT', sequence:3, previous_hash:'one-commit', checksum:'two', durable_at_ms:240000, event:{kind:'minutes',rows:[row(1,900),row(3,800)]}};
-  const before = replayDecision([first, commit(first)], 'BTCUSDT', 180000, '1m');
-  assert.deepEqual(replayDecision([first, commit(first), corrected, commit(corrected)], 'BTCUSDT', 180000, '1m'), before);
-  const changed = replayDecision([first, commit(first), corrected, commit(corrected)], 'BTCUSDT', 240000, '1m');
-  assert.notDeepEqual(changed, before);
-  const vector = decisionVector(before);
-  assert.equal(vector.features.close, 100);
-  assert.ok(!('bars' in vector));
 });
 
 test('compact replay matches the full snapshot across repeated revisions, closure and expiry', () => {

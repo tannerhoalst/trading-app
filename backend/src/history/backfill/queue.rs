@@ -58,16 +58,21 @@ impl WorkQueue {
                 // cache validation. Oldest validation time prevents starvation.
                 let file = files.get(&(hour, index));
                 let validation_turn = self.dispatches % 5 == 4;
+                let gap = file.is_none_or(FileSummary::incomplete_binance_oi);
                 let priority = if hour >= recent_start(now) {
                     0
-                } else if file.is_some() == validation_turn {
+                } else if gap != validation_turn {
                     1
                 } else {
                     2
                 };
                 (
                     priority,
-                    file.map_or(0, |f| f.validation.checked_at_ms),
+                    if gap {
+                        0
+                    } else {
+                        file.unwrap().validation.checked_at_ms
+                    },
                     std::cmp::Reverse(hour),
                     index,
                 )
@@ -126,6 +131,11 @@ mod tests {
                     },
                     validation: Default::default(),
                 };
+                if spec.venue == Venue::Binance as usize && spec.kind == Kind::Oi {
+                    for time in (hour..hour + HOUR).step_by((5 * MINUTE) as usize) {
+                        file.minutes.entry(time).or_default().oi = Some(Timed { time, value: 1.0 });
+                    }
+                }
                 file.revalidate(None, now).unwrap();
                 files.insert((hour, index), file);
             }

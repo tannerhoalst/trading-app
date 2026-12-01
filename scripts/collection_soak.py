@@ -224,7 +224,7 @@ def main():
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
     args.features |= args.require_eligible
-    criteria = json.loads((ROOT / 'artifacts/acceptance/criteria.json').read_text())
+    criteria = json.loads((ROOT / 'scripts/collection-criteria.json').read_text())
     # Each directory is one immutable observation; never append to an older run.
     args.output.mkdir(parents=True, exist_ok=False)
     identity = BackendIdentity(args.backend_pid) if args.backend_pid else None

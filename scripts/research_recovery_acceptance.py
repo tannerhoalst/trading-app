@@ -80,18 +80,10 @@ try:
     process.wait(timeout=45)
     assert process.returncode == 0, 'restored backend did not shut down cleanly'
     process = None
-    exported = subprocess.check_output([str(args.binary.resolve()), 'dataset', str(restored), 'BTCUSDT', str(at), str(start), str(end), str(output/'datasets'), str(sequence)], text=True).strip()
-    dataset = Path(exported)
-    assert (dataset/'snapshot.json').read_bytes() == before, 'export differs from pinned API dataset'
-    command = ['node', str(dataset/'features/cli.mjs'), 'snapshot', str(dataset), str(output/'features'), '5m']
-    first = json.loads(subprocess.check_output(command, text=True))
-    second = json.loads(subprocess.check_output(command, text=True))
-    assert first['decision_id'] == second['decision_id'], 'feature replay is not deterministic'
     report = {'passed': True, 'full_process_sigkill': True, 'journal_backup_restored': True,
               'acknowledged_raw_watermark': raw_sequence, 'acknowledged_revision_watermark': sequence,
               'raw_watermark_after_restart': after_status['events_committed'], 'revision_watermark_after_restart': after_status['revisions_committed'],
-              'pinned_snapshot_sha256': hashlib.sha256(before).hexdigest(), 'rows': len(snapshot['rows']),
-              'feature_decision_sha256': first['decision_id'], 'dataset': exported}
+              'pinned_snapshot_sha256': hashlib.sha256(before).hexdigest(), 'rows': len(snapshot['rows'])}
     (output/'report.json').write_text(json.dumps(report, indent=2)+'\n')
     print(json.dumps(report))
 finally:

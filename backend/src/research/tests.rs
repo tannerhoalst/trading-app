@@ -10,7 +10,6 @@ pub(super) fn row(price: f64) -> TotalData {
 #[tokio::test]
 async fn later_corrections_cannot_change_earlier_knowledge_or_pinned_versions() {
     let directory = tempfile::tempdir().unwrap();
-    let output = tempfile::tempdir().unwrap();
     let journal = Journal::open(directory.path(), "BTCUSDT").unwrap();
     let start = crate::domain::time::current_unix_time() + 10_000;
     journal
@@ -26,7 +25,6 @@ async fn later_corrections_cannot_change_earlier_knowledge_or_pinned_versions() 
         .await
         .unwrap();
     let first = as_of(directory.path(), "BTCUSDT", start, 2).unwrap();
-    let immutable = export(&first, output.path()).unwrap();
     journal
         .append_committed(
             Event::Minutes {
@@ -46,8 +44,6 @@ async fn later_corrections_cannot_change_earlier_knowledge_or_pinned_versions() 
     assert_eq!(pinned.rows[0].candle.close, 100.);
     assert_eq!(later.rows[0].candle.close, 1000.);
     assert_eq!(earlier.journal_hash, first.journal_hash);
-    assert_eq!(export(&first, output.path()).unwrap(), immutable);
-    assert_ne!(export(&later, output.path()).unwrap(), immutable);
     assert!(as_of(directory.path(), "BTCUSDT", start - 1, 2)
         .unwrap()
         .rows

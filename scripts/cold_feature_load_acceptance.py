@@ -50,7 +50,7 @@ for name in [args.release]:
             time.sleep(.1)
         else: raise AssertionError('isolated publisher did not initialize')
         load_env=dict(os.environ, FEATURE_LOAD_API=f'http://127.0.0.1:{api}',FEATURE_LOAD_WS=f'ws://127.0.0.1:{ws}/ws?symbol=BTCUSDT',FEATURE_LOAD_METRICS=f'http://127.0.0.1:{metrics}/metrics',FEATURE_LOAD_FROZEN='1')
-        subprocess.run(['node',str(root/'scripts/feature_load_acceptance.mjs'),str(root/'artifacts/feature-publisher-v2/cold-load.json'),str(process.pid)],cwd=root,env=load_env,check=True)
+        subprocess.run(['node',str(root/'scripts/feature_load_acceptance.mjs'),str(root/'logs/feature-publisher/cold-load.json'),str(process.pid)],cwd=root,env=load_env,check=True)
     finally:
         process.terminate()
         try:process.wait(timeout=45)

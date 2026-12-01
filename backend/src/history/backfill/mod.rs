@@ -28,6 +28,7 @@ use std::{
 mod archive;
 mod cache;
 mod hyperliquid;
+mod legacy_fills;
 mod official;
 mod providers;
 mod public_history;
@@ -36,8 +37,6 @@ mod queue;
 mod reconstruct;
 pub(crate) mod repair;
 mod status;
-pub(crate) mod study;
-mod study_fills;
 use crate::exchanges::okx::contract_size;
 use archive::decode;
 #[cfg(test)]
@@ -189,7 +188,7 @@ struct Funding {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Minute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    finalized_fills: Option<Box<study_fills::Receipt>>,
+    finalized_fills: Option<Box<legacy_fills::Receipt>>,
     // Omitted on old and complete records to preserve existing content fingerprints.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     incomplete_trades: bool,

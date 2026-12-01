@@ -14,7 +14,7 @@ import urllib.request
 parser = argparse.ArgumentParser()
 parser.add_argument('--release', type=Path, required=True)
 parser.add_argument('--previous-pid', type=int, required=True)
-parser.add_argument('--report', type=Path, default=Path('artifacts/acceptance/deployment.json'))
+parser.add_argument('--report', type=Path, default=Path('logs/acceptance/deployment.json'))
 parser.add_argument('--journal-backup', type=Path, help='Create a stopped-writer research backup before starting the new journal schema')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]

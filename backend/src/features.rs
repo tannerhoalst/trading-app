@@ -29,7 +29,7 @@ struct Schedule {
 pub(crate) fn last_slot(at: u64) -> Option<u64> {
     static SCHEDULE: OnceLock<Schedule> = OnceLock::new();
     let schedule = SCHEDULE.get_or_init(|| {
-        serde_json::from_str(include_str!("../../packages/trading-lab/schedule.json")).unwrap()
+        serde_json::from_str(include_str!("../../packages/market-features/schedule.json")).unwrap()
     });
     Some(
         at.checked_sub(schedule.offset_ms)? / schedule.interval_ms * schedule.interval_ms

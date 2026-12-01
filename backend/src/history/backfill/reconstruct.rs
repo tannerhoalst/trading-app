@@ -31,19 +31,6 @@ pub(super) fn reconstruct_with_intervals(
     end: u64,
     intervals: &[BTreeMap<u64, f64>; VENUES],
 ) -> (Vec<TotalData>, Vec<HistoricalMoment>) {
-    reconstruct_rows(rows, files, start, end, intervals, false)
-}
-
-// Archive training needs an observed opening level and the interval known at each
-// funding update. The chart retains its existing reconstructed display policy.
-pub(super) fn reconstruct_rows(
-    rows: &[TotalData],
-    files: &BTreeMap<(u64, usize), FileSummary>,
-    start: u64,
-    end: u64,
-    intervals: &[BTreeMap<u64, f64>; VENUES],
-    historical_study: bool,
-) -> (Vec<TotalData>, Vec<HistoricalMoment>) {
     let specs = sources();
     let mut output = Vec::new();
     let mut moments = Vec::new();
@@ -80,14 +67,10 @@ pub(super) fn reconstruct_rows(
             let sample = file.minutes.get(&time);
             match spec.kind {
                 Kind::Trades => {
-                    let observed = if historical_study {
-                        study::observed_trade(file, time)
-                    } else {
-                        (file.observations > 0 || file.confirmed_empty())
-                            && (!spec.hyperliquid_perp()
-                                || file.provider == Provider::HyperliquidCheckedArchive)
-                            && !sample.is_some_and(|m| m.incomplete_trades)
-                    };
+                    let observed = (file.observations > 0 || file.confirmed_empty())
+                        && (!spec.hyperliquid_perp()
+                            || file.provider == Provider::HyperliquidCheckedArchive)
+                        && !sample.is_some_and(|m| m.incomplete_trades);
                     if !observed {
                         continue;
                     }
@@ -196,7 +179,7 @@ pub(super) fn reconstruct_rows(
             let open = sum(&opening);
             let mut candle = OpenInterestOhlc::new(open.unwrap_or(total));
             candle.observe(total);
-            candle.coverage_complete = !historical_study || open.is_some();
+            candle.coverage_complete = true;
             row.open_interest_ohlc = Some(candle);
             row.provenance.open_interest = MetricSource::HistoricalArchive;
         }
@@ -220,9 +203,7 @@ pub(super) fn reconstruct_rows(
                 let hours = if matches!(member, Venue::Hyperliquid | Venue::Kraken) {
                     Some(1.0)
                 } else {
-                    intervals[venue]
-                        .get(&if historical_study { f.time } else { f.next })
-                        .copied()
+                    intervals[venue].get(&f.next).copied()
                 };
                 if let Some(hours) =
                     hours.filter(|_| f.time <= close && close - f.time <= 10 * MINUTE)

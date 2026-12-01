@@ -20,9 +20,8 @@ export class TapeSpeedRenderer extends SignedFlowIndicator {
 	}
 
 	updateRange() {
-		const counts = (this.timeScale?.getVisibleData()?.data ?? [])
-			.map(countOf)
-			.filter(Number.isFinite);
+		const bars = this.timeScale?.getVisibleData()?.data ?? [];
+		const counts = bars.map(countOf).filter(Number.isFinite);
 		this.currentMin = 0;
 		this.currentMax = Math.max(1, ...counts);
 	}
@@ -37,7 +36,7 @@ export class TapeSpeedRenderer extends SignedFlowIndicator {
 	}
 
 	renderValues(ctx, x, y, width, height, visible) {
-		renderIndicatorTrace(this, ctx, x, y, width, height, visible, countOf, COLOR);
+		renderIndicatorTrace(this, ctx, x, y, width, height, visible, countOf, COLOR, true);
 	}
 
 	renderYAxis(ctx, x, y, width, height, bars) {

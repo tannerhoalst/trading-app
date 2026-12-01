@@ -80,24 +80,8 @@ pub(super) async fn handle() -> Result<bool> {
                 eprintln!("Usage: {} config <generate|validate> [path]", args[0]);
                 std::process::exit(1);
             }
-            "study-minutes" => {
-                crate::history::backfill::study::run(&Config::load(&config_path())?, &args[2..])
-                    .await
-                    .map_err(crate::error::TradingError::SystemError)?;
-                return Ok(true);
-            }
             "orderbook" => {
                 crate::orderbook::archive::cli(&args[2..])
-                    .map_err(crate::error::TradingError::SystemError)?;
-                return Ok(true);
-            }
-            "dataset" => {
-                crate::research::cli(&args[2..])
-                    .map_err(crate::error::TradingError::SystemError)?;
-                return Ok(true);
-            }
-            "replay-bundle" => {
-                crate::research::replay::cli(&args[2..])
                     .map_err(crate::error::TradingError::SystemError)?;
                 return Ok(true);
             }
@@ -270,8 +254,6 @@ pub(super) async fn handle() -> Result<bool> {
                 println!("  check-health               Run comprehensive health check");
                 println!("  show-metrics               Display system metrics");
                 println!("  reset-limits               Reset all rate limits");
-                println!("  dataset ROOT SYMBOL AS_OF_MS FROM_MS TO_MS OUTPUT  Export an offline immutable dataset");
-                println!("  replay-bundle ROOT SYMBOL FROM_MS TO_MS OUTPUT  Export causal replay inputs from an offline root");
                 println!("  --collect BTCUSDT,ENAUSDT  Service subscriptions (default: BTCUSDT)");
                 println!("  --collection-mode service|on_demand  Collection lifecycle");
                 println!("  --version, -v              Show version");

@@ -81,7 +81,7 @@ test('legacy trade and funding masks retain their partial coverage', async () =>
 
 test('collection acceptance tracks exactly the feature publisher feed universe', async () => {
     const {readFileSync} = await import('node:fs');
-    const criteria = JSON.parse(readFileSync(new URL('../../../artifacts/acceptance/criteria.json', import.meta.url)));
+    const criteria = JSON.parse(readFileSync(new URL('../../../scripts/collection-criteria.json', import.meta.url)));
     assert.deepEqual(criteria.required_feeds, REQUIRED_FEEDS);
 });
 

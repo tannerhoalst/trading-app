@@ -5,9 +5,8 @@ backend/trade_data/
 /trade_data/
 logs/
 
-# Local trading-lab runs from the README
-/artifacts/my-*/
-/artifacts/btc-consecutive/
+# Generated local reports
+/artifacts/
 
 # Python bytecode and local environments
 __pycache__/

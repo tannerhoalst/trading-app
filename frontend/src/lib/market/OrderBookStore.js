@@ -52,7 +52,7 @@ export class OrderBookStore {
 		this.rows = rows;
 		this.epoch = message.epoch;
 		this.revision = message.revision;
-		this.status = message.eligible ? 'live · current candle provisional' : message.status;
+		this.status = message.eligible ? 'live' : message.status;
 		return true;
 	}
 }

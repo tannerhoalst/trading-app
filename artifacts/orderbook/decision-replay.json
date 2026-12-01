@@ -1,8 +1,0 @@
-{
-  "eligible_live_decisions_replayed": 33,
-  "exact_feature_matches": 33,
-  "artifact_sha256": "b41d891b28132eae5b381f7d5b7be65590b644a2d2fb384606c8fdbfb57c41f6",
-  "cutoff": "captured segment/offset/SHA-256 prefix",
-  "as_of": "original response feature evaluation time",
-  "later_inputs_excluded": true
-}

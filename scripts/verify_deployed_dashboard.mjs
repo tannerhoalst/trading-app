@@ -11,8 +11,8 @@ try {
     await page.locator('canvas').first().waitFor({state:'visible'});
     const canvases = await page.locator('canvas').evaluateAll(nodes => nodes.map(n=>({width:n.width,height:n.height})));
     if (errors.length || !canvases.length || canvases.some(c=>!c.width||!c.height)) throw new Error(JSON.stringify({errors,canvases}));
-    await mkdir('artifacts/acceptance',{recursive:true});
+    await mkdir('logs/acceptance',{recursive:true});
     const result = {passed:true,url:page.url(),javascript_errors:errors,canvases};
-    await writeFile('artifacts/acceptance/dashboard.json',JSON.stringify(result,null,2)+'\n');
+    await writeFile('logs/acceptance/dashboard.json',JSON.stringify(result,null,2)+'\n');
     console.log(JSON.stringify(result));
 } finally { await browser.close(); }

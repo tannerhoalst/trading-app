@@ -257,7 +257,7 @@ archive provider's rate limit.
 
 ## Durable research inputs
 
-See [the research contract](../docs/research-data-contract.md) for journal schema 2, dataset exports,
+See [the research contract](../docs/research-data-contract.md) for journal schema 2,
 as-of/revision APIs, and the shared feature package. Legacy compact `StoredTrade` files remain
 compatible display/recovery storage; `research/six-venues/events` is the authoritative identified input journal.
 
@@ -265,4 +265,4 @@ The server feature publisher requires Node 22.13+ or 24+ at runtime. It supervis
 initialized market, publishes a headless 5m decision view, and serves revisioned chart features on
 demand. Browser clients no longer receive raw minutes for local feature execution. See the
 [server publication contract](../docs/research-data-contract.md#server-feature-publication) for
-subscriptions, failure behavior, resource bounds, and exact replay inputs.
+subscriptions, failure behavior, and resource bounds.

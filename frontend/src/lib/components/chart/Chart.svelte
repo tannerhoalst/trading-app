@@ -33,6 +33,10 @@
 	let currentTimeframe = DEFAULT_TIMEFRAME;
 	let crosshairEnabled = false;
 	let rollingDeviationBandsEnabled = false;
+	let showOpenInterestChanges = true;
+	let showHurst = true;
+	$: chartInstance?.setOpenInterestChangesEnabled(showOpenInterestChanges);
+	$: chartInstance?.setHurstEnabled(showHurst);
 	let openInterestProfileEnabled = false;
 	let usSessionRangeEnabled = false;
 	let lastPriceEnabled = false;
@@ -133,6 +137,8 @@
 	{/if}
 	<header class="header-region">
 		<ChartHeader
+			bind:showOpenInterestChanges
+			bind:showHurst
 			bind:orderBookEnabled
 			bind:bookBand
 			bind:bookNormalized

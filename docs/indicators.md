@@ -38,6 +38,8 @@ Open interest is normalized to the selected base asset (BTC or ENA). OI observat
 Hyperliquid and Kraken all have fresh, valid OI. The same five venues supply historical and live candles.
 Verified minutes carry venue mask 47. Earlier aggregate OI is rebuilt from exchange observations.
 
+In **Chart settings → Open Interest**, choose **Line + candle changes** (default) or **Line only**. Both views show the white closing-OI line and its background shading.
+
 Each displayed candle starts at zero and extends to verified closing OI
 minus opening OI in units of the selected base asset. Increases are green, decreases are red,
 and flat candles appear as a neutral mark at zero. Missing or unverified OHLC leaves a gap.
@@ -48,7 +50,7 @@ A one-physical-pixel white line plots verified aggregate closing OI above the z-
 and behind the candle bodies. Its range fits the visible OI closes independently of the change
 axis. If an earlier minute in a five-minute candle is missing but the final minute has verified
 five-venue OI, the white line and background use that close. The change body requires verified OI in every minute.
-A missing close leaves a gap. Historical candle extrema span the observed aggregate samples.
+A missing close leaves a gap. While the rightmost visible candle has no verified close, the axis retains the last verified value. Historical candle extrema span the observed aggregate samples.
 
 The background measures the **level** of closing OI. The server publishes `openInterestZScore`
 using the population mean and standard deviation of verified closes in the trailing 1,440 chart
@@ -180,7 +182,7 @@ and [Hyperliquid funding](https://hyperliquid.gitbook.io/hyperliquid-docs/tradin
 The middle lower pane shows aggregate trades per displayed candle as a one-physical-pixel orange (`#ff9900`)
 line. It sums observed spot and perpetual trade records from the configured Binance, Bybit, OKX,
 Hyperliquid, Coinbase, and Kraken feeds. This is a count, not volume or trades per second; a five-minute candle sums
-its available one-minute counts. The in-progress candle grows as trades arrive, and repeated
+its available one-minute counts. The in-progress count appears as a separate orange mark and grows as trades arrive. Completed candles connect only across consecutive intervals, and repeated
 absolute updates replace its count rather than adding it again. Zero is valid; missing counts
 remain unavailable and break the line. Startup and feed gaps can produce partial counts.
 
@@ -253,10 +255,6 @@ Compare the rolling-band baseline and each proposed addition
 one at a time on chronological held-out periods. Measure signal frequency, withdrawals, time to
 confirmation, favorable/adverse excursion and net expectancy after realistic fees/slippage;
 define entries/exits and act only after an observation was available.
-Follow [the validation design](automated-trading/03-backtesting-and-validation.md) before claiming
-trading accuracy. Repeatedly selecting the best-looking historical variant risks
-[backtest overfitting](https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf).
-
 CVD and total open interest remain sums, not weighted averages.
 
 ## Aggregate open-interest profile
@@ -405,7 +403,7 @@ reproduce every change captured by the live feed; gaps rebase it instead of crea
 See the provider's [known gaps and corrections](https://www.cryptohftdata.com/docs/data-gaps-and-corrections).
 Logs warn on failed downloads or rejected data. `history.state` logs transitions between:
 
-- `initial_backfill`: missing hourly summaries outside the two most recent eligible hours.
+- `initial_backfill` covers missing older hourly summaries and cached Binance OI hours missing any of their twelve five-minute observations.
 - `waiting_recent_archives`: older required summaries are present; only those recent hours have gaps.
 - `reconciliation`: required summaries are present, with revalidation due or previous refreshes unresolved.
 - `up_to_date`: required summaries are present and no reconciliation is currently due.
@@ -427,7 +425,10 @@ changed-row count, reconstruction range, duration, and transmitted bytes; it doe
 that every source was present. `/health/detailed` reports the same phase and batch counters under
 `indicator_backfill.metrics`, plus `coverage` with per-source gaps, oldest missing hours, due
 revalidations, and unresolved refreshes. Coverage is recomputed independently of the batch results.
-Live per-venue feed freshness remains separately reported.
+The `incomplete_binance_oi_hours` counter tracks cached hours with missing Binance samples.
+The collector retries these alongside missing archives. It requests Binance history first. If
+the hourly fallback has gaps, it also checks the following receipt file for delayed observations
+timestamped in the requested hour. Live per-venue feed freshness remains separately reported.
 `history.official_day` logs accepted daily files; `history.official_missing` (debug) and
 `history.official_rejected` (warning) explain fallback. `history_provider_hours_total{source,provider}`
 counts successfully fetched hours, and `history_official_failures_total{source}` counts rejected
@@ -508,6 +509,8 @@ independently merging or recalculating indicator inputs.
 Optional server-computed Binance BTC perpetual OBI and OFI panes are available in Chart settings → Order book / order flow. OBI offers best-quote and 1/5/10 bp bands; OFI offers raw BTC and depth-normalized values. Chart OBI is time-weighted, and chart OFI sums atomic message contributions within each candle. Missing coverage stays unavailable, and the forming candle is provisional. These use their own L2 recorder and live/replay feature engine, independent of the 1,440-candle indicators. See [the contract, historical import workflow, validation evidence and limitations](order-book.md).
 
 ## Hurst exponent
+
+Use **Chart settings → Hurst Exponent (5m)** to show or hide this pane. Hiding it gives the space back to the price chart.
 
 The five-minute pane shows the server's rolling DFA exponent. Each observation uses 1,440 consecutive closed five-minute candles (1,439 signed close-to-close log returns). Linear DFA measures RMS fluctuations in blocks of 8, 16, 32, 64, and 128 returns, averaging the squared detrending errors over all complete blocks at each scale with a stride of one return. The slope of log fluctuation against log block size is published at full precision as `features.hurstExponent` in the five-minute decision vector.
 

@@ -80,9 +80,27 @@ impl FileSummary {
             .collect())
     }
 
+    /// Binance publishes one observation on each five-minute UTC boundary.
+    pub(super) fn incomplete_binance_oi(&self) -> bool {
+        let spec = sources()[self.source];
+        spec.venue == Venue::Binance as usize
+            && spec.kind == Kind::Oi
+            && (self.hour..self.hour + HOUR)
+                .step_by((5 * MINUTE) as usize)
+                .any(|time| {
+                    !self
+                        .minutes
+                        .get(&time)
+                        .and_then(|m| m.oi)
+                        .is_some_and(|s| s.time == time && s.value.is_finite() && s.value > 0.0)
+                })
+    }
+
     pub(super) fn due(&self, now: u64) -> bool {
         let spec = sources()[self.source];
-        if spec.hyperliquid_perp() && self.provider != Provider::HyperliquidCheckedArchive {
+        if self.incomplete_binance_oi()
+            || (spec.hyperliquid_perp() && self.provider != Provider::HyperliquidCheckedArchive)
+        {
             return true;
         }
         let interval = if self.official() {
@@ -102,6 +120,15 @@ impl FileSummary {
     pub(super) fn revalidate(&mut self, old: Option<&Self>, now: u64) -> Result<bool> {
         if old.is_some_and(|old| old.official() && !self.official()) {
             return Err("preferred source unavailable; retaining the official cache".into());
+        }
+        if self.incomplete_binance_oi()
+            && old.is_some_and(|previous| {
+                previous.minutes.iter().any(|(time, m)| {
+                    m.oi.is_some() && self.minutes.get(time).and_then(|m| m.oi).is_none()
+                })
+            })
+        {
+            return Err("Binance OI refresh would discard observed samples".into());
         }
         let fingerprint = self.fingerprint()?;
         let old_fingerprint = old.map(Self::fingerprint).transpose()?;

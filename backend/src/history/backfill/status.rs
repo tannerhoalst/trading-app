@@ -38,6 +38,7 @@ struct SourceCoverage {
     kind: &'static str,
     required_archives: usize,
     cached_archives: usize,
+    incomplete_binance_oi_hours: usize,
     outstanding_gaps: usize,
     recent_gaps: usize,
     older_gaps: usize,
@@ -50,6 +51,7 @@ struct SourceCoverage {
 pub(super) struct Coverage {
     required_archives: usize,
     cached_archives: usize,
+    incomplete_binance_oi_hours: usize,
     pub outstanding_gaps: usize,
     pub recent_gaps: usize,
     pub older_gaps: usize,
@@ -75,6 +77,7 @@ impl Coverage {
                 kind: spec.name(),
                 required_archives: 0,
                 cached_archives: 0,
+                incomplete_binance_oi_hours: 0,
                 outstanding_gaps: 0,
                 recent_gaps: 0,
                 older_gaps: 0,
@@ -89,6 +92,7 @@ impl Coverage {
                 source.required_archives += 1;
                 if let Some(file) = files.get(&(hour, index)) {
                     source.cached_archives += 1;
+                    source.incomplete_binance_oi_hours += usize::from(file.incomplete_binance_oi());
                     source.revalidation_due += usize::from(file.due(now));
                     source.unresolved_refreshes += usize::from(unresolved.contains(&(hour, index)));
                 } else {
@@ -103,6 +107,7 @@ impl Coverage {
             }
             result.required_archives += source.required_archives;
             result.cached_archives += source.cached_archives;
+            result.incomplete_binance_oi_hours += source.incomplete_binance_oi_hours;
             result.outstanding_gaps += source.outstanding_gaps;
             result.recent_gaps += source.recent_gaps;
             result.older_gaps += source.older_gaps;
@@ -118,7 +123,7 @@ impl Coverage {
         result
     }
     fn phase(&self) -> Phase {
-        if self.older_gaps > 0 {
+        if self.older_gaps > 0 || self.incomplete_binance_oi_hours > 0 {
             Phase::InitialBackfill
         } else if self.recent_gaps > 0 {
             Phase::WaitingRecentArchives
@@ -129,7 +134,10 @@ impl Coverage {
         }
     }
     fn health(&self) -> crate::health::HealthStatus {
-        if self.outstanding_gaps > 0 || self.unresolved_refreshes > 0 {
+        if self.outstanding_gaps > 0
+            || self.incomplete_binance_oi_hours > 0
+            || self.unresolved_refreshes > 0
+        {
             crate::health::HealthStatus::Degraded
         } else {
             crate::health::HealthStatus::Healthy
@@ -259,6 +267,11 @@ mod tests {
                     },
                     validation: Default::default(),
                 };
+                if spec.venue == Venue::Binance as usize && spec.kind == Kind::Oi {
+                    for time in (hour..hour + HOUR).step_by((5 * MINUTE) as usize) {
+                        file.minutes.entry(time).or_default().oi = Some(Timed { time, value: 1.0 });
+                    }
+                }
                 file.revalidate(None, NOW).unwrap();
                 files.insert((hour, index), file);
             }
@@ -312,6 +325,39 @@ mod tests {
         );
         // Waiting becomes a historical gap as time advances, even without any requests.
         assert!(Coverage::inspect(NOW + 2 * HOUR, &files, &local, &unresolved).older_gaps > 0);
+    }
+
+    #[test]
+    fn partial_binance_oi_is_retried_before_routine_refresh_until_repaired() {
+        let mut files = populated();
+        let hour = queue::end(NOW) - 6 * HOUR;
+        let key = (hour, 2);
+        let timestamp = hour + 55 * MINUTE;
+        let sample = files
+            .get_mut(&key)
+            .unwrap()
+            .minutes
+            .remove(&timestamp)
+            .unwrap();
+        files.get_mut(&(hour, 5)).unwrap().validation.checked_at_ms = 0;
+        let local = BTreeMap::new();
+        let coverage = Coverage::inspect(NOW, &files, &local, &BTreeSet::new());
+        assert_eq!(coverage.incomplete_binance_oi_hours, 1);
+        assert_eq!(coverage.phase(), Phase::InitialBackfill);
+        let mut queue = queue::WorkQueue::default();
+        assert_eq!(queue.next(NOW, &files, &local), Some(key));
+        queue.attempted(hour, 2, NOW);
+        assert_eq!(queue.next(NOW, &files, &local), Some((hour, 5)));
+        assert_eq!(queue.next(NOW + 15 * MINUTE, &files, &local), Some(key));
+        files
+            .get_mut(&key)
+            .unwrap()
+            .minutes
+            .insert(timestamp, sample);
+        assert_eq!(
+            queue.next(NOW + 15 * MINUTE, &files, &local),
+            Some((hour, 5))
+        );
     }
 
     #[test]

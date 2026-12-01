@@ -395,52 +395,6 @@ fn stale_exchange_observations_cannot_accumulate_complete_chart_coverage() {
 }
 
 #[test]
-fn execution_projection_exposes_only_final_durable_quotes_and_records_gaps() {
-    let d = tempfile::tempdir().unwrap();
-    let mut j = Journal::open(d.path()).unwrap();
-    j.set_capture(&serde_json::json!({"symbol":"BTCUSDT","venue":"binance","market":"perpetual","artifact_sha256":super::artifact()})).unwrap();
-    let t = super::now_ms().saturating_sub(20);
-    let first = j
-        .append(&[snapshot(t), update(t + 1, 11, "2"), update(t + 2, 12, "7")])
-        .unwrap();
-    j.append(&[update(t + 3, 14, "999")]).unwrap();
-    let last = j
-        .append(&[snapshot(t + 4), update(t + 5, 11, "4")])
-        .unwrap();
-    drop(j);
-    let path = d.path().join("quotes.jsonl");
-    let manifest = execution::export(
-        d.path(),
-        first.durable_available_at_ms,
-        last.durable_available_at_ms,
-        &path,
-    )
-    .unwrap();
-    let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(manifest["sha256"], journal::hash(&bytes));
-    let rows: Vec<serde_json::Value> = std::str::from_utf8(&bytes)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let left = execution::export(
-        d.path(),
-        t,
-        first.durable_available_at_ms,
-        &d.path().join("left.jsonl"),
-    )
-    .unwrap();
-    assert_eq!(left["end_cursor"], manifest["start_cursor"]);
-    assert!(!left["end_cursor"].is_null());
-    assert_eq!(left["observed_to_ms"], first.durable_available_at_ms);
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["bids"][0], serde_json::json!(["100", "7"]));
-    assert_eq!(rows[0]["available_at_ms"], first.durable_available_at_ms);
-    assert_eq!(rows[1]["type"], "disconnect");
-    assert_eq!(rows[2]["bids"][0], serde_json::json!(["100", "4"]));
-}
-
-#[test]
 fn scheduled_book_uses_only_the_last_durable_prefix_and_accepts_quiet_flow() {
     let slot = crate::features::last_slot(super::now_ms()).unwrap();
     let mut e = Engine::default();

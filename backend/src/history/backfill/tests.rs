@@ -58,6 +58,27 @@ fn adjacent_receipt_files_recover_late_trades_once() {
     assert_eq!(file.minutes[&(h2 - MINUTE)].volume, 400.0);
 }
 
+#[test]
+fn adjacent_oi_receipts_belong_to_their_observation_hour() {
+    let next = TIME + HOUR;
+    let oi = |time| {
+        Ok(Row::new(vec![
+            ("symbol".into(), Field::Str("BTCUSDT".into())),
+            ("received_time".into(), Field::Long((next + MINUTE) as i64)),
+            ("timestamp".into(), Field::Long(time as i64)),
+            ("sum_open_interest".into(), Field::Double(100_000.0)),
+        ]))
+    };
+    let rows = [(next, oi(next - 5 * MINUTE)), (next, oi(next))];
+    let summary =
+        archive::summarize_received(Instrument::Bitcoin, rows.into_iter(), 2, TIME, 1.0).unwrap();
+    assert_eq!(summary.minutes.len(), 1);
+    assert_eq!(
+        summary.minutes[&(next - 5 * MINUTE)].oi.unwrap().time,
+        next - 5 * MINUTE
+    );
+}
+
 fn row(time: u64) -> TotalData {
     TotalData {
         oi_five_minute: None,

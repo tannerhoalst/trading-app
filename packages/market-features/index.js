@@ -23,7 +23,6 @@ export const FEATURE_FILES = [
 	"timeframes.js",
 	"protocol.js",
 	"timestamp.js",
-	"cli.mjs",
 	"contract.js",
 	"incrementalChart.js",
 	"chart.js",
@@ -300,31 +299,6 @@ export class FeatureEngine {
 			timeframe,
 		);
 	}
-}
-
-export function replayDecision(
-	records,
-	symbol,
-	atMs,
-	timeframe = "5m",
-	throughSequence = Number.MAX_SAFE_INTEGER,
-) {
-	const engine = new FeatureEngine({
-		schema_version: 2,
-		feature_schema_version: 2,
-		symbol,
-		as_of_ms: 0,
-		through_sequence: 0,
-		journal_hash: "",
-		rows: [],
-	});
-	for (const record of records) {
-		if (!Number.isSafeInteger(record.durable_at_ms))
-			throw new Error("Replay requires durable availability evidence");
-		if (record.durable_at_ms > atMs || record.sequence > throughSequence) break;
-		engine.apply(record);
-	}
-	return engine.decision(atMs, timeframe);
 }
 
 /** Compact immutable input for one decision; chart arrays remain available for rendering/research. */
